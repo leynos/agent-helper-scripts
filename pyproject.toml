@@ -7,7 +7,7 @@ requires-python = ">=3.13"
 dev = [
   "cmd-mox",
   "cuprum==0.2.0b2",
-  "cyclopts>=5.4.0,<6",
+  "cyclopts>=5.5.3,<6",
   "femtologging",
   "hypothesis",
   "pytest",
