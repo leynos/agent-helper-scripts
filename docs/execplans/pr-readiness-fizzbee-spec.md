@@ -5,8 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: COMPLETE (implementation and validation; PR delivery is owned by
-`pr-babysitting` on PR #291)
+Status: COMPLETE. PR #291 merged into `main` as `dc2d3e1` on 2026-11-21, and
+hosted CI passed on the landed commit.
 
 Branch: `pr-readiness-fizzbee-spec`
 
@@ -370,7 +370,34 @@ is no history of revised limits to learn from.
   started.
 - [x] (2026-11-20 11:50Z) Implementation and validation complete. From here,
   readiness, the formal review, its findings, approval and merge are owned by
-  `pr-babysitting` and recorded on PR #291, not in this plan.
+  `pr-babysitting` and recorded on PR #291; the entries below summarize the end
+  of that delivery.
+- [x] (2026-11-21 07:08Z) Assessments of `69ab33b` (comments 7059010104,
+  7059046327): proof "Yes, for the stated bounded model-checking claims";
+  completeness "substantially complete", with no further in-scope defect and
+  the D16 scope decision and the no-wait correspondence limit left to the
+  maintainer. Hosted CI passed on that head (run 44877585904, 5m34s). The final
+  approval request (comment 7059054134) was answered with an approval of
+  `69ab33b`; every review thread was resolved.
+- [x] (2026-11-21 07:25Z) The approval request had stated that `006e8d5` was
+  current `main`; `main` had moved to `be20f88` (#294, two
+  `leynos/shared-actions` pin bumps). A correction was posted (comment
+  7059244412) and the branch rebased cleanly onto `be20f88` as `1781667`,
+  whose tree differs from `69ab33b` only by those two pins and whose ExecPlan
+  blob is unchanged. The full gate sequence passed on `1781667` (`make test`
+  2,100 passed; `make model-check` 87 runs), `cs delta be20f88 1781667`
+  reported no new or degraded issue, and hosted CI passed (run 44879630322,
+  `Makefile gates` 6m13s).
+- [x] (2026-11-21 07:31Z) Assessments of `1781667` (comments 7059270569,
+  7059313124) repeated the verdicts: proof clear for the stated bounded
+  claims; completeness substantially complete with no in-scope defect, the same
+  two maintainer decisions outstanding. The maintainer's standing direction to
+  merge at equilibrium was taken as their disposition of both.
+- [x] (2026-11-21 07:33Z) PR #291 squash-merged into `main` as `dc2d3e1`
+  with a head-SHA guard and no rule bypass. GitHub's ordinary merge endpoints
+  refused because the PR was part of a stack, so the asynchronous merge
+  endpoint was used. Post-merge CI on `dc2d3e1` passed (run 44880768125,
+  `Makefile gates` 5m44s).
 
 ## Surprises & discoveries
 
@@ -573,7 +600,9 @@ is no history of revised limits to learn from.
   checker's distribution from suite execution, making 35 (22 added, 5 deleted,
   8 modified). The other tests those checks asked for were added to existing
   files. The breach is stated on PR #291 for the maintainer, who may still
-  direct a trim. Date/Author: 2026-11-20, implementing agent.
+  direct a trim. Date/Author: 2026-11-20, implementing agent. Outcome: no trim
+  was directed; the PR merged at 35 paths under the maintainer's direction to
+  merge at equilibrium (2026-11-21).
 - D17. Decision: state the applicability rule once, over facts, in
   `tests/readiness_policy.py`, and keep `tests/readiness_applicability.py` to
   extracting those facts from a recording. Rationale: the re-evaluated Domain
@@ -621,7 +650,8 @@ full.
 Gaps: the strong properties fail by design; two properties of the Python
 model's own strings have no replacement; and live agent rehearsals were not
 performed. Hosted CI time is measured: the `Makefile gates` job took 5m49s on
-`6acb82c` and 6m36s on `9e24fbe`, including the checker download. On the hosted
+`6acb82c`, 6m36s on `9e24fbe`, 6m13s on the merged head `1781667`, and 5m44s on
+the landed commit `dc2d3e1`, each including the checker download. On the hosted
 runner 2,005 tests pass and 10 are skipped, against 2,015 passing on the
 development host; the skipped tests are installer and Markdown-gate tests that
 need tools the runner does not provide.
@@ -785,3 +815,6 @@ exercise an agent, GitHub, CodeScene or the review service.
   gating decision (D10), the corrected request property (D11) and the decision
   to leave the skills unedited (D12). Remaining work is the independent review,
   the full gate run and delivery.
+- 2026-12-03: closed the plan after merge: recorded the final assessments,
+  the approval and its base correction, the rebase onto `be20f88`, the merge as
+  `dc2d3e1`, the outcome of D16, and the final hosted CI times.
