@@ -872,6 +872,16 @@ async fn test_operation_exceeds_timeout() {
 }
 ```
 
+Asynchronous tests that use `#[timeout(…)]` require the `async-timeout`
+feature. It is enabled by default. If you disable default features, enable it
+explicitly in the development dependency. Synchronous timeouts are available
+without this feature.
+
+```toml
+[dev-dependencies]
+rstest = { version = "0.27.0", default-features = false, features = ["async-timeout"] }
+```
+
 A default timeout for `rstest` tests can also be set using the `RSTEST_TIMEOUT`
 environment variable. Its value is in seconds and is evaluated at test compile
 time. This built-in timeout support is a practical feature for ensuring test
