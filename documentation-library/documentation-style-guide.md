@@ -398,6 +398,12 @@ Name RFC files using the pattern `rfcs/rfc-nnnn-title-slug.md`, relative to the
      takes precedence.
   5. If either document has no introducing pull request, the title that sorts
      earlier alphabetically takes precedence.
+
+  This exception resolves a duplicate number claimed by exactly two published
+  documents. Where three or more documents share a number, the maintainers
+  choose the document that keeps it, so the outcome does not depend on the
+  order in which pairs are compared. Where either document is still on an
+  unmerged branch, resolve the duplicate after the first document merges.
 - Keep the slug stable once the RFC is published. If the title changes
   materially, rename the file, keep the number, and update every inbound link.
 
@@ -571,6 +577,12 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
      takes precedence.
   5. If either document has no introducing pull request, the title that sorts
      earlier alphabetically takes precedence.
+
+  This exception resolves a duplicate number claimed by exactly two published
+  documents. Where three or more documents share a number, the maintainers
+  choose the document that keeps it, so the outcome does not depend on the
+  order in which pairs are compared. Where either document is still on an
+  unmerged branch, resolve the duplicate after the first document merges.
 
 ### Required sections
 
