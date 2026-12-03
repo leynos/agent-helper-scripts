@@ -31,7 +31,16 @@ INSTALL_SKILLS_PATH = REPO_ROOT / "install-skills"
 BASH_PATH = Path(shutil.which("bash") or "/usr/bin/bash")
 
 HELPER_REPO_URL = "https://github.com/leynos/agent-helper-scripts.git"
-RUST_SKILL_REPO_URL = "https://github.com/leynos/rust-skill.git"
+CATALOGUE_SKILLS = {
+    "rust-skill": ("rust-router",),
+    "python-skill": ("python-router",),
+    "rescript-skill": ("rescript-router",),
+    "typescript-skill": (
+        "typescript-router", "biome-typescript", "fast-check",
+        "lemmascript", "zod4-typescript",
+    ),
+}
+REPOSITORIES = ("agent-helper-scripts", *CATALOGUE_SKILLS)
 
 #: Skill directories the managed checkout must deliver to both agents.
 MANAGED_SKILLS = ("nextest", "vidai-mock")
@@ -67,8 +76,9 @@ case "${repo_url}" in
   *agent-helper-scripts*)
     cp -a "${FAKE_GIT_FIXTURES:?}/agent-helper-scripts/skills" "${checkout_dir}/"
     ;;
-  *rust-skill*)
-    cp -a "${FAKE_GIT_FIXTURES:?}/rust-skill/skills" "${checkout_dir}/"
+  *rust-skill*|*python-skill*|*rescript-skill*|*typescript-skill*)
+    repo=${repo_url##*/}
+    cp -a "${FAKE_GIT_FIXTURES:?}/${repo%.git}/skills" "${checkout_dir}/"
     ;;
   *)
     cp -a "${FAKE_GIT_FIXTURES:?}/standalone/skills" "${checkout_dir}/"
@@ -176,7 +186,7 @@ def build_fixtures(fixtures: Path) -> None:
     fixtures : Path
         Directory that receives one tree per repository the fake `git` can be
         asked to clone. The managed checkout carries nextest and vidai-mock,
-        the rust-skill checkout carries a distinguishable rust-router skill,
+        the language catalogues carry distinguishable skills,
         and the standalone tree carries the sentinel content a stale
         standalone checkout would hold.
 
@@ -199,12 +209,14 @@ def build_fixtures(fixtures: Path) -> None:
             f"agent-helper-scripts checkout copy of {skill}\n",
             encoding="utf-8",
         )
-    rust_skill = fixtures / "rust-skill" / "skills" / "rust-router"
-    rust_skill.mkdir(parents=True)
-    (rust_skill / "SKILL.md").write_text(
-        "---\nname: rust-router\n---\nrust-skill checkout copy\n",
-        encoding="utf-8",
-    )
+    for repository, names in CATALOGUE_SKILLS.items():
+        for name in names:
+            skill = fixtures / repository / "skills" / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text(
+                f"---\nname: {name}\n---\n{repository} checkout copy\n",
+                encoding="utf-8",
+            )
     standalone_skills = fixtures / "standalone" / "skills"
     for skill in MANAGED_SKILLS:
         skill_dir = standalone_skills / skill
@@ -272,7 +284,7 @@ def run_installer(
 
 
 def test_installer_contacts_only_the_managed_repositories(tmp_path: Path) -> None:
-    """The installer clones agent-helper-scripts and rust-skill exactly once."""
+    """The installer clones each managed source exactly once."""
     home = tmp_path / "home"
     git_log = tmp_path / "git.log"
 
@@ -284,18 +296,13 @@ def test_installer_contacts_only_the_managed_repositories(tmp_path: Path) -> Non
     )
     lines = git_log.read_text(encoding="utf-8").splitlines()
     clone_lines = [line for line in lines if line.startswith("git clone")]
-    assert len(clone_lines) == 2, (
-        "install-skills must clone exactly the two managed repositories: "
-        f"expected 2 clone commands but got {clone_lines!r}"
-    )
-    assert sum(HELPER_REPO_URL in line for line in clone_lines) == 1, (
-        "install-skills must clone agent-helper-scripts exactly once: "
-        f"got {clone_lines!r}"
-    )
-    assert sum(RUST_SKILL_REPO_URL in line for line in clone_lines) == 1, (
-        "install-skills must clone rust-skill exactly once: "
-        f"got {clone_lines!r}"
-    )
+    clone_urls = [
+        argument for line in clone_lines for argument in line.split()
+        if argument.startswith("https://")
+    ]
+    assert clone_urls == [
+        f"https://github.com/leynos/{repository}.git" for repository in REPOSITORIES
+    ]
     retired_lines = [
         line for line in lines if any(name in line for name in RETIRED_REPO_DIRS)
     ]
@@ -323,7 +330,7 @@ def local_installer_repositories(tmp_path: Path) -> dict[str, str]:
         "GIT_ALLOW_PROTOCOL": "file",
         "FD_BIN": _fd_binary(),
     }
-    for repository in ("agent-helper-scripts", "rust-skill"):
+    for repository in REPOSITORIES:
         source = fixtures / repository
         commands = (
             ("init", "--initial-branch=main"),
@@ -345,10 +352,8 @@ def local_installer_repositories(tmp_path: Path) -> dict[str, str]:
     bin_dir.mkdir()
     routing = " ".join(
         f"-c {shlex.quote(f'url.{(fixtures / repository).as_uri()}.insteadOf={url}')}"
-        for repository, url in (
-            ("agent-helper-scripts", HELPER_REPO_URL),
-            ("rust-skill", RUST_SKILL_REPO_URL),
-        )
+        for repository in REPOSITORIES
+        for url in (f"https://github.com/leynos/{repository}.git",)
     )
     write_script(bin_dir / "git", f'exec /usr/bin/git {routing} "$@"')
     process_env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
@@ -493,3 +498,30 @@ def test_installer_reports_a_managed_checkout_without_a_skills_directory(
         f"install-skills must name the missing directory {missing}: "
         f"got {result.stderr!r}"
     )
+
+
+@pytest.mark.parametrize("shared_skills_present", [False, True])
+def test_installer_copies_language_catalogues_to_both_agents(
+    tmp_path: Path, shared_skills_present: bool
+) -> None:
+    """Each catalogue supplies its own skills to Claude and the selected root."""
+    home = tmp_path / "home"
+    shared_skills = home / ".agents" / "skills"
+    codex_skills = home / ".codex" / "skills"
+    if shared_skills_present:
+        shared_skills.mkdir(parents=True)
+        codex_skills.mkdir(parents=True)
+
+    result = run_installer(tmp_path, home, git_log=tmp_path / "git.log")
+
+    assert result.returncode == 0, result.stderr
+    selected_root = shared_skills if shared_skills_present else codex_skills
+    destinations = (selected_root, home / ".claude" / "skills")
+    for catalogue, skills in CATALOGUE_SKILLS.items():
+        for skill in skills:
+            source = home / "git" / catalogue / "skills" / skill / "SKILL.md"
+            for destination in destinations:
+                installed = destination / skill / "SKILL.md"
+                assert installed.read_bytes() == source.read_bytes()
+    if shared_skills_present:
+        assert not list(codex_skills.iterdir())

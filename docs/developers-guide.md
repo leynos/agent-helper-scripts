@@ -268,6 +268,10 @@ distinction visible when adding new bootstrap behaviour.
 
 ### `install-skills`
 
+- Clones or updates the `rust-skill`, `python-skill`, `rescript-skill` and
+  `typescript-skill` catalogues with sparse checkouts and copies their skills.
+- Uses the existing `~/.agents/skills` directory when present, with
+  `~/.codex/skills` as the fallback. Also copies to `~/.claude/skills`.
 - Reuses the managed helper checkout path when `HELPER_TOOLS_REPO_DIR` is
   exported.
 - Keeps both `skills` and `agents` in the managed checkout's sparse paths,
