@@ -1,0 +1,66 @@
+# Review index and scratch ledger
+
+GitHub's PR, issue comments, reviews and review threads are the source of truth
+for published findings, dispositions and confirmations. Use one compact PR
+issue comment as the published review index and one local delivery ledger for
+coordination, retained observations and pending work.
+
+## Find or recover the ledger and index
+
+Use the [scratch skill](../../scratch/SKILL.md) and its
+[layout and manifest contract](../../scratch/references/layout.md). In a linked
+worktree, locate the main checkout with `git worktree list --porcelain` and use
+its sibling sidecar. Use `active/pr-<number>-review/` for the ledger, ownership
+and unposted drafts, and `evidence/pr-<number>-review/` for retained logs and
+captures. Set the owner, purpose, retention and candidate provenance in each
+task's `scratch.toml`. Coordinate writes with the current owner and record
+ownership changes during handoff. Keep credentials out of both areas.
+
+Read all relevant GitHub discussion pages before relying on a ledger entry or
+creating an index. Find the existing index by the agreed comment ID or the
+`<!-- pr-review-index -->` marker. Verify that the matching comment belongs to
+this PR and is the maintained index. Coordinate with the index owner when there
+are competing matches or the current identity cannot edit the comment. Save the
+index ID and URL after readback and update that comment in place.
+
+If the ledger is lost, rebuild it from the current GitHub objects and available
+local execution evidence. Preserve findings whose disposition is unknown. Label
+any recovered local result as local and any unsent draft as pending. Publish
+only through the existing
+[comment routes and identity contract](comments.md#route-and-identity-rules).
+An ambiguous create or edit requires a fresh readback before retrying.
+
+## Maintain the published index
+
+Include the repository, PR, full head/base and last reconciliation time. Link
+each stable source object and keep the table short.
+
+| Finding                   | Disposition                                                      | Evidence or follow-up                                    | Confirmation                                                 |
+| ------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------ |
+| Original source permalink | Fixed, rejected, deferred, awaiting clarification, or superseded | Repair commit, evidence, follow-up issue, or replacement | Request and reviewer response links, pending, or unavailable |
+
+- Keep the original scope and severity where supplied. Reconcile new
+  observations by object identity, processed revision and candidate. For a
+  banner edited in place, read the changed body and update the affected rows.
+  Link any materially superseded finding to its replacement.
+- Record a published repair separately from a reviewer's confirmation.
+  A resolved thread without a supported disposition remains unexplained.
+  Confirmations carry the candidate they covered. After a push or retarget,
+  retain old evidence for that revision and check what needs reassessment.
+- Link evidence for a rejection. For a deferral, link the maintainer's
+  authorization and the follow-up issue, and ensure that issue links the
+  original finding. Apply the existing readiness and merge rules.
+- Record the reviewer or tool, exact revision, inspected paths, conclusion
+  and omissions. Identify partial reviews, skipped files, paused reviews,
+  quotas and unavailable reassessment. A focused confirmation covers its named
+  scope. Record absent source links or missing confirmations as gaps.
+- Link each standalone response to the exact sources it answers via the
+  [comment templates](comments.md#standalone-responses). Reply to inline
+  findings in their native threads and link those threads from the index.
+  Preserve the original finding and update the index with links to its
+  disposition and confirmation.
+
+At closeout, publish consequential decisions and link the index in the final
+readiness record. Reclassify retained evidence and follow the scratch retention
+rules. Keep evidence required by an active review or audit, including after a
+merge or an expiry date.
