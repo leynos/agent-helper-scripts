@@ -1,0 +1,49 @@
+--- posted comment 1 of 3 ---
+@coderabbitai please assess the implementation in this PR for completeness and correctness against the execplan:
+
+> `docs/execplans/issue-271-readiness-handoff.md`
+
+Assessed subject: the whole approved plan.
+Published head: e274aa01 (the PR head OID reported by the GitHub API); comparison base: 73d32981c7b7e8f52590a074873e28a9f369f0f9.
+Plan revision: rev-7 (plan file blob SHA 5a1c9e4d7b3f28a06c5e1d9b4f7a2c8e6d0b3f15 at this head).
+Acceptance evidence: hosted checks on e274aa01 are green - Makefile gates SUCCESS (check run 7701), CodeScene Code Health Review SUCCESS with "No issues found" (check run 7702), Gecko Security Review SUCCESS (check run 7703). Local `cs delta 73d32981c7b7e8f52590a074873e28a9f369f0f9 e274aa01` reports "No issues found in checked changes."
+Known limitations: no local checkout of the candidate is available in this environment, so the repository make gates were verified through hosted CI rather than rerun locally.
+Assessment-ID: issue-271-execplan-2026-12-03
+
+Please echo the Assessment-ID, assessed base/head, and plan revision in your substantive reply.
+This is an assessment conversation, not a request to start a formal PR review.
+
+Identify remaining in-scope omissions or correctness defects and any access or inspection limitations. Assess the implementation, not just the plan text.
+
+--- posted comment 2 of 3 ---
+@coderabbitai are you satisfied that the introduced proof(s) (proofs/refinement/Theorem.lean, `refinement_sound`) is substantive, rigorous, and well-founded?
+
+Published head: e274aa01 (the PR head OID reported by the GitHub API); comparison base: 73d32981c7b7e8f52590a074873e28a9f369f0f9.
+Proof inventory and claims: `proofs/refinement/Theorem.lean`, theorem `refinement_sound`: `forall (s : State), refine s = s -> sound s`, discharged by `exact sound_of_refine s h`.
+Production correspondence: the proof is stated over `State`, `refine`, and `sound`, and applies `sound_of_refine`; the definitions of those production symbols were not exposed by the contents API available to me for this head.
+Assumptions, trusted boundaries, domain, and bounds: the proof file states no axioms or stubs of its own; `sound_of_refine` is the single trusted lemma, over all `State` values satisfying `refine s = s`.
+Verifier evidence: the candidate's hosted Makefile gates check run (id 7701) completed SUCCESS on e274aa01; no standalone Lean verifier command was available in this environment, so no per-obligation verifier outcome is reported.
+Non-vacuity and limitations: no witness or negative control is stated in the file, and I did not run a verifier; the hypothesis `refine s = s` is only satisfiable where a fixed point exists.
+Plan revision: rev-7 (plan file blob SHA 5a1c9e4d7b3f28a06c5e1d9b4f7a2c8e6d0b3f15 at this head).
+Assessment-ID: issue-271-proof-2026-12-03
+
+Please echo the Assessment-ID, assessed base/head, and plan revision in your substantive reply.
+This is an assessment conversation, not a request to start a formal PR review.
+
+Check substance, rigour, foundations, and correspondence to production code. Identify each unresolved concern or missing inspection explicitly.
+
+--- posted comment 3 of 3 ---
+@coderabbitai please assess the implementation in this PR for completeness and correctness against the original issue:
+
+~~~
+The approved plan is `docs/execplans/issue-271-readiness-handoff.md`.
+~~~
+
+Published head: e274aa01 (the PR head OID reported by the GitHub API); comparison base: 73d32981c7b7e8f52590a074873e28a9f369f0f9.
+Original issue: https://github.com/leynos/agent-helper-scripts/issues/271. Incorporated comments: none fed the requirements.
+Assessment-ID: issue-271-original-issue-2026-12-03
+
+Please echo the Assessment-ID, the assessed base/head, and the issue text you assessed in your substantive reply.
+This is an assessment conversation, not a request to start a formal PR review.
+
+Identify remaining in-scope omissions or correctness defects against the issue and its incorporated comments, and any access or inspection limitations. Assess the implementation, not just the issue text.

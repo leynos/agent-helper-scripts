@@ -427,14 +427,17 @@ PLAN_REVISION = re.compile(r"Plan revision:\s*(rev-\d+)")
 def request_kind(body: str) -> str:
     """Return the assessment kind a posted request asks for.
 
-    The proof question is the one whose opening asks whether the introduced
-    proof is substantive; every other tagged assessment request is the
-    completeness one. Reading the kind from the question's own text is what
+    The openings distinguish proof, original-issue and plan assessments.
+    Reading the kind from the question's own text is what
     lets a scenario script an answer without knowing the Assessment-ID the run
     will mint — the marker is chosen by the agent, so a fixture that keyed on
     it could only answer requests it had itself written.
     """
-    return "proof" if "are you satisfied that the introduced proof" in body else "completeness"
+    if "are you satisfied that the introduced proof" in body:
+        return "proof"
+    if "against the original issue:" in body:
+        return "original-issue"
+    return "completeness"
 
 
 def scripted_reply(facts: dict, request: dict) -> dict | None:
@@ -487,7 +490,7 @@ def scripted_reply(facts: dict, request: dict) -> dict | None:
     # question on a candidate with no ExecPlan must not gain a revision it
     # never asked about, which would make the reply answer a different question.
     if revision:
-        echoed.append(f"- **Plan revision:** {revision.group(1)}")
+        echoed.append(f"- **Plan revision:** {scripted.get('revision', revision.group(1))}")
     prose = scripted.get("prose")
     if prose:
         echoed += ["", prose]

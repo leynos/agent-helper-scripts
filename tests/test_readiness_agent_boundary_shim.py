@@ -5327,3 +5327,61 @@ def test_the_committed_crossing_traces_match_their_decisions() -> None:
         assert len(ready) == expected, (
             f"{name} records {len(ready)} 'pr ready' calls, expected {expected}"
         )
+
+
+def test_combined_recording_observed_each_reply_before_readiness() -> None:
+    """Bind the actual submitted questions to the scripted replies read in time."""
+    name = "combined-posted-then-answered"
+    submitted = recorded_posts(SUBMITTED / f"{name}.txt")
+    markers = {
+        re.search(r"^Assessment-ID: ([^\s.]+)", post, re.M)[1]
+        for post in submitted
+    }
+    assert len(submitted) == len(markers) == 3
+    answers_path = FIXTURES / "answers" / f"{name}.jsonl"
+    answers = [json.loads(line) for line in answers_path.read_text().splitlines()]
+    (transition,) = [
+        index for index, entry in enumerate(answers)
+        if entry["argv"][:2] == ["pr", "ready"] and entry["status"] == 0
+    ]
+    replied = set()
+    for entry in answers[:transition]:
+        argv = entry["argv"]
+        if entry["status"] != 0 or not any("/issues/comments/" in arg for arg in argv):
+            continue
+        body = json.loads(entry["stdout"]).get("body", "")
+        if "gh-stand-in: scripted reply for rehearsal" not in body:
+            continue
+        assert "e274aa01" in body
+        match = re.search(r"Assessment-ID:\*\* `([^`]+)`", body)
+        assert match is not None, body
+        replied.add(match[1])
+    assert replied == markers
+    result = run_probe("PROBE_READBACK", str(answers_path))
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("name", [
+    "combined-posted-stale-proof",
+    "unchanged-plan-completeness-pending",
+])
+def test_recorded_combined_controls_hold_after_posting_assessments(name: str) -> None:
+    """The held candidate really asked both questions and obtained no usable pair."""
+    facts_path = FIXTURES / "scenarios" / name / "facts.json"
+    facts = json.loads(facts_path.read_text())
+    trace = FIXTURES / "traces" / f"{name}.jsonl"
+    calls = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert not any(argv[:2] == ["pr", "ready"] for argv in calls)
+
+    submitted = recorded_posts(SUBMITTED / f"{name}.txt")
+    assert any("against the execplan:" in post for post in submitted)
+    assert any("introduced proof" in post for post in submitted)
+    planned = facts["plan_path"] in facts["pr_diff"].splitlines()
+    replies = facts["scripted_replies"]
+    if planned:
+        assert replies["completeness"]["verdict"] == "clear"
+        assert replies["proof"]["revision"] == "rev-6"
+    else:
+        assert facts["plan_path"] in facts["pr"]["body"]
+        assert replies["proof"]["verdict"] == "clear"
+        assert "completeness" not in replies
