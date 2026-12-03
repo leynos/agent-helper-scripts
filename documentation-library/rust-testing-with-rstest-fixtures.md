@@ -841,11 +841,16 @@ away some of the explicit `async`/`.await` mechanics.
 ### D. Test timeouts for synchronous and asynchronous tests (`#[timeout]`)
 
 Long-running or stalled operations can cause tests to hang indefinitely.
-`rstest` provides a `#[timeout(…)]` attribute to set a maximum execution time
-for both synchronous and asynchronous tests. Async tests use the
-`async-timeout` feature of `rstest`, which is enabled by default. The examples
-below show asynchronous tests; the same timeout attribute also applies to
-synchronous tests.
+`rstest` provides a `#[timeout(…)]` attribute to limit how long the runner
+waits for a synchronous or asynchronous test. In rstest 0.27.0, a synchronous
+timeout runs the test body in a separate thread. If the timeout expires, the
+waiting thread panics without stopping or joining the test thread. A blocked or
+still-running test body can affect later tests through shared state or external
+resources.
+
+Async tests use the `async-timeout` feature of `rstest`, which is enabled by
+default. The examples below show asynchronous tests; the same timeout attribute
+also applies to synchronous tests.
 
 ```rust,no_run
 use rstest::*;
