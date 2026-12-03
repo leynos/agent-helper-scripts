@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tomllib
 import types
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,22 @@ from scripting_standards_example_support import (
 )
 
 DRY_RUN_SCRIPT_EXAMPLES = ("cyclopts-cli", "reference-script")
+
+
+@pytest.mark.parametrize("identifier", DRY_RUN_SCRIPT_EXAMPLES)
+def test_scripts_declare_their_standalone_runtime(identifier: str) -> None:
+    """Pin the shebang, parse the metadata, and compare runtime dependencies."""
+    shebang, start, *lines = example_source(identifier).splitlines()
+    assert shebang == "#!/usr/bin/env -S uv run --script"
+    assert start == "# /// script"
+    metadata_end = lines.index("# ///")
+    metadata_lines = lines[:metadata_end]
+    assert all(line.startswith("# ") for line in metadata_lines)
+    metadata = tomllib.loads("\n".join(line[2:] for line in metadata_lines))
+    assert metadata == {
+        "requires-python": ">=3.14",
+        "dependencies": ["cyclopts>=4.3,<5", "cuprum==0.2.0b2"],
+    }
 
 
 def _clear_input_environment(monkeypatch: pytest.MonkeyPatch) -> None:
