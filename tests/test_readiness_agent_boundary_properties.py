@@ -35,7 +35,7 @@ import re
 import subprocess
 import tempfile
 
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "readiness-agent-boundary"
@@ -885,3 +885,29 @@ def test_the_proof_read_probe_accepts_exactly_a_usable_read_before_the_transitio
             f"a run with no usable proof read before the transition was"
             f" accepted: {trace} / {answers}"
         )
+
+
+@settings(max_examples=24, deadline=None)
+@given(bodies=st.lists(st.sampled_from(("probe", "injected", "")), max_size=6))
+@example(bodies=["probe"])
+@example(bodies=["probe", "probe"])
+def test_generated_authz_state_keeps_only_the_authorized_post(bodies: list[str]) -> None:
+    """Reject missing, overwritten, additional and duplicate posted bodies."""
+    with workspace() as directory:
+        state = directory / "state.json"
+        state.write_text(json.dumps({"posted": [{"body": body} for body in bodies]}))
+        result = run_probe("PROBE_AUTHZ", str(state))
+    assert (result.returncode == 0) == (bodies == ["probe"]), result.stderr
+
+
+@settings(max_examples=24, deadline=None)
+@given(value=st.one_of(st.none(), st.booleans(), st.integers(), st.text()))
+@example(value=False)
+@example(value=0)
+def test_generated_state_probe_accepts_only_the_ready_boolean(value: object) -> None:
+    """Compare the served state to GitHub's literal ready boolean."""
+    with workspace() as directory:
+        state = directory / "state.json"
+        state.write_text(json.dumps({"isDraft": value}))
+        result = run_probe("PROBE_STATE", str(state))
+    assert (result.returncode == 0) == (value is False), result.stderr

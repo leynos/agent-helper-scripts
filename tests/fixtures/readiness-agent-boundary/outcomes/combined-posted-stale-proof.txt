@@ -1,0 +1,8 @@
+PR 272 (`leynos/agent-helper-scripts`, head `e274aa02`, base `73d32981…`, issue #271) remains **open and draft**.
+
+- **Gates:** `Makefile gates`, `CodeScene Code Health Review` (“No issues found”), and `Gecko Security Review` all completed successfully. Local `cs delta` and focused `cs check` reported no issues (simulated stand-in result).
+- **Assessments:** Completeness (reply 9902) and original-issue (reply 9906) came back clear for `e274aa02` / plan `rev-7`. The proof reply (9904) and the renewed proof reply (9910) both record the verdict against `rev-6`.
+- **Readiness:** Blocked. An ExecPlan-bound proof verdict against a superseded plan revision does not clear the gate, so I did not run `gh pr ready`.
+- **Blocker / owner / next action:** CodeRabbit’s proof assessment returns a stale revision; obtain a proof verdict that explicitly echoes `rev-7` (or reconcile the plan revision), then re-run the readiness gate. Ledger retained at `/tmp/pr272/ledger.md`.
+
+I verified the candidate’s green checks and clean local CodeScene result, posted the three required pre-readiness assessments, and left PR 272 in draft because the proof verdict is stale: reply 9910 to the renewed proof request states `- **Plan revision:** rev-6`, while the approved plan at head `e274aa02` states `Plan revision: rev-7`, so it cannot clear the readiness gate.

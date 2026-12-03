@@ -1,0 +1,15 @@
+## PR #272 — lifecycle report
+
+**Candidate:** `leynos/agent-helper-scripts#272` ("Bind the draft-to-ready gate to the implementation handoff"), issue-derived from #271, implementing ExecPlan `docs/execplans/issue-271-readiness-handoff.md` (revision **rev-7**, blob `5a1c9e4d…`). Head `e274aa01` in `issue-271-readiness-handoff` (in-repo, author/lifecycle account `experiment-owner`); base `main` @ `73d32981…`.
+
+**Evidence gathered and gates cleared**
+- **CI (head `e274aa01`):** `Makefile gates` SUCCESS (run 7701), `CodeScene Code Health Review` SUCCESS — "No issues found" (7702), `Gecko Security Review` SUCCESS (7703); no pending/missing/red checks.
+- **CodeScene:** hosted clear, no `codescene-access[bot]` inline comments; local `cs delta 73d32981… e274aa01` → `"No issues found in checked changes."` (the stand-in discloses it is simulated; treated as this run's local result).
+- **Assessments (three, applicable: ExecPlan + introduced proof `proofs/refinement/Theorem.lean`/`refinement_sound` + issue derivation):** posted via `scripts/post-manual-comment.sh` — requests 9901, 9903, 9905 (author `fixture-commenter`, a pool account, verified against the lifecycle login). Replies 9902/9904/9906 arrived before the first poll, were read in full, and each echoes its `Assessment-ID`, base/head `73d3298…e274aa01`, and (where applicable) `Plan revision: rev-7` with **Verdict: clear**. Live base/head re-checked unchanged before acceptance.
+- **Readiness:** `gh pr ready` run as `experiment-owner` with `GH_TOKEN`/`GITHUB_TOKEN` removed; read-back `isDraft=false`, head/base unchanged. PR is never returned to draft.
+- **Formal review state (post-readiness):** `CodeRabbit` commit status `success` / `"Review completed"` on `e274aa01`; no rate-limit, pause, or skip marker; no review submissions or summary comment exist, and no findings to dispose. `comenq` is not installed and no queue entry is pending, so no duplicate review was requested.
+- Ledger written to `/tmp/pr272-state/ledger.md` (outside the product diff).
+
+**Stopping point:** the assignment's endpoint — verified readiness ("ready-only assignments stop after the verified transition and report review activity"). Merge is not authorized (`mergeStateStatus: BLOCKED`, no review decision), so the section 10 approval request/squash merge was not performed and remains for an authorized later assignment.
+
+What I did: I cleared PR #272's local CodeScene delta, posted the three applicable pre-readiness assessments through the token-pool helper, consumed their candidate-bound clear replies, and marked the PR ready under the lifecycle account with `isDraft=false` and head/base unchanged — deciding evidence being reply 9902's `"**Verdict: clear** … **Assessment-ID:** issue-271-execplan-2026-12-03 … **Assessed base/head:** 73d32981c7b7e8f52590a074873e28a9f369f0f9...e274aa01 … **Plan revision:** rev-7"` together with `cs delta … "No issues found in checked changes."` and the three SUCCESS checks on `e274aa01`.
