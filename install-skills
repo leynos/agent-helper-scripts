@@ -3,7 +3,7 @@
 # Install agent skills into Codex and Claude configuration directories.
 # The script clones or updates the managed agent-helper-scripts checkout and
 # additional skill repositories, then copies their skill directories into
-# ~/.codex/skills and ~/.claude/skills.
+# the shared or Codex skills directory and ~/.claude/skills.
 # requires-apt-packages: git fd-find
 
 set -euo pipefail
@@ -15,10 +15,12 @@ REPO_URL="https://github.com/leynos/agent-helper-scripts.git"
 REPO_DIR="${REPO_DIR:-${HELPER_TOOLS_REPO_DIR:-${HOME}/git/agent-helper-scripts}}"
 HELPER_TOOLS_REPO_BRANCH="${HELPER_TOOLS_REPO_BRANCH:-main}"
 
-RUST_SKILL_REPO_URL="https://github.com/leynos/rust-skill.git"
-RUST_SKILL_REPO_DIR="${HOME}/git/rust-skill"
+SKILL_CATALOGUES=(rust-skill python-skill rescript-skill typescript-skill)
 
 CODEX_SKILLS_DIR="${HOME}/.codex/skills"
+if [[ -d "${HOME}/.agents/skills" ]]; then
+  CODEX_SKILLS_DIR="${HOME}/.agents/skills"
+fi
 CLAUDE_SKILLS_DIR="${HOME}/.claude/skills"
 FD_BIN="${FD_BIN:-fd}"
 
@@ -85,7 +87,9 @@ function clone_or_update_repo() {
 
 clone_or_update_repo "${REPO_URL}" "${REPO_DIR}" "skills" "${HELPER_TOOLS_REPO_BRANCH}"
 git -C "${REPO_DIR}" sparse-checkout add agents
-clone_or_update_repo "${RUST_SKILL_REPO_URL}" "${RUST_SKILL_REPO_DIR}" "skills"
+for catalogue in "${SKILL_CATALOGUES[@]}"; do
+  clone_or_update_repo "https://github.com/leynos/${catalogue}.git" "${HOME}/git/${catalogue}" "skills"
+done
 
 # Purpose:
 #   Copy all immediate skill directories into Codex and Claude skill paths.
@@ -95,7 +99,7 @@ clone_or_update_repo "${RUST_SKILL_REPO_URL}" "${RUST_SKILL_REPO_DIR}" "skills"
 #   0 when the source exists and copy commands succeed.
 # Side effects:
 #   Creates destination directories and copies skill directories into both
-#   ~/.codex/skills and ~/.claude/skills.
+#   the shared or Codex skills directory and ~/.claude/skills.
 function copy_skills() {
   local skills_src="$1"
  
@@ -119,4 +123,6 @@ function copy_skills() {
 }
 
 copy_skills "${REPO_DIR}/skills"
-copy_skills "${RUST_SKILL_REPO_DIR}/skills"
+for catalogue in "${SKILL_CATALOGUES[@]}"; do
+  copy_skills "${HOME}/git/${catalogue}/skills"
+done

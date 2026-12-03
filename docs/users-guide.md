@@ -63,8 +63,10 @@ moved to its own project. For installation, configuration, and support see
 
 ## Skills
 
-`install-skills` copies the `skills/` tree from the managed helper checkout
-into the user's agent skills directory.
+`install-skills` copies skills from the managed helper checkout and the Rust,
+Python, ReScript and TypeScript catalogues. It installs into `~/.agents/skills`
+when that directory exists, or `~/.codex/skills` otherwise. Claude receives the
+same skills in `~/.claude/skills`.
 
 Each skill is a directory containing a `SKILL.md` whose YAML frontmatter
 carries a required `name` field. That `name` is the discovery name a strict
@@ -87,9 +89,8 @@ manifest cannot be installed.
 
 The `biome-typescript`, `fast-check`, `lemmascript` and `zod4-typescript`
 skills are now maintained in
-[`leynos/typescript-skill`](https://github.com/leynos/typescript-skill). Use
-that repository for installation instructions and updates. This repository's
-`install-skills` no longer supplies these four skills.
+[`leynos/typescript-skill`](https://github.com/leynos/typescript-skill).
+`install-skills` installs them with `typescript-router` from that catalogue.
 
 ## Repository scratch sidecars
 
@@ -130,8 +131,8 @@ of scheduled runs, or to run an estate-wide sweep.
 The skill documents the shared `mutation-cargo.yml` and `mutation-mutmut.yml`
 reusable workflows behind thin, SHA-pinned callers, the adoption recipe and its
 baseline hazards, the caller contract test, survivor triage, and run sweeps. Run
-`install-skills` to copy it into `${HOME}/.codex/skills` and
-`${HOME}/.claude/skills`; the `rust-entrypoint` home phase runs it too.
+`install-skills` to copy it into the [agent skill directories](#skills). The
+`rust-entrypoint` home phase runs the installer too.
 
 ## Ansible testing
 
@@ -693,14 +694,13 @@ BDD runner exists, label these as proposed acceptance scenarios and explain how
 existing tests or manual checks cover them; suggesting features does not
 authorize adding a new framework or dependency.
 
-`install-skills` installs the new skill and its references alongside the other
-skills in `${HOME}/.codex/skills` and `${HOME}/.claude/skills`; the
-`rust-entrypoint` home phase runs that installer too. Its managed helper
-checkout retains both `skills/` and `agents/`, so the workflow can read the
-provider-neutral `agents/subagents.yml` manifest. The installer copies skills,
-not agent definitions, into the user skill directories. Installation supplies
-instructions, not CodeRabbit or Firecrawl credentials, Lody, agent processes,
-or permission to publish or merge.
+`install-skills` copies the skill and its references into the
+[agent skill directories](#skills). The `rust-entrypoint` home phase runs the
+installer too. Its managed helper checkout retains both `skills/` and
+`agents/`, so the workflow can read the provider-neutral `agents/subagents.yml`
+manifest. The installer copies skills, not agent definitions, into the user
+skill directories. Installation supplies instructions, not CodeRabbit or
+Firecrawl credentials, Lody, agent processes, or permission to publish or merge.
 
 For example, after approving the identified plan:
 
@@ -774,11 +774,11 @@ CodeRabbit review.
 
 ### Install and invoke
 
-`install-skills` delivers `pr-babysitting` with the other immediate skill
-directories to `${HOME}/.codex/skills` and `${HOME}/.claude/skills`. The
-`rust-entrypoint` home phase runs that installer too. The installer refreshes
-its managed checkout; do not point `REPO_DIR` at unpublished work. Installing a
-skill does not start monitoring, provision credentials, or authorize merges.
+`install-skills` copies `pr-babysitting` into the
+[agent skill directories](#skills). The `rust-entrypoint` home phase runs the
+installer too. The installer refreshes its managed checkout; do not point
+`REPO_DIR` at unpublished work. Installing a skill does not start monitoring,
+provision credentials, or authorize merges.
 
 Name the PR and the stopping point in the assignment. For readiness only:
 
