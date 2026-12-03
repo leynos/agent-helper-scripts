@@ -136,3 +136,40 @@ def test_a_four_backtick_fence_is_recognised_and_returned(
     assert example.identifier == "nested-fence-example"
     assert example.language == "markdown"
     assert example.body == "```python\nprint('hi')\n```"
+
+
+def test_illustrative_examples_are_opt_in(tmp_path: Path) -> None:
+    """Illustrations remain available to syntax checks and carry their reasons."""
+    document = _write_document(
+        tmp_path,
+        "<!-- illustrative-example: fragment | Needs an enclosing function. -->\n"
+        "```python\npass\n```\n",
+    )
+    assert load_tested_examples(document) == []
+    (example,) = load_tested_examples(document, include_illustrative=True)
+    assert example.identifier == "fragment"
+    assert example.reason == "Needs an enclosing function."
+
+
+@pytest.mark.parametrize("marker", ["fragment", "fragment | ", " | reason"])
+def test_an_ill_formed_illustrative_marker_is_rejected(
+    tmp_path: Path, marker: str
+) -> None:
+    """An illustrative marker requires a nonempty identifier and reason."""
+    document = _write_document(
+        tmp_path, f"<!-- illustrative-example: {marker} -->\n```python\npass\n```\n"
+    )
+    with pytest.raises(TestedExampleError, match="requires an identifier and a reason"):
+        load_tested_examples(document)
+
+
+def test_an_identifier_is_unique_across_marker_types(tmp_path: Path) -> None:
+    """An illustrative identifier cannot collide with a tested identifier."""
+    document = _write_document(
+        tmp_path,
+        "<!-- illustrative-example: repeated | Needs a repository. -->\n"
+        "```python\npass\n```\n\n"
+        "<!-- tested-example: repeated -->\n```python\npass\n```\n",
+    )
+    with pytest.raises(TestedExampleError, match="duplicate tested-example identifier"):
+        load_tested_examples(document)

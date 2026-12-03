@@ -91,7 +91,7 @@ def test_the_femtologging_guide_marks_every_executable_fence_but_not_mermaid() -
 
 def test_scripting_standards_marks_every_python_and_yaml_fence() -> None:
     """The scripting standards mark all 20 Python examples and the YAML example."""
-    examples = load_tested_examples(SCRIPTING_STANDARDS_PATH)
+    examples = load_tested_examples(SCRIPTING_STANDARDS_PATH, include_illustrative=True)
     _assert_contract_satisfied(
         examples, expected_count=SCRIPTING_STANDARDS_EXPECTED_EXAMPLE_COUNT
     )
@@ -116,3 +116,21 @@ def test_the_rust_doctest_guide_marks_every_rust_fence() -> None:
     assert "doctest-helpers-library" in identifiers, (
         "the Section 4.2 helper example must keep its stable identifier"
     )
+
+
+def test_scripting_example_markers_match_execution_tests() -> None:
+    """Every tested marker is claimed by a runtime test and vice versa."""
+    import test_scripting_standards_cyclopts_examples as cyclopts_tests
+    import test_scripting_standards_examples as scripting_tests
+
+    covered = {
+        identifier
+        for module in (cyclopts_tests, scripting_tests)
+        for name, function in vars(module).items()
+        if name.startswith("test_") and callable(function)
+        for mark in getattr(function, "pytestmark", ())
+        if mark.name == "executes_example"
+        for identifier in mark.args
+    }
+    examples = load_tested_examples(SCRIPTING_STANDARDS_PATH)
+    assert covered == {example.identifier for example in examples}

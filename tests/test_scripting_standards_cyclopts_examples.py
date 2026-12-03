@@ -99,6 +99,7 @@ def _run_app_and_parse_json(
 
 
 @pytest.mark.parametrize("case", VERSION_CASES)
+@pytest.mark.executes_example(*DRY_RUN_SCRIPT_EXAMPLES)
 def test_reference_scripts_read_the_version_from_the_environment(
     case: tuple[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -163,6 +164,7 @@ def _load_published_environment_test(
     return execute_example("pytest-environment")["test_reads_env_and_defaults"]
 
 
+@pytest.mark.executes_example("pytest-environment")
 def test_published_environment_example_accepts_the_reported_version(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

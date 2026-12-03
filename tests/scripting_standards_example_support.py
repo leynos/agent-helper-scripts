@@ -21,7 +21,7 @@ SCRIPTING_STANDARDS_PATH = (
 )
 EXAMPLES = {
     example.identifier: example
-    for example in load_tested_examples(SCRIPTING_STANDARDS_PATH)
+    for example in load_tested_examples(SCRIPTING_STANDARDS_PATH, include_illustrative=True)
 }
 
 
@@ -68,6 +68,7 @@ def execute_example(
 ) -> dict[str, Any]:
     """Execute one shipped Python example in an isolated module namespace."""
     example = EXAMPLES[identifier]
+    assert example.reason is None, f"cannot execute illustrative example {identifier!r}"
     assert example.language == "python", (
         f"tested example {identifier!r} must be a Python fence"
     )

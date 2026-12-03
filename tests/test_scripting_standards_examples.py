@@ -197,6 +197,7 @@ def test_ci_example_is_valid_yaml_and_maps_inputs() -> None:
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("catalogue-definition", "catalogue-scoped-use")
 def test_shared_catalogue_example_runs_a_registered_git_command(
     cmd_mox: CmdMox, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -225,6 +226,7 @@ def test_shared_catalogue_example_runs_a_registered_git_command(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("capture-output")
 def test_capture_output_example_returns_the_successful_stdout(
     cmd_mox: CmdMox, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -276,6 +278,7 @@ def test_capture_output_example_surfaces_a_missing_executable(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("execution-context-input")
 def test_execution_context_example_runs_with_cwd_environment_and_stdin(
     cmd_mox: CmdMox, tmp_path: Path
 ) -> None:
@@ -328,6 +331,7 @@ def test_execution_context_example_runs_with_cwd_environment_and_stdin(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("presence-flags")
 def test_presence_flag_example_builds_the_expected_argv(cmd_mox: CmdMox) -> None:
     """The shipped assertion and command execution preserve Cargo's flag form."""
     cmd_mox.mock("cargo").with_args(
@@ -346,6 +350,7 @@ def test_presence_flag_example_builds_the_expected_argv(cmd_mox: CmdMox) -> None
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("pipeline-results")
 def test_pipeline_example_checks_all_stages_and_returns_final_stdout(
     cmd_mox: CmdMox,
 ) -> None:
@@ -366,6 +371,7 @@ def test_pipeline_example_checks_all_stages_and_returns_final_stdout(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("concurrent-commands")
 def test_concurrent_example_runs_bounded_commands_in_submission_order(
     cmd_mox: CmdMox,
 ) -> None:
@@ -492,6 +498,7 @@ def test_concurrent_example_fail_fast_maps_compacted_results_to_submissions(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("observer-exit")
 def test_observer_example_filters_non_exit_events_and_logs_exit(
     cmd_mox: CmdMox,
     caplog: pytest.LogCaptureFixture,
@@ -512,6 +519,7 @@ def test_observer_example_filters_non_exit_events_and_logs_exit(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("cmd-mox-tests")
 def test_cmd_mox_happy_path_example_replays_and_verifies(
     cmd_mox: CmdMox, tmp_path: Path
 ) -> None:
@@ -532,6 +540,7 @@ def test_cmd_mox_failure_example_preserves_stderr_and_exit_code(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("cmd-mox-spy")
 def test_cmd_mox_spy_example_records_passthrough_arguments(
     cmd_mox: CmdMox, tmp_path: Path
 ) -> None:

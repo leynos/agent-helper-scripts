@@ -20,6 +20,7 @@ dev = [
 
 [tool.pytest.ini_options]
 markers = [
+  "executes_example(*identifiers): exercises the named published examples at runtime",
   "slow: exercises an external tool or process boundary",
 ]
 
