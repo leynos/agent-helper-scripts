@@ -44,9 +44,10 @@ comments[^2]:
    `edition2024` code-block fence does not enable merging in a crate using an
    older edition.[^3][^16]
 
-4. **Execution and Verification**: If compilation succeeds, `rustdoc` runs the
-   generated test executable or executables. Each example passes if it runs to
-   completion without panicking.[^3]
+4. **Execution and Verification**: An ordinary runnable doctest passes if it
+   compiles and runs to completion without panicking. A `compile_fail` example
+   passes when compilation fails. A `should_panic` example passes when it
+   compiles and then panics during execution.[^3]
 
 This model transforms doctests into integration tests.[^4] The test code does
 not have special access to the library's internals; it interacts with the
