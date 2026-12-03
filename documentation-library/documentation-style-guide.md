@@ -398,6 +398,8 @@ Name RFC files using the pattern `rfcs/rfc-nnnn-title-slug.md`, relative to the
      takes precedence.
   5. If either document has no introducing pull request, the title that sorts
      earlier alphabetically takes precedence.
+  6. If the criteria above do not distinguish the two documents, the title
+     that sorts earlier alphabetically takes precedence.
 
   This exception resolves a duplicate number claimed by exactly two published
   documents. Where three or more documents share a number, the maintainers
@@ -577,6 +579,8 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
      takes precedence.
   5. If either document has no introducing pull request, the title that sorts
      earlier alphabetically takes precedence.
+  6. If the criteria above do not distinguish the two documents, the title
+     that sorts earlier alphabetically takes precedence.
 
   This exception resolves a duplicate number claimed by exactly two published
   documents. Where three or more documents share a number, the maintainers
