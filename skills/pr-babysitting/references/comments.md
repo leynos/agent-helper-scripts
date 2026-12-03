@@ -204,6 +204,26 @@ for the necessary fix. Please distinguish an incorrect proposed remedy from
 an invalid underlying concern.
 ```
 
+## Standalone responses
+
+Use the original GitHub object permalink. Issue comments use `#issuecomment-…`,
+reviews use `#pullrequestreview-…`, and inline comments use `#discussion_r…`.
+For a new question without an antecedent, omit the source header.
+
+```text
+In response to: <source permalink>
+
+@coderabbitai For <head SHA> based on <base SHA>, <answer and evidence>.
+
+In your standalone reply, link the source permalink and any fix or evidence
+you reviewed. Identify the reviewed candidate, say whether the disposition is
+accepted, open or needs clarification, and list what you could not reassess.
+```
+
+For several sources, start with one `In response to:` line per permalink. Map
+every finding to the permalink it answers, its disposition and its evidence.
+Point the published review index at the resulting response.
+
 ## Review-banner findings
 
 Post a new top-level issue comment. Each item must identify its original
@@ -211,15 +231,19 @@ finding and receive a separate disposition, even when several share one
 underlying fix.
 
 ```text
-@coderabbitai Please reconcile the findings in <review banner URL> for
-<published head SHA>, based on <base SHA>.
+In response to: <review banner permalink>
+In response to: <additional source permalink, when applicable>
 
-<finding 1>: <fixed/already fixed/invalid/out of scope>; <evidence>.
-<finding 2>: <disposition>; <evidence>.
+@coderabbitai Please reconcile these findings for <published head SHA>,
+based on <base SHA>.
+
+<finding 1 and source permalink>: <disposition and evidence>.
+<finding 2 and source permalink>: <disposition and evidence>.
 
 All referenced repairs have been pushed. Please confirm which findings are
 resolved and provide an AI coding agent prompt for any valid remaining work.
-This is a focused reconciliation, not a request for a fresh whole-PR review.
+Link each source in your reply and identify the reviewed head/base and any
+findings you could not reassess. Keep the reconciliation scoped to these items.
 ```
 
 ## Pre-merge checks
@@ -276,6 +300,8 @@ Published head: <full SHA>; base: <full SHA>.
 The latest completed review round is <clean / documentation or comment
 formatting only>. Its valid findings have been addressed and pushed.
 Earlier substantive findings: <dispositions and confirmation links>.
+Published review index: <issue comment permalink>.
+Coverage gaps, approved deferrals and pending confirmations: <links and state>.
 Pre-merge checks: <current results or accepted row dispositions>.
 CI: <current candidate-bound results>.
 Rebase/stack state: <verified target and prerequisites>.
