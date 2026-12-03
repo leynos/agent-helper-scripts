@@ -405,7 +405,9 @@ Name RFC files using the pattern `rfcs/rfc-nnnn-title-slug.md`, relative to the
   documents. Where three or more documents share a number, the maintainers
   choose the document that keeps it, so the outcome does not depend on the
   order in which pairs are compared. Where either document is still on an
-  unmerged branch, resolve the duplicate after the first document merges.
+  unmerged branch, resolve the duplicate after the first document merges: the
+  published document keeps the number, and the unmerged document takes the next
+  free number when it is published.
 - Keep the slug stable once the RFC is published. If the title changes
   materially, rename the file, keep the number, and update every inbound link.
 
@@ -586,7 +588,9 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
   documents. Where three or more documents share a number, the maintainers
   choose the document that keeps it, so the outcome does not depend on the
   order in which pairs are compared. Where either document is still on an
-  unmerged branch, resolve the duplicate after the first document merges.
+  unmerged branch, resolve the duplicate after the first document merges: the
+  published document keeps the number, and the unmerged document takes the next
+  free number when it is published.
 
 ### Required sections
 
