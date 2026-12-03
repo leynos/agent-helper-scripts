@@ -784,8 +784,9 @@ contents of the manual.
   `Widget::render`, import the enclosing type, such as
   `# use crate_name::Widget;`, and call the method through the type or on a
   receiver. A trait method needs its trait in scope unless it is already in
-  scope, for example through the prelude. A method cannot be imported on its
-  own.
+  scope, for example through the prelude. A bound such as
+  `T: crate_name::Trait` or a fully qualified call also makes the method
+  callable without a separate import. A method cannot be imported on its own.
 - Use `no_run` for complete examples that must compile but must not execute,
   such as examples that require external resources, environment-specific setup,
   or a long-running service.
