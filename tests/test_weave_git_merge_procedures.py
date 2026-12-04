@@ -1274,7 +1274,7 @@ def test_recovery_evidence_must_cover_staged_unstaged_and_untracked_work(
     )
 
 
-# --- v0.5.1 managed user-wide baseline ---------------------------------------
+# --- v0.7.1 managed user-wide baseline ---------------------------------------
 #
 # The estate baseline registers the driver globally and selects it through a
 # managed global attributes block for `rs`, `py`, `ts`, and `tsx` by default.
@@ -1282,7 +1282,7 @@ def test_recovery_evidence_must_cover_staged_unstaged_and_untracked_work(
 # selection, is bypassed with a command-scoped override of the named driver
 # rather than by editing attribute files. The tests below execute those
 # documented commands against real Git. The stubbed `weave check` transcript
-# reproduces the 0.5.1 no-scope sentence so the documented fail-closed guard is
+# reproduces the 0.7.1 no-scope sentence so the documented fail-closed guard is
 # exercised without a Weave installation.
 
 DRIVER_OVERRIDE = (
@@ -1295,9 +1295,18 @@ DRIVER_OVERRIDE = (
 )
 OVERRIDE_DRIVER_COMMAND = "git merge-file --zdiff3 --marker-size=%L %A %O %B"
 NOTHING_CHECKED_TRANSCRIPT = (
-    "weave check: no merge in progress (no MERGE_HEAD) and HEAD is not a merge "
-    "commit, so there is no three-way context to verify a resolution against. "
+    "weave check: no merge, rebase, cherry-pick or revert in progress and HEAD "
+    "is not a merge commit, so there is no three-way context to verify a "
+    "resolution against. "
     "NOTHING WAS CHECKED - this is not a clean bill of health."
+)
+# What 0.7.1 prints when Git leaves a stale `REBASE_HEAD` after a conflicted
+# rebase completes: a scope over zero files, with exit status 0.
+STALE_REBASE_HEAD_TRANSCRIPT = (
+    "weave check: working tree vs the three merge stages of HEAD x REBASE_HEAD "
+    "(rebase in progress) - 0 file(s) either side changed\n"
+    "weave check: NOTHING WAS VERIFIED. This is not a clean bill of health - "
+    "weave had no file to look at."
 )
 CLEAN_CHECK_TRANSCRIPT = (
     "OK: example.py - markers cleared, no unanimous-line loss, no duplicated "
@@ -1306,8 +1315,11 @@ CLEAN_CHECK_TRANSCRIPT = (
 # A transcription of the skill's fail-closed `weave check` wrapper.
 CHECK_GUARD_SCRIPT = """
 set -u
-if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-  echo 'weave check: no MERGE_HEAD; working-tree mode has no three-way scope' >&2
+if ! { git rev-parse -q --verify MERGE_HEAD ||
+       git rev-parse -q --verify REBASE_HEAD ||
+       git rev-parse -q --verify CHERRY_PICK_HEAD ||
+       git rev-parse -q --verify REVERT_HEAD; } >/dev/null; then
+  echo 'weave check: no operation ref; scope exists only for a merge commit' >&2
 fi
 WEAVE_CHECK_OUT=$(mktemp -t weave-check.XXXXXX) || exit 1
 weave check | tee -- "$WEAVE_CHECK_OUT"
@@ -1318,7 +1330,7 @@ if [ "$TEE_STATUS" -ne 0 ]; then
   echo 'andon: weave check output was not captured; stop before the audit' >&2
   exit 1
 fi
-if grep -q 'NOTHING WAS CHECKED' -- "$WEAVE_CHECK_OUT"; then
+if grep -qE 'NOTHING WAS (CHECKED|VERIFIED)' -- "$WEAVE_CHECK_OUT"; then
   echo 'andon: weave check verified nothing; record unchecked, not clean' >&2
   exit 1
 fi
@@ -1566,10 +1578,10 @@ def test_baseline_driver_command_supplies_the_event_flag_itself(
     )
 
 
-def test_weave_check_working_tree_scope_exists_only_for_merges(
+def test_weave_check_working_tree_scope_follows_the_operation_ref(
     diverged: tuple[Path, Path, Path],
 ) -> None:
-    """A rebase stop and a completed rebase give `weave check` nothing to verify."""
+    """A rebase stop has an operation ref; a completed rebase has none."""
     repository, source, attributes = diverged
     del attributes
     _diverge_competing(repository, source)
@@ -1579,7 +1591,8 @@ def test_weave_check_working_tree_scope_exists_only_for_merges(
     assert stopped.returncode != 0, "the competing edits must stop the rebase"
     assert _ref_exists(repository, "REBASE_HEAD"), "Git must record the rebase stop"
     assert not _ref_exists(repository, "MERGE_HEAD"), (
-        "a rebase stop has no MERGE_HEAD, so working-tree `weave check` has no scope"
+        "a rebase stop has no MERGE_HEAD; since Weave 0.6.0 `weave check` derives "
+        "its scope from REBASE_HEAD instead"
     )
     # Keep topic's `alpha`, so the replayed commit still differs from `main`
     # and the merge below is a real merge rather than "already up to date".
@@ -1587,7 +1600,14 @@ def test_weave_check_working_tree_scope_exists_only_for_merges(
     _git(repository, "add", "example.py")
     completed = _git(repository, "-c", "core.editor=true", "rebase", "--continue", check=False)
     assert completed.returncode == 0, f"the resolved rebase must complete: {completed.stderr}"
-    assert not _ref_exists(repository, "MERGE_HEAD"), "a completed rebase leaves no MERGE_HEAD"
+    # Git can leave REBASE_HEAD behind after a conflicted rebase completes, so
+    # the reliable signal that no rebase is running is the absent state directory.
+    rebase_state = Path(
+        _git(repository, "rev-parse", "--git-path", "rebase-merge").stdout.strip()
+    )
+    assert not (repository / rebase_state).exists(), (
+        "a completed rebase leaves no operation in progress for `weave check`"
+    )
     assert _parent_count(repository) == 1, (
         "a replayed commit has one parent, so `weave check` cannot infer a merge"
     )
@@ -1621,7 +1641,7 @@ def test_check_guard_fails_closed_on_a_nothing_checked_transcript(
         "a `weave check` that verified nothing exits 0 upstream; the wrapper must "
         "turn that into a stop rather than a pass"
     )
-    assert "no MERGE_HEAD" in unchecked.stderr, (
+    assert "no operation ref" in unchecked.stderr, (
         "the wrapper must say why working-tree mode had no scope"
     )
     assert "record unchecked, not clean" in unchecked.stderr, (
@@ -1637,11 +1657,32 @@ def test_check_guard_fails_closed_on_a_nothing_checked_transcript(
         repository, _fake_weave(tmp_path / "checked", CLEAN_CHECK_TRANSCRIPT).parent
     )
     assert checked.returncode == 0, f"a verified clean run must pass: {checked.stderr}"
-    assert "no MERGE_HEAD" not in checked.stderr, (
+    assert "no operation ref" not in checked.stderr, (
         "with a merge in progress the scope warning must not fire"
     )
     assert "weave_check_status=0" in checked.stdout, (
         "the receipt must carry the checker's own exit status"
+    )
+
+
+def test_check_guard_fails_closed_on_a_stale_rebase_head_transcript(
+    diverged: tuple[Path, Path, Path], tmp_path: Path
+) -> None:
+    """A scope over zero files is recorded as unchecked, not clean."""
+    repository, source, attributes = diverged
+    del attributes
+    _diverge(repository, source)
+    _git(repository, "merge", "--no-ff", "--no-commit", "--quiet", "topic")
+
+    unchecked = _run_check_guard(
+        repository,
+        _fake_weave(tmp_path / "stale", STALE_REBASE_HEAD_TRANSCRIPT).parent,
+    )
+    assert unchecked.returncode == 1, (
+        "`NOTHING WAS VERIFIED` exits 0 upstream; the wrapper must stop on it"
+    )
+    assert "record unchecked, not clean" in unchecked.stderr, (
+        "the wrapper must name the evidence state it recorded"
     )
 
 

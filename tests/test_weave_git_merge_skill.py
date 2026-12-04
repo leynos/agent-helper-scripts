@@ -243,7 +243,7 @@ def test_skill_reads_driver_stderr_and_supports_event_capture() -> None:
     )
 
 
-def test_skill_describes_the_v051_managed_user_wide_estate_baseline() -> None:
+def test_skill_describes_the_v071_managed_user_wide_estate_baseline() -> None:
     """The skill states managed user-wide enrolment and how to verify a host."""
     _, skill = _skill_frontmatter()
     prose = _prose(skill)
@@ -329,7 +329,7 @@ def test_skill_describes_the_v051_managed_user_wide_estate_baseline() -> None:
     assert "ambient activation the deployment removed" not in prose, (
         "the superseded prohibition rationale must not survive"
     )
-    assert "WEAVE_TIMEOUT" in prose and "0.5.x removed the watchdog" in skill, (
+    assert "WEAVE_TIMEOUT" in prose and "0.5.x and later removed the watchdog" in skill, (
         "the 0.3.x-only timeout must be marked as removed rather than documented "
         "as current behaviour"
     )
@@ -427,13 +427,27 @@ def test_skill_runs_weave_check_only_when_the_installed_version_supports_it() ->
     assert "Neither interface replaces" in _prose(skill), (
         "Weave self-validation must not replace the independent semantic audit"
     )
-    assert "only when `MERGE_HEAD` exists or `HEAD` is a merge commit" in _prose(
-        skill
-    ), "the working-tree mode's scope rule must be stated"
+    for operation_ref in (
+        "`MERGE_HEAD`",
+        "`REBASE_HEAD`",
+        "`CHERRY_PICK_HEAD`",
+        "`REVERT_HEAD`",
+    ):
+        assert operation_ref in _prose(skill), (
+            f"the working-tree mode's scope rule must name {operation_ref}"
+        )
+    assert "`NOTHING WAS VERIFIED`" in _prose(skill), (
+        "a stale REBASE_HEAD yields a second unchecked sentence the wrapper must catch"
+    )
+    assert "it cannot tell that a literal value" in _prose(skill), (
+        "an OK verdict must not be read as validating values"
+    )
     assert "git rev-parse -q --verify MERGE_HEAD" in _prose(skill), (
         "the scope precondition must be checked with an executable command"
     )
-    assert "grep -q 'NOTHING WAS CHECKED' -- \"$WEAVE_CHECK_OUT\"" in _prose(skill), (
+    assert "grep -qE 'NOTHING WAS (CHECKED|VERIFIED)' -- \"$WEAVE_CHECK_OUT\"" in _prose(
+        skill
+    ), (
         "the wrapper must fail closed on the upstream no-scope sentence"
     )
     assert 'exit "$CHECK_STATUS"' in skill, (
@@ -447,8 +461,65 @@ def test_skill_runs_weave_check_only_when_the_installed_version_supports_it() ->
     assert "TEE_STATUS=${PIPE_STATUSES[1]}" in _prose(skill), (
         "a failed capture must also stop the wrapper"
     )
-    assert "No 0.5.1 mode verifies a completed rebase's tree" in _prose(skill), (
-        "the checker's limit for rebases must be explicit"
+    assert "For a rebase that did not stop, or one already completed, no mode" in (
+        _prose(skill)
+    ), "the checker's limit for rebases must be explicit"
+
+
+def test_skill_states_that_weave_is_a_tool_not_an_autopilot() -> None:
+    """The gate requirement is prominent, ahead of every command block."""
+    _, skill = _skill_frontmatter()
+    prose = _prose(skill)
+
+    heading = "## Weave is a tool, not an autopilot"
+    assert heading in prose, "the skill must open with the non-negotiable rule"
+    section, _, _ = skill.partition(heading)[2].partition("\n## ")
+    assert "```" not in section, "the rule must be stated before any command"
+    assert skill.index(heading) < skill.index("## Know the estate baseline"), (
+        "the rule must precede the estate baseline"
+    )
+    section_prose = _prose(section)
+    assert "A clean Weave merge is not evidence of a correct merge" in section_prose
+    assert "full commit gate" in section_prose, "the gate must be named"
+    assert "before it is committed, continued, or pushed" in section_prose, (
+        "the gate must precede every way of recording the result"
+    )
+    assert '"No conflict markers" never substitutes for the gate' in section_prose
+    assert "do not patch around the failure" in section_prose, (
+        "a failed gate after an auto-merge must send the work back to inspection"
+    )
+    assert "non-code content and for constants and literal values" in section_prose
+
+
+def test_skill_scrutinizes_non_code_content_and_constants() -> None:
+    """The mandatory review names its categories and gives runnable commands."""
+    _, skill = _skill_frontmatter()
+    prose = _prose(skill)
+
+    assert "## Scrutinize non-code content and constants" in prose
+    section = skill.partition("## Scrutinize non-code content and constants")[2]
+    section = section.partition("\n## ")[0]
+    section_prose = _prose(section)
+    for category in (
+        "Markdown",
+        "lock files",
+        "comments and docstrings",
+        "file-level text outside any entity",
+        "version pins",
+        "regular expressions",
+        "enum values",
+    ):
+        assert category in section_prose, f"the review must name {category!r}"
+    for command in (
+        "git diff -U0 --no-color --no-ext-diff",
+        "git range-diff --creation-factor=999",
+        'changed_lines "$BRANCH_BASE" "$OLD_HEAD"',
+        'changed_lines --cached "$OLD_HEAD"',
+        "grep -zEv",
+    ):
+        assert command in section, f"the review must show {command!r}"
+    assert "full commit gate" in section_prose, (
+        "the review must hand over to the full gate rather than replace it"
     )
 
 
@@ -883,7 +954,7 @@ def test_behaviour_reference_records_the_estate_baseline_and_version_drift() -> 
     assert "`.hs`, `.vue`, `.svelte`, and `.erb`, are declined" in _prose(behaviour), (
         "the declined extensions must be named"
     )
-    assert "they have not been replayed against 0.5.1" in _prose(behaviour), (
+    assert "they have not been replayed against 0.7.1" in _prose(behaviour), (
         "the pin must not be presented as a fix for the recorded corruptions"
     )
 
