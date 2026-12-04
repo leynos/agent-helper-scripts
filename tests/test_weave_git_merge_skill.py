@@ -489,6 +489,12 @@ def test_skill_states_that_weave_is_a_tool_not_an_autopilot() -> None:
         "a failed gate after an auto-merge must send the work back to inspection"
     )
     assert "non-code content and for constants and literal values" in section_prose
+    assert "`--no-commit`" in section_prose, (
+        "the stop before recording must be arranged up front, not after Git commits"
+    )
+    assert "isolated checkout with no operator credentials" in section_prose, (
+        "an executable gate must not run untrusted code with operator credentials"
+    )
 
 
 def test_skill_scrutinizes_non_code_content_and_constants() -> None:
@@ -511,15 +517,19 @@ def test_skill_scrutinizes_non_code_content_and_constants() -> None:
     ):
         assert category in section_prose, f"the review must name {category!r}"
     for command in (
-        "git diff -U0 --no-color --no-ext-diff",
+        "git diff -U0 --no-color --no-ext-diff --no-textconv",
         "git range-diff --creation-factor=999",
-        'changed_lines "$BRANCH_BASE" "$OLD_HEAD"',
-        'changed_lines --cached "$OLD_HEAD"',
+        'changed_lines "$BRANCH_BASE" "$OLD_HEAD" > "$INTENT" || exit 1',
+        'changed_lines --cached "$OLD_HEAD" > "$APPLIED" || exit 1',
         "grep -zEv",
+        "xargs -0 printf '%q\\n'",
     ):
         assert command in section, f"the review must show {command!r}"
     assert "full commit gate" in section_prose, (
         "the review must hand over to the full gate rather than replace it"
+    )
+    assert "review the staged index, not `HEAD`" in section_prose, (
+        "a pre-commit merge review must inspect the staged result"
     )
 
 

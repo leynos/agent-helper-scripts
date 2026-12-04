@@ -1440,7 +1440,13 @@ cherry-pick must pass the repository's full commit gate before it is committed,
 continued, or pushed. The same section requires the resolved diff to be
 reviewed with particular scrutiny for non-code content and for constants and
 literals, using the procedure in "Scrutinize non-code content and constants".
-The skill tests assert these requirements, so reword them only with the tests.
+The ordering is operational: merges and cherry-picks run with `--no-commit` so
+the staged result is reviewed and gated before it is recorded, a rebase runs
+the full gate as its `--exec` step or on the finished tree, and executable gate
+steps for untrusted changes run in an isolated, credential-free checkout. The
+review helper `changed_lines` is extracted from `SKILL.md` and executed by
+`tests/test_weave_review_commands.py`. The skill tests assert these
+requirements, so reword them only with the tests.
 
 ### Read-only primary checkout
 

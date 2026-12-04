@@ -519,7 +519,12 @@ review the resolved diff with particular scrutiny for non-code content
 for constants and literals (version pins, limits, timeouts, flags, regular
 expressions, and enum values). When the gate fails after an auto-merge, inspect
 the merge and resolve it by hand or with the built-in merge fallback rather
-than patch around it.
+than patch around it. Because Git records clean results without stopping, run
+merges and cherry-picks with `--no-commit`, gate the staged result before
+committing, and run the full gate as the `--exec` step or on the finished tree
+for a rebase. The gate executes repository code, so for an untrusted
+contributor's changes run it in an isolated checkout with no operator
+credentials.
 
 Treat the primary checkout as a read-only coordination anchor for unattended
 merge and rebase work; never use it as a scratch, formatting, conflict-repair,

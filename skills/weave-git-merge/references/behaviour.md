@@ -34,14 +34,12 @@ replicated data type (CRDT) recording never decide merge success.
 
 From 0.5.x, exit `1` output carries a `refused_by:` comment inside each
 enhanced marker box, naming the guard that declined to auto-merge. Since 0.6.0
-the pointer
-`weave: run 'weave explain <path>' for per-hunk detail, 'weave check' to
-verify your resolution`
-rides on the closing marker line of the first box, so resolving that box
-removes it; before 0.6.0 it was a trailing comment line that survived
-resolution. That hint is the whole findings channel; the `.weave-findings.json`
-sidecar is written only with `WEAVE_FINDINGS=1`, and the per-entity audit
-sidecar only with `--audit` or `WEAVE_AUDIT=1`.
+the pointer to `weave explain <path>` for per-hunk detail and to `weave check`
+for verification rides on the closing marker line of the first box, so
+resolving that box removes it; before 0.6.0 it was a trailing comment line that
+survived resolution. That hint is the whole findings channel; the
+`.weave-findings.json` sidecar is written only with `WEAVE_FINDINGS=1`, and the
+per-entity audit sidecar only with `--audit` or `WEAVE_AUDIT=1`.
 
 The contract above describes what the driver reports, not what Git or an agent
 may safely infer. A return code of `0` means the driver accepted the bytes it
@@ -180,16 +178,19 @@ been replayed against the corruptions recorded above.
   scrutiny.
 - **0.6.0** made the driver fail closed. A clean exit now means the result
   passed the checks in `weave_core::verify`: no markers, no unanimously kept
-  line lost, no line or declaration stated more often than either side states
-  it, no name used that an input bound and the result no longer binds, a result
-  that parses when both sides do, a JSON, TOML, or YAML result that still loads
-  without a key stated twice, and no `case` label or map key duplicated. A
-  merge that fails a check falls back to Git's line merge, or to a single
-  `unverified merge` conflict. Upstream notes to expect fewer clean merges than
-  0.5.4. It also added the closing-marker hint, neighbouring top-level
-  statement composition, collection unions, rule-settled conflicts, an ARITY
-  finding in `weave check`, rebase and cherry-pick scope for working-tree
-  `weave check`, and entity-level `weave edit` with per-entity `--revert`.
+  line lost, no line stated more often than applying both sides' edits to the
+  base states it (so two sides that each add the same line may yield two
+  copies, which the budget permits), no declaration stated more often than
+  either side states it, no name used that an input bound and the result no
+  longer binds, a result that parses when both sides do, a JSON, TOML, or YAML
+  result that still loads without a key stated twice, and no `case` label or
+  map key duplicated. A merge that fails a check falls back to Git's line
+  merge, or to a single `unverified merge` conflict. Upstream notes to expect
+  fewer clean merges than 0.5.4. It also added the closing-marker hint,
+  neighbouring top-level statement composition, collection unions, rule-settled
+  conflicts, an ARITY finding in `weave check`, rebase and cherry-pick scope
+  for working-tree `weave check`, and entity-level `weave edit` with per-entity
+  `--revert`.
 - **0.6.2** made the CLI and MCP output clearer for agents, shared parses within
   one merge, and made repository-scope `weave check` faster with identical
   findings.
@@ -331,10 +332,15 @@ the two parents when `HEAD` is a merge commit. For a replay the base is the
 replayed commit's parent. A completed rebase leaves a single-parent `HEAD` and
 no operation ref, and a rebase `--exec` step runs with none, so in those states
 the command prints a sentence containing `NOTHING WAS CHECKED` and exits `0`.
-Git can leave a stale `REBASE_HEAD` after a conflicted rebase completes; the
-command then reports a rebase in progress over zero files and prints
-`NOTHING WAS VERIFIED`, also with exit `0`. The upstream wording is explicit
-that neither is a clean bill of health. `--base`, `--ours`, and `--theirs`
+Git can leave a stale `REBASE_HEAD` after a conflicted rebase completes, and
+0.7.1 selects that ref without checking that a rebase is running. The command
+then reports a rebase in progress over the commit the ref names: often zero
+files and `NOTHING WAS VERIFIED` with exit `0`, but possibly a real scope, and
+a clean verdict, about an obsolete operation. The phrase guard cannot catch the
+second case, so the skill's wrapper also requires a rebase state directory
+before it accepts a `REBASE_HEAD` scope, and fingerprints the repository state
+around the checker. The upstream wording is explicit that the unchecked
+sentences are not a clean bill of health. `--base`, `--ours`, and `--theirs`
 select a cross-file binding pass between two revisions that emits findings
 JSON; it compares three inputs rather than verifying the resolved tree being
 accepted. No mode verifies a completed rebase.

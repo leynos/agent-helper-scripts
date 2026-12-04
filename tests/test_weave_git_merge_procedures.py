@@ -32,6 +32,7 @@ test contributing anything.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -1312,34 +1313,19 @@ CLEAN_CHECK_TRANSCRIPT = (
     "OK: example.py - markers cleared, no unanimous-line loss, no duplicated "
     "definitions or lines, no dangling references"
 )
-# A transcription of the skill's fail-closed `weave check` wrapper.
-CHECK_GUARD_SCRIPT = """
-set -u
-if ! { git rev-parse -q --verify MERGE_HEAD ||
-       git rev-parse -q --verify REBASE_HEAD ||
-       git rev-parse -q --verify CHERRY_PICK_HEAD ||
-       git rev-parse -q --verify REVERT_HEAD; } >/dev/null; then
-  echo 'weave check: no operation ref; scope exists only for a merge commit' >&2
-fi
-WEAVE_CHECK_OUT=$(mktemp -t weave-check.XXXXXX) || exit 1
-weave check | tee -- "$WEAVE_CHECK_OUT"
-PIPE_STATUSES=("${PIPESTATUS[@]}")
-CHECK_STATUS=${PIPE_STATUSES[0]}
-TEE_STATUS=${PIPE_STATUSES[1]}
-if [ "$TEE_STATUS" -ne 0 ]; then
-  echo 'andon: weave check output was not captured; stop before the audit' >&2
-  exit 1
-fi
-if grep -qE 'NOTHING WAS (CHECKED|VERIFIED)' -- "$WEAVE_CHECK_OUT"; then
-  echo 'andon: weave check verified nothing; record unchecked, not clean' >&2
-  exit 1
-fi
-printf 'weave_check_status=%s\\nevidence=%s\\n' "$CHECK_STATUS" "$WEAVE_CHECK_OUT"
-if [ "$CHECK_STATUS" -ne 0 ]; then
-  echo 'andon: weave check reported findings or failed; stop before accepting' >&2
-  exit "$CHECK_STATUS"
-fi
-"""
+SKILL_PATH = Path(__file__).resolve().parents[1] / "skills" / "weave-git-merge" / "SKILL.md"
+
+
+def _documented_check_guard() -> str:
+    """Extract the skill's fail-closed `weave check` wrapper from its bash block."""
+    text = SKILL_PATH.read_text(encoding="utf-8")
+    blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
+    matching = [block for block in blocks if "weave check | tee" in block]
+    assert len(matching) == 1, "the skill must document exactly one check wrapper"
+    return "set -u\n" + matching[0]
+
+
+CHECK_GUARD_SCRIPT = _documented_check_guard()
 FINDINGS_CHECK_TRANSCRIPT = (
     "FOUND: example.py - line kept by both sides is missing: 'return \"base\"'"
 )
@@ -1578,10 +1564,15 @@ def test_baseline_driver_command_supplies_the_event_flag_itself(
     )
 
 
-def test_weave_check_working_tree_scope_follows_the_operation_ref(
+def test_git_state_behind_the_weave_check_scope_rules(
     diverged: tuple[Path, Path, Path],
 ) -> None:
-    """A rebase stop has an operation ref; a completed rebase has none."""
+    """Verify the Git state the documented `weave check` scope rules rely on.
+
+    This exercises Git only. Weave is not installed in CI, so it does not
+    assert what `weave check` prints; the wrapper tests below cover how the
+    documented guard reacts to each transcript.
+    """
     repository, source, attributes = diverged
     del attributes
     _diverge_competing(repository, source)
@@ -1683,6 +1674,55 @@ def test_check_guard_fails_closed_on_a_stale_rebase_head_transcript(
     )
     assert "record unchecked, not clean" in unchecked.stderr, (
         "the wrapper must name the evidence state it recorded"
+    )
+
+
+def test_check_guard_stops_on_a_stale_rebase_head_even_with_a_clean_verdict(
+    diverged: tuple[Path, Path, Path], tmp_path: Path
+) -> None:
+    """A lingering REBASE_HEAD is not a running rebase, whatever Weave prints."""
+    repository, source, attributes = diverged
+    del attributes
+    _diverge_competing(repository, source)
+    _git(repository, "switch", "--quiet", "topic")
+    _git(repository, *UNATTENDED_PREFIX, "rebase", "main", check=False)
+    source.write_text(BASE_SOURCE.replace(_ALPHA_BASE, _ALPHA_TOPIC), encoding="utf-8")
+    _git(repository, "add", "example.py")
+    _git(repository, "-c", "core.editor=true", "rebase", "--continue")
+    if not _ref_exists(repository, "REBASE_HEAD"):
+        pytest.skip("this Git removes REBASE_HEAD when a rebase completes")
+
+    stopped = _run_check_guard(
+        repository, _fake_weave(tmp_path / "clean", CLEAN_CHECK_TRANSCRIPT).parent
+    )
+
+    assert stopped.returncode == 1, "an obsolete scope must not yield a verdict"
+    assert "stale REBASE_HEAD" in stopped.stderr, "the wrapper must say why it stopped"
+    assert "weave_check_status=" not in stopped.stdout, "no receipt for an obsolete scope"
+
+
+def test_check_guard_discards_a_verdict_when_the_state_moves(
+    diverged: tuple[Path, Path, Path], tmp_path: Path
+) -> None:
+    """A checker run that overlaps another actor's change is not accepted."""
+    repository, source, attributes = diverged
+    del attributes
+    _diverge(repository, source)
+    _git(repository, "merge", "--no-ff", "--no-commit", "--quiet", "topic")
+    fake_bin = tmp_path / "moving"
+    fake_bin.mkdir()
+    script = fake_bin / "weave"
+    script.write_text(
+        f"#!/bin/sh\nprintf '\\n# moved\\n' >> {shlex.quote(str(source))}\n"
+        f"printf '%s\\n' {shlex.quote(CLEAN_CHECK_TRANSCRIPT)}\n"
+    )
+    script.chmod(0o755)
+
+    discarded = _run_check_guard(repository, fake_bin)
+
+    assert discarded.returncode == 1, "a verdict over moved state must not pass"
+    assert "operation changed while weave check ran" in discarded.stderr, (
+        "the wrapper must name why the verdict was discarded"
     )
 
 

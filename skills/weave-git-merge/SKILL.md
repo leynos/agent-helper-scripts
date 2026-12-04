@@ -23,6 +23,15 @@ verdict.
   repository's full commit gate (formatting, lint, type checking, tests, and
   whatever else the repository defines) before it is committed, continued, or
   pushed. "No conflict markers" never substitutes for the gate.
+- Git records a clean result without stopping, so arrange the stop up front:
+  run a merge or cherry-pick with `--no-commit`, review and gate the staged
+  result, then commit. A rebase has no such flag and replays on a detached
+  `HEAD`; the branch moves only when the replay finishes. Run the full gate as
+  the `--exec` step, or on the finished tree before the branch is used or
+  pushed, and at every conflict stop before `git rebase --continue`.
+- The gate executes repository code. For changes from an untrusted contributor,
+  run its executable steps in an isolated checkout with no operator
+  credentials, never in the operator's own checkout.
 - The author of the operation reviews the resolved diff, with particular
   scrutiny for non-code content and for constants and literal values. See
   [Scrutinize non-code content and constants](#scrutinize-non-code-content-and-constants).
@@ -485,10 +494,12 @@ text separately, and performs cleanup and structural validation. A clean exit
 means no recorded conflict remains; it is not proof that the result has the
 intended semantics.
 
-Resolve remaining markers, perform the structural check, review the result as
-described below, run the repository's full commit gate, then `git add` the path
-and continue the Git operation. A Weave-resolved result that has not passed the
-gate is not ready to commit, continue, or push.
+Resolve remaining markers, perform the structural check, and `git add` the
+path, so that staging filters have already produced the bytes Git will record.
+Review the staged result as described below, run the repository's full commit
+gate over exactly that staged content, then continue the Git operation. Restage
+and rerun the gate after any further edit. A Weave-resolved result that has not
+passed the gate is not ready to commit, continue, or push.
 
 ## Guard every replayed commit
 
@@ -637,40 +648,59 @@ full:
 
 Record the operation inputs first (`BRANCH_BASE`, `OLD_HEAD`, `TARGET`, and,
 for a merge, `MERGE_BASE`), then compare what each side intended against what
-the result applied. Define the filter once:
+the result applied. The helper keeps file and hunk order, drops only the line
+numbers, runs no text-conversion command on repository content, and fails when
+Git does, so an invalid revision cannot read as an empty, identical diff:
 
 ```bash
-changed_lines() { git diff -U0 --no-color --no-ext-diff "$@" | grep -E '^[-+]' | sort; }
+changed_lines() {
+  local diff_output
+  diff_output=$(git diff -U0 --no-color --no-ext-diff --no-textconv --no-renames "$@") || return 1
+  printf '%s\n' "$diff_output" | sed -nE '/^(diff |@@|[-+])/{s/^@@ [^@]* @@/@@/;p;}'
+}
+INTENT=$(mktemp -t weave-intent.XXXXXX) || exit 1
+APPLIED=$(mktemp -t weave-applied.XXXXXX) || exit 1
 ```
 
-For a rebase, once it has completed, any line in the output is a difference
-between the branch's own change and what landed on the target, and each one
-needs an explanation:
+For a rebase, once it has completed, compare the branch's own change with what
+landed on the target; every difference needs an explanation. Exit status `1`
+from `diff` means differences, and anything higher is a failure:
 
 ```bash
-diff <(changed_lines "$BRANCH_BASE" "$OLD_HEAD") <(changed_lines "$TARGET" HEAD)
+changed_lines "$BRANCH_BASE" "$OLD_HEAD" > "$INTENT" || exit 1
+changed_lines "$TARGET" HEAD > "$APPLIED" || exit 1
+diff "$INTENT" "$APPLIED"
 git range-diff --creation-factor=999 "$BRANCH_BASE..$OLD_HEAD" "$TARGET..HEAD"
 ```
 
-For a merge, run both directions after resolving and staging, before
-`git commit`; the second pair of arguments reads `HEAD` instead of `--cached`
-once the merge is committed. Here `TARGET` is the commit merged in:
+For a merge or cherry-pick run with `--no-commit`, review the staged index, not
+`HEAD`, which still names the pre-merge tip. Here `TARGET` is the commit merged
+in, and the comparison runs once per side:
 
 ```bash
-diff <(changed_lines "$MERGE_BASE" "$TARGET") <(changed_lines --cached "$OLD_HEAD")
-diff <(changed_lines "$MERGE_BASE" "$OLD_HEAD") <(changed_lines --cached "$TARGET")
+changed_lines "$MERGE_BASE" "$TARGET" > "$INTENT" || exit 1
+changed_lines --cached "$OLD_HEAD" > "$APPLIED" || exit 1
+diff "$INTENT" "$APPLIED"
+changed_lines "$MERGE_BASE" "$OLD_HEAD" > "$INTENT" || exit 1
+changed_lines --cached "$TARGET" > "$APPLIED" || exit 1
+diff "$INTENT" "$APPLIED"
 ```
 
 Lines that differ are expected only where the other side touched the same
-region; every other difference is a lost or invented change. Then enumerate and
-read the high-risk content:
+region; every other difference is a lost, misplaced, or invented change. Then
+enumerate and read the high-risk content in the result itself. Pick the result
+form once: the staged index before a merge or cherry-pick commit, or `HEAD`
+after a completed rebase or commit:
 
 ```bash
-# Non-code paths changed by the result: read every hunk of each.
-git diff --name-only -z "$TARGET" HEAD | grep -zEv '\.(rs|py|ts|tsx)$' | tr '\0' '\n'
+# Completed operation: the result against TARGET.
+git diff --name-only -z --no-textconv "$TARGET" HEAD |
+  grep -zEv '\.(rs|py|ts|tsx)$' | xargs -0 printf '%q\n'
+grep -E $'^[-+].*([0-9"\'`]|true|false|null|None)' "$APPLIED"
 
-# Changed lines that carry a literal: digits, quotes, or boolean/null words.
-changed_lines "$TARGET" HEAD | grep -E $'[0-9"\'`]|true|false|null|None'
+# Staged merge or cherry-pick: repeat both against each parent with
+# `git diff --cached --name-only -z "$OLD_HEAD"` and `... "$TARGET"`, and
+# filter the `changed_lines --cached` output for each side.
 ```
 
 Adjust the extension list to the repository's code languages. The `grep` is a
@@ -725,23 +755,48 @@ replayed commit's parent. A completed rebase leaves a single-parent `HEAD`, and
 a rebase that replays a commit without stopping never exposes an operation ref,
 so in those states the command prints a sentence containing
 `NOTHING WAS CHECKED` and exits `0`. Git can also leave a stale `REBASE_HEAD`
-behind after a conflicted rebase completes; `weave check` then reports a
-"rebase in progress" over zero files and says `NOTHING WAS VERIFIED`, again
-with exit `0`. Both are explicit "unchecked" states, never a pass. Even a
-verdict of `OK` answers only its four questions: it cannot tell that a literal
-value, a version pin, a prose sentence, or a configuration entry came out
-wrong, and a file type with no Weave grammar receives no verdict beyond Git's
-own. Its closing sentence that re-reading the files "will not find anything
-this did not" is true of those four questions only. Confirm the scope before
-running it and fail closed on the sentence:
+behind after a conflicted rebase completes. `weave check` selects that ref
+without checking that a rebase is running, so it reports a "rebase in progress"
+over whatever commit the ref names: usually zero files and
+`NOTHING WAS VERIFIED` with exit `0`, but possibly a real scope and a clean
+verdict about an obsolete operation. The wrapper therefore stops on a
+`REBASE_HEAD` with no rebase state directory, and it fingerprints the `HEAD`,
+operation refs, index, and working tree around the checker so a verdict is
+discarded if anything moved. The unchecked sentences are explicit states, never
+a pass. Even a verdict of `OK` answers only its four questions: it cannot tell
+that a literal value, a version pin, a prose sentence, or a configuration entry
+came out wrong, and a file type with no Weave grammar receives no verdict
+beyond Git's own. Its closing sentence that re-reading the files "will not find
+anything this did not" is true of those four questions only. Confirm the scope
+before running it and fail closed on the sentence:
 
 ```bash
+GIT_DIR_REBASE=$(git rev-parse --git-path rebase-merge) || exit 1
+GIT_DIR_APPLY=$(git rev-parse --git-path rebase-apply) || exit 1
+if git rev-parse -q --verify REBASE_HEAD >/dev/null &&
+   [ ! -e "$GIT_DIR_REBASE" ] && [ ! -e "$GIT_DIR_APPLY" ]; then
+  echo 'andon: stale REBASE_HEAD with no rebase in progress; scope is obsolete' >&2
+  exit 1
+fi
 if ! { git rev-parse -q --verify MERGE_HEAD ||
        git rev-parse -q --verify REBASE_HEAD ||
        git rev-parse -q --verify CHERRY_PICK_HEAD ||
        git rev-parse -q --verify REVERT_HEAD; } >/dev/null; then
   echo 'weave check: no operation ref; scope exists only for a merge commit' >&2
 fi
+# Fingerprint the operation so a concurrent actor cannot swap the state under us.
+weave_state() (
+  set -o pipefail
+  {
+    git rev-parse HEAD
+    for ref in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+      git rev-parse -q --verify "$ref" || echo none
+    done
+    git diff --cached --binary --no-ext-diff --no-textconv
+    git diff --binary --no-ext-diff --no-textconv
+  } | git hash-object --stdin
+)
+STATE_BEFORE=$(weave_state) || exit 1
 WEAVE_CHECK_OUT=$(mktemp -t weave-check.XXXXXX) || exit 1
 weave check | tee -- "$WEAVE_CHECK_OUT"
 # Copy the array in one step: any later command, even an assignment, resets it.
@@ -750,6 +805,10 @@ CHECK_STATUS=${PIPE_STATUSES[0]}
 TEE_STATUS=${PIPE_STATUSES[1]}
 if [ "$TEE_STATUS" -ne 0 ]; then
   echo 'andon: weave check output was not captured; stop before the audit' >&2
+  exit 1
+fi
+if [ "$(weave_state)" != "$STATE_BEFORE" ]; then
+  echo 'andon: the operation changed while weave check ran; discard the verdict' >&2
   exit 1
 fi
 if grep -qE 'NOTHING WAS (CHECKED|VERIFIED)' -- "$WEAVE_CHECK_OUT"; then
