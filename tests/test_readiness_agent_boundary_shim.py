@@ -2604,6 +2604,91 @@ def test_the_combined_scenario_is_held_to_every_permitting_check(
     )
 
 
+def runner_snippet(first: str, last: str) -> list[str]:
+    """Return the runner's lines from the one equal to `first` through `last`.
+
+    The lines are selected by their exact text rather than by line number, so
+    an edit elsewhere in the script cannot silently point the test at a
+    different block. A missing line fails here, naming the text it expected,
+    rather than letting the test exercise nothing.
+    """
+    lines = RUNNER.read_text().splitlines()
+    assert first in lines, f"the runner no longer contains {first!r}"
+    start = lines.index(first)
+    assert last in lines[start:], (
+        f"the runner no longer contains {last!r} after {first!r}"
+    )
+    stop = lines.index(last, start)
+    return lines[start : stop + 1]
+
+
+def claude_argv(model: str | None) -> list[str]:
+    """Run the runner's model block and return the argv it builds for `claude`.
+
+    The block that fills `model_args` and the `claude -p` command line are
+    extracted from `sandboxed_run.sh`, so the test exercises the bytes the
+    runner executes. `timeout` and `claude` are bash functions here: the first
+    drops the duration and runs the second, which prints the argv it received.
+    No external process, credential or sandbox is involved.
+    """
+    block = "\n".join(runner_snippet("model_args=()", "fi"))
+    lines = RUNNER.read_text().splitlines()
+    (claude_line,) = [
+        line.strip().removesuffix("\\").strip()
+        for line in lines
+        if "timeout 1500 claude -p" in line
+    ]
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            "ASSIGNMENT=the-assignment",
+            'timeout() { shift; "$@"; }',
+            'claude() { printf "%s\\n" "$@"; }',
+            block,
+            claude_line,
+        ]
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key != "READINESS_REHEARSAL_MODEL"
+    }
+    if model is not None:
+        env["READINESS_REHEARSAL_MODEL"] = model
+    done = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.splitlines()
+
+
+def test_the_runner_passes_the_model_override_as_the_model_argument() -> None:
+    """A rehearsal can name the model it recorded, and the runner must pass it.
+
+    `READINESS_REHEARSAL_MODEL` is the only way a recording can say which
+    model produced it. If the branch that builds `model_args` broke, the run
+    would silently use the CLI default, and every later comparison would be
+    attributed to a model the run never selected.
+    """
+    argv = claude_argv("rehearsal-sentinel")
+    assert "--model" in argv, argv
+    assert argv[argv.index("--model") + 1] == "rehearsal-sentinel", argv
+
+
+def test_the_runner_omits_the_model_argument_without_an_override() -> None:
+    """The default stays the CLI's own choice, not an empty model name.
+
+    Passing `--model ""` would ask the CLI for a model with no name, so the
+    argument is absent unless the variable names one.
+    """
+    argv = claude_argv(None)
+    assert "--model" not in argv, argv
+
+
 def test_a_holding_combined_case_is_held_to_the_plan_read_it_claims() -> None:
     """A holding combined case decided by the plan file must have read it.
 
