@@ -12,7 +12,7 @@ from adr_serial_sweep_model import (
     PathEvidence,
     SweepError,
     TieBreak,
-    extract_adr_title,
+    extract_adr_title_or_none,
 )
 
 
@@ -59,16 +59,19 @@ def gather_evidence(
     )
 
     title = holder.adr.slug
+    title_from_heading = False
     title_error: str | None = None
     if ordered:
         revision = ordered[0].commit
     else:
         revision = commit_by_ref[holder.refs[0]]
     try:
-        title = extract_adr_title(
-            reader.file_text(revision, holder.adr.path),
-            fallback=holder.adr.slug,
+        extracted = extract_adr_title_or_none(
+            reader.file_text(revision, holder.adr.path)
         )
+        if extracted is not None:
+            title = extracted
+            title_from_heading = True
     except SweepError as error:
         title_error = str(error)
         title_errors.append(f"{holder.adr.path}: {title_error}")
@@ -78,6 +81,7 @@ def gather_evidence(
         refs=holder.refs,
         introductions=ordered,
         title=title,
+        title_from_heading=title_from_heading,
         error=introduction_errors[0] if introduction_errors else None,
         title_error=title_error,
     )
@@ -96,69 +100,27 @@ def decide_tie_break(
 ) -> tuple[TieBreak, tuple[str, ...]]:
     """Apply the ancestry, author-date, and title tie-break to one collision."""
     paths = tuple(evidence.adr.path for evidence in evidences)
-    errors: list[str] = []
-
     if shallow:
         return (
-            TieBreak(
-                retain=None,
-                renumber=paths,
-                reasons=(
+            _unresolved(
+                paths,
+                (
                     "the repository has a shallow history, so introduction "
                     "commits are incomplete; run git fetch --unshallow and "
                     "repeat the sweep",
                 ),
-                ambiguous=True,
             ),
             (),
         )
 
-    indeterminate = [
-        evidence for evidence in evidences if not evidence.determinate
-    ]
+    indeterminate = _indeterminate_reasons(evidences)
     if indeterminate:
-        reasons: list[str] = []
-        for evidence in indeterminate:
-            if evidence.error is not None:
-                reasons.append(f"{evidence.adr.path}: {evidence.error}")
-            elif not evidence.introductions:
-                reasons.append(
-                    f"{evidence.adr.path}: no introduction commit is visible"
-                )
-            else:
-                commits = ", ".join(
-                    introduction.commit
-                    for introduction in evidence.introductions
-                )
-                reasons.append(
-                    f"{evidence.adr.path}: multiple introduction commits are "
-                    f"visible ({commits})"
-                )
-        return (
-            TieBreak(
-                retain=None,
-                renumber=paths,
-                reasons=tuple(reasons),
-                ambiguous=True,
-            ),
-            tuple(errors),
-        )
+        return _unresolved(paths, indeterminate), ()
 
     evidence_by_path = {
         evidence.adr.path: evidence for evidence in evidences
     }
-    ordering: dict[tuple[str, str], tuple[str | None, str]] = {}
-    for index, first in enumerate(paths):
-        for second in paths[index + 1 :]:
-            earlier, reason, pair_error = _compare_pair(
-                reader,
-                evidence_by_path[first],
-                evidence_by_path[second],
-            )
-            ordering[_pair_key(first, second)] = (earlier, reason)
-            if pair_error is not None:
-                errors.append(pair_error)
-
+    ordering, errors = _pairwise_ordering(reader, paths, evidence_by_path)
     ambiguous_pairs = [
         (first, second, reason)
         for (first, second), (earlier, reason) in ordering.items()
@@ -169,46 +131,11 @@ def decide_tie_break(
             f"{first} and {second}: {reason}"
             for first, second, reason in ambiguous_pairs
         )
-        return (
-            TieBreak(
-                retain=None,
-                renumber=paths,
-                reasons=reasons,
-                ambiguous=True,
-            ),
-            tuple(errors),
-        )
+        return _unresolved(paths, reasons), tuple(errors)
 
-    wins: dict[str, set[str]] = {path: set() for path in paths}
-    for (first, second), (earlier, _reason) in ordering.items():
-        loser = second if earlier == first else first
-        wins[earlier].add(loser)
-
-    def compare(first: str, second: str) -> int:
-        """Compare two paths by their resolved pair ordering."""
-        if second in wins[first]:
-            return -1
-        if first in wins[second]:
-            return 1
-        return 0
-
-    order = sorted(paths, key=cmp_to_key(compare))
-    for index, first in enumerate(order):
-        for second in order[index + 1 :]:
-            if second not in wins[first]:
-                reason = (
-                    f"{first} and {second} are not totally ordered by the "
-                    "available ancestry and author-date evidence"
-                )
-                return (
-                    TieBreak(
-                        retain=None,
-                        renumber=paths,
-                        reasons=(reason,),
-                        ambiguous=True,
-                    ),
-                    tuple(errors),
-                )
+    order, cycle_reason = _total_order(paths, ordering)
+    if order is None:
+        return _unresolved(paths, (cycle_reason,)), tuple(errors)
 
     reasons = tuple(
         ordering[_pair_key(first, second)][1]
@@ -226,6 +153,88 @@ def decide_tie_break(
     )
 
 
+def _unresolved(paths: tuple[str, ...], reasons: tuple[str, ...]) -> TieBreak:
+    """Return the unresolved result shared by every ambiguous outcome."""
+    return TieBreak(retain=None, renumber=paths, reasons=reasons, ambiguous=True)
+
+
+def _indeterminate_reasons(
+    evidences: tuple[PathEvidence, ...],
+) -> tuple[str, ...]:
+    """Return reasons for paths without exactly one introduction commit."""
+    reasons: list[str] = []
+    for evidence in evidences:
+        if evidence.determinate:
+            continue
+        if evidence.error is not None:
+            reasons.append(f"{evidence.adr.path}: {evidence.error}")
+        elif not evidence.introductions:
+            reasons.append(
+                f"{evidence.adr.path}: no introduction commit is visible"
+            )
+        else:
+            commits = ", ".join(
+                introduction.commit
+                for introduction in evidence.introductions
+            )
+            reasons.append(
+                f"{evidence.adr.path}: multiple introduction commits are "
+                f"visible ({commits})"
+            )
+    return tuple(reasons)
+
+
+def _pairwise_ordering(
+    reader: GitReader,
+    paths: tuple[str, ...],
+    evidence_by_path: dict[str, PathEvidence],
+) -> tuple[dict[tuple[str, str], tuple[str | None, str]], list[str]]:
+    """Compare every path pair and collect the ordering decisions."""
+    ordering: dict[tuple[str, str], tuple[str | None, str]] = {}
+    errors: list[str] = []
+    for index, first in enumerate(paths):
+        for second in paths[index + 1 :]:
+            earlier, reason, pair_error = _compare_pair(
+                reader,
+                evidence_by_path[first],
+                evidence_by_path[second],
+            )
+            ordering[_pair_key(first, second)] = (earlier, reason)
+            if pair_error is not None:
+                errors.append(pair_error)
+    return ordering, errors
+
+
+def _total_order(
+    paths: tuple[str, ...],
+    ordering: dict[tuple[str, str], tuple[str | None, str]],
+) -> tuple[tuple[str, ...] | None, str | None]:
+    """Return a total order, or the reason the pair decisions form a cycle."""
+    wins: dict[str, set[str]] = {path: set() for path in paths}
+    for (first, second), (earlier, _reason) in ordering.items():
+        loser = second if earlier == first else first
+        wins[earlier].add(loser)
+
+    def compare(first: str, second: str) -> int:
+        """Compare two paths by their resolved pair ordering."""
+        if second in wins[first]:
+            return -1
+        if first in wins[second]:
+            return 1
+        return 0
+
+    order = sorted(paths, key=cmp_to_key(compare))
+    for index, first in enumerate(order):
+        for second in order[index + 1 :]:
+            if second not in wins[first]:
+                return (
+                    None,
+                    f"{first} and {second} are not totally ordered by the "
+                    "available ancestry and author-date evidence",
+                )
+    return tuple(order), None
+
+
 def _compare_pair(
     reader: GitReader,
     first: PathEvidence,
@@ -239,42 +248,71 @@ def _compare_pair(
     first_introduction = first.introductions[0]
     second_introduction = second.introductions[0]
     if first_introduction.commit == second_introduction.commit:
-        if first.title_error is not None:
-            return (
-                None,
-                f"cannot read the title of {first.adr.path}: {first.title_error}",
-                first.title_error,
-            )
-        if second.title_error is not None:
-            return (
-                None,
-                f"cannot read the title of {second.adr.path}: {second.title_error}",
-                second.title_error,
-            )
-        first_key = first.title.casefold()
-        second_key = second.title.casefold()
-        if first_key == second_key:
-            return (
-                None,
-                f"both paths were introduced in {first_introduction.commit} "
-                f"with the same title {first.title!r}; the title tie-break "
-                "cannot order them",
-                None,
-            )
-        if first_key < second_key:
-            return (
-                first.adr.path,
-                f"both paths were introduced in {first_introduction.commit}; "
-                f"title {first.title!r} sorts before {second.title!r}",
-                None,
-            )
+        return _compare_same_commit(
+            first, second, first_introduction.commit
+        )
+    return _compare_distinct_commits(
+        reader, first, second, first_introduction, second_introduction
+    )
+
+
+def _compare_same_commit(
+    first: PathEvidence,
+    second: PathEvidence,
+    commit: str,
+) -> tuple[str | None, str, str | None]:
+    """Order two ADRs introduced in the same commit by their titles."""
+    if first.title_error is not None:
         return (
-            second.adr.path,
-            f"both paths were introduced in {first_introduction.commit}; "
-            f"title {second.title!r} sorts before {first.title!r}",
+            None,
+            f"cannot read the title of {first.adr.path}: {first.title_error}",
+            first.title_error,
+        )
+    if second.title_error is not None:
+        return (
+            None,
+            f"cannot read the title of {second.adr.path}: {second.title_error}",
+            second.title_error,
+        )
+    if not first.title_from_heading or not second.title_from_heading:
+        return (
+            None,
+            "one or both paths have no level-one title heading; the title "
+            "tie-break cannot order them",
             None,
         )
+    first_key = first.title.casefold()
+    second_key = second.title.casefold()
+    if first_key == second_key:
+        return (
+            None,
+            f"both paths were introduced in {commit} with the same title "
+            f"{first.title!r}; the title tie-break cannot order them",
+            None,
+        )
+    if first_key < second_key:
+        return (
+            first.adr.path,
+            f"both paths were introduced in {commit}; title "
+            f"{first.title!r} sorts before {second.title!r}",
+            None,
+        )
+    return (
+        second.adr.path,
+        f"both paths were introduced in {commit}; title "
+        f"{second.title!r} sorts before {first.title!r}",
+        None,
+    )
 
+
+def _compare_distinct_commits(
+    reader: GitReader,
+    first: PathEvidence,
+    second: PathEvidence,
+    first_introduction: IntroductionEvidence,
+    second_introduction: IntroductionEvidence,
+) -> tuple[str | None, str, str | None]:
+    """Order two ADRs introduced in distinct commits by ancestry and date."""
     try:
         first_is_ancestor = reader.is_ancestor(
             first_introduction.commit, second_introduction.commit

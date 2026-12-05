@@ -12,7 +12,10 @@ The sweep is read-only and works offline. Run it from a repository after a
 
 In a ``--single-branch`` clone, ``git fetch --all --prune`` updates only the
 configured branches. Add fetch refspecs for every relevant branch, or use a
-clone that tracks them, before treating a clean result as estate-wide.
+clone that tracks them, before treating a clean result as estate-wide. A remote
+with ``remote.<name>.skipFetchAll=true`` is skipped by ``git fetch --all``;
+fetch it explicitly. The sweep reads ``refs/heads/`` and ``refs/remotes/``; a
+remote whose fetch refspec writes to another namespace is not visible.
 
 The installed ``adr-serial-sweep`` launcher uses the managed helper checkout.
 A contributor without the helper bootstrap can run this file directly from an

@@ -1,4 +1,4 @@
-"""Run the style guide's published ADR serial namespace sweep example."""
+"""Run the published ADR serial namespace sweep examples."""
 
 from __future__ import annotations
 
@@ -17,6 +17,36 @@ from adr_serial_sweep_test_support import (
     install_launcher,
     isolated_git_environment,
 )
+from tested_example_test_support import load_marked_example
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+MIGRATION_GUIDE_PATH = REPOSITORY_ROOT / "docs" / "v0-3-0-migration-guide.md"
+
+
+def _run_example(
+    body: str,
+    consumer: Path,
+    bin_directory: Path,
+    *,
+    errexit: bool,
+) -> subprocess.CompletedProcess[str]:
+    """Run a published example in a consumer checkout with an isolated launcher."""
+    environment = isolated_git_environment()
+    environment.pop("BASH_ENV", None)
+    environment["HELPER_TOOLS_REPO_DIR"] = str(REPOSITORY_ROOT)
+    environment["PATH"] = os.pathsep.join(
+        [str(bin_directory), environment.get("PATH", os.defpath)]
+    )
+    shell_flags = "-euo" if errexit else "-uo"
+    return subprocess.run(  # noqa: S603 - fixed bash argv, published example.
+        ["bash", shell_flags, "pipefail", "-c", body],
+        cwd=consumer,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
 
 
 @pytest.mark.slow
@@ -34,21 +64,8 @@ def test_the_published_adr_sweep_example_runs_from_a_consumer_checkout(
     create_bare_remote(consumer, tmp_path / "origin.git", "origin")
     bin_directory = tmp_path / "bin"
     install_launcher(bin_directory / "adr-serial-sweep")
-    environment = isolated_git_environment()
-    environment["HELPER_TOOLS_REPO_DIR"] = str(Path(__file__).resolve().parents[1])
-    environment["PATH"] = os.pathsep.join(
-        [str(bin_directory), environment.get("PATH", os.defpath)]
-    )
 
-    result = subprocess.run(  # noqa: S603 - fixed bash argv, published example.
-        ["bash", "-euo", "pipefail", "-c", body],
-        cwd=consumer,
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=180,
-    )
+    result = _run_example(body, consumer, bin_directory, errexit=True)
 
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "docs/adrs/adr-0001-example.md" in result.stdout
@@ -76,23 +93,33 @@ def test_the_published_example_stops_when_the_refresh_fails(
     )
     bin_directory = tmp_path / "bin"
     install_launcher(bin_directory / "adr-serial-sweep")
-    environment = isolated_git_environment()
-    environment["HELPER_TOOLS_REPO_DIR"] = str(
-        Path(__file__).resolve().parents[1]
-    )
-    environment["PATH"] = os.pathsep.join(
-        [str(bin_directory), environment.get("PATH", os.defpath)]
-    )
 
-    result = subprocess.run(  # noqa: S603 - fixed bash argv, published example.
-        ["bash", "-uo", "pipefail", "-c", body],
-        cwd=consumer,
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=180,
-    )
+    result = _run_example(body, consumer, bin_directory, errexit=False)
 
     assert result.returncode != 0, (result.stdout, result.stderr)
     assert "ADR serial namespace sweep" not in result.stdout
+
+
+@pytest.mark.slow
+def test_the_published_migration_example_runs_from_a_consumer_checkout(
+    tmp_path: Path,
+) -> None:
+    """The migration guide's marked example works from a consumer checkout."""
+    example = load_marked_example(
+        MIGRATION_GUIDE_PATH, "adr-serial-sweep-migration"
+    )
+    consumer = init_repository(tmp_path / "consumer")
+    commit_adr(
+        consumer,
+        "docs/adrs/adr-0001-example.md",
+        "Example",
+    )
+    create_bare_remote(consumer, tmp_path / "origin.git", "origin")
+    bin_directory = tmp_path / "bin"
+    install_launcher(bin_directory / "adr-serial-sweep")
+
+    result = _run_example(example.body, consumer, bin_directory, errexit=True)
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "docs/adrs/adr-0001-example.md" in result.stdout
+    assert "highest visible serial: 0001" in result.stdout

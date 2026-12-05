@@ -61,6 +61,7 @@ __all__ = (
     "NON_EXECUTABLE_LANGUAGES",
     "TestedExample",
     "TestedExampleError",
+    "load_marked_example",
     "load_tested_examples",
 )
 
@@ -201,6 +202,61 @@ def load_tested_examples(path: Path) -> list[TestedExample]:
         index = body_end_index + 1
 
     return examples
+
+
+def load_marked_example(path: Path, identifier: str) -> TestedExample:
+    """Load one marked example by identifier.
+
+    This focused loader is for a published document that is not yet under the
+    document-wide marker contract, such as a migration guide. It finds the
+    requested marker and its immediately following fence, but it does not
+    validate or require markers on the document's other fences.
+
+    Parameters
+    ----------
+    path
+        Markdown file to scan from disk.
+    identifier
+        The stable identifier carried by the example's marker comment.
+
+    Returns
+    -------
+    TestedExample
+        The marked example.
+
+    Raises
+    ------
+    TestedExampleError
+        If no marker with ``identifier`` is followed immediately by a fence, or
+        the fence is never closed.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for index, line in enumerate(lines):
+        marker = _MARKER_RE.match(line)
+        if marker is None or marker.group("identifier") != identifier:
+            continue
+        fence_index = index + 1
+        if fence_index >= len(lines):
+            break
+        fence_match = _FENCE_OPEN_RE.match(lines[fence_index])
+        if fence_match is None:
+            raise TestedExampleError(
+                f"{path}:{index + 1}: marker {identifier!r} is not "
+                "immediately followed by a fence"
+            )
+        fence = fence_match.group("fence")
+        body_lines, _end = _read_fence_body(
+            lines, fence_index, fence, path, fence_index + 1
+        )
+        return TestedExample(
+            identifier=identifier,
+            language=fence_match.group("language"),
+            body="\n".join(body_lines),
+            line=fence_index + 1,
+        )
+    raise TestedExampleError(
+        f"{path}: no tested-example marker {identifier!r} was found"
+    )
 
 
 def _marker_identifier_before(

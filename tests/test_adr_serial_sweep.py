@@ -53,6 +53,23 @@ def test_non_canonical_paths_are_ignored(path: str) -> None:
     assert sweep.parse_adr_path(path) is None, path
 
 
+def test_a_trailing_newline_is_not_a_canonical_path() -> None:
+    """A newline after the canonical filename is rejected, not parsed."""
+    assert sweep.parse_adr_path("docs/adrs/adr-0001-example.md\n") is None
+
+
+def test_a_title_strips_edge_markdown_emphasis() -> None:
+    """Edge emphasis and code markers are removed before title comparison."""
+    assert (
+        sweep.extract_adr_title("# ADR 0084: **Zulu**\n", fallback="slug")
+        == "Zulu"
+    )
+    assert (
+        sweep.extract_adr_title("# ADR 0084: `Alpha`\n", fallback="slug")
+        == "Alpha"
+    )
+
+
 @pytest.mark.parametrize(
     ("heading", "expected"),
     (
@@ -289,6 +306,36 @@ def test_same_introduction_commit_uses_alphabetical_title_order(
     assert collision.tie_break.retain == second_path
     assert collision.tie_break.renumber == (first_path,)
     assert "sorts before" in " ".join(collision.tie_break.reasons)
+
+
+def test_same_commit_missing_heading_is_ambiguous(tmp_path: Path) -> None:
+    """One path without a level-one heading cannot win a title tie-break."""
+    first_path = "docs/adrs/adr-0084-alpha.md"
+    second_path = "docs/adrs/adr-0084-beta.md"
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: (first_path, second_path)},
+        introductions={
+            (commit, first_path): (intro,),
+            (commit, second_path): (intro,),
+        },
+        files={
+            (commit, first_path): "# ADR 0084: Alpha\n",
+            (commit, second_path): "No heading.\n",
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    assert "no level-one title heading" in " ".join(
+        collision.tie_break.reasons
+    )
+    assert report.exit_code == sweep.EXIT_COLLISION
 
 
 def test_same_commit_equal_titles_are_ambiguous(tmp_path: Path) -> None:

@@ -182,7 +182,14 @@ function install_helper_symlink()
 {
   local script_name=$1
   local destination=${2:-"${HOME}/.local/bin/${script_name}"}
-  local source_path="${HELPER_TOOLS_REPO_DIR}/${script_name}"
+  local helper_root
+  local source_path
+
+  if ! helper_root=$(cd -- "${HELPER_TOOLS_REPO_DIR}" 2>/dev/null && pwd); then
+    bootstrap_log "Error: HELPER_TOOLS_REPO_DIR is not a directory: ${HELPER_TOOLS_REPO_DIR}"
+    exit 1
+  fi
+  source_path="${helper_root}/${script_name}"
 
   if [[ ! -f "${source_path}" ]]; then
     bootstrap_log "Error: expected ${source_path} from the cloned agent-helper-scripts repo"

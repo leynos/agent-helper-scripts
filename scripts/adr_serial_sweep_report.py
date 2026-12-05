@@ -92,6 +92,10 @@ def _format_collision(collision: Collision) -> list[str]:
                 )
         if evidence.title_error is not None:
             lines.append(f"      title: unavailable ({evidence.title_error})")
+        elif not evidence.title_from_heading:
+            lines.append(
+                "      title: not determinable (no level-one heading)"
+            )
         lines.append(
             "      retrieve: git log --diff-filter=A --no-renames "
             "--full-history --format='%H %aI %cI' <REF> -- "

@@ -660,13 +660,18 @@ collision was found, and `2` means the scan was incomplete or a Git command
 failed. Status `2` takes precedence over `1`. A clean result is evidence about
 fetched refs only. It cannot see unfetched branches, forks that are not
 configured as remotes, prose-only reservations, uncommitted changes, or an
-allocation made after the scan. This is a contributor-side pre-publication
-gate, not an atomic reservation, and it is deliberately not a CI job: an
-ordinary CI checkout cannot see every open branch or fork. If the refresh
-fails, do not treat a stale report as a valid publication check. In a
-`--single-branch` clone, `git fetch --all --prune` updates only the configured
-branches; add fetch refspecs for every relevant branch, or use a clone that
-tracks them, before treating a clean result as estate-wide. Run the sweep
+allocation made after the scan. The sweep reads `refs/heads/` and
+`refs/remotes/`; a remote whose fetch refspec writes to another namespace is
+not visible, so map its branches under `refs/remotes/<name>/` or scan that
+namespace separately. This is a contributor-side pre-publication gate, not an
+atomic reservation, and it is deliberately not a CI job: an ordinary CI
+checkout cannot see every open branch or fork. If the refresh fails, do not
+treat a stale report as a valid publication check. In a `--single-branch` clone,
+`git fetch --all --prune` updates only the configured branches; add fetch
+refspecs for every relevant branch, or use a clone that tracks them, before
+treating a clean result as estate-wide. A remote configured with
+`remote.<name>.skipFetchAll=true` is skipped by `git fetch --all`; run
+`git fetch --prune <name>` explicitly for each such remote. Run the sweep
 before allocating a serial, after every rebase, and again immediately before
 publication; a single run at the start of a long-lived branch is not enough.
 

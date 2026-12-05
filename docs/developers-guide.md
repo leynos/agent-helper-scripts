@@ -2385,10 +2385,14 @@ The tests are:
 - `tests/test_adr_serial_sweep_delivery.py` covers refresh, read-only
   operation, failure statuses, shallow history, merge history, inherited
   repository selectors, offline reuse, and launcher delivery.
-- `tests/test_adr_serial_sweep_example.py` executes the marked `sh` example
-  from the shipped style guide and proves a failed refresh stops the sweep.
+- `tests/test_adr_serial_sweep_example.py` executes the marked `sh` examples
+  from the shipped style guide and the migration guide, and proves a failed
+  refresh stops the sweep. `tests/tested_example_test_support.py` provides the
+  focused `load_marked_example` loader for a document not yet under the
+  whole-document marker contract.
 - `tests/test_bootstrap_common.py` covers the sparse-checkout paths, the
-  `get-python-tooling` symlink installation, and the environment warm-up.
+  absolute symlink installation, the environment warm-up, and the direct
+  invocation failure paths.
 
 Do not add mandatory CI enforcement for the sweep. An ordinary CI checkout
 cannot establish estate-wide visibility of open branches and forks.

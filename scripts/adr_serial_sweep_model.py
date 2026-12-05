@@ -29,6 +29,9 @@ _ADR_TITLE_PREFIX_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+#: Leading or trailing Markdown emphasis and code markers on a heading title.
+_MARKDOWN_EDGE_EMPHASIS = re.compile(r"^(?:\*\*|__|\*|_|`)+|(?:\*\*|__|\*|_|`)+$")
+
 #: Status for a complete scan with no collisions.
 EXIT_CLEAN = 0
 
@@ -150,6 +153,7 @@ class PathEvidence:
     refs: tuple[str, ...]
     introductions: tuple[IntroductionEvidence, ...]
     title: str
+    title_from_heading: bool = False
     error: str | None = None
     title_error: str | None = None
 
@@ -216,7 +220,7 @@ class SweepReport:
 
 def parse_adr_path(path: str) -> AdrPath | None:
     """Parse a canonical ADR path, returning ``None`` for another path."""
-    match = ADR_PATH_PATTERN.match(path)
+    match = ADR_PATH_PATTERN.fullmatch(path)
     if match is None:
         return None
     return AdrPath(
@@ -226,21 +230,30 @@ def parse_adr_path(path: str) -> AdrPath | None:
     )
 
 
-def extract_adr_title(text: str, fallback: str) -> str:
-    """Return the title from an ADR's first level-one heading.
+def extract_adr_title_or_none(text: str) -> str | None:
+    """Return the title from an ADR's first level-one heading, if any.
 
     The canonical heading is ``# Architectural decision record (ADR) nnnn:
     <title>``. Shorter headings such as ``# ADR nnnn: <title>`` and
-    ``# ADR nnnn — <title>`` are accepted, and the fallback title slug is
-    returned when the first non-empty line is not a usable heading.
+    ``# ADR nnnn — <title>`` are accepted. Leading and trailing Markdown
+    emphasis or code markers are removed before comparison. ``None`` means the
+    first non-empty line is not a usable heading.
     """
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
         if not stripped.startswith("# "):
-            return fallback
+            return None
         heading = stripped[2:].strip()
         match = _ADR_TITLE_PREFIX_PATTERN.match(heading)
-        return match.group("title").strip() if match else heading
-    return fallback
+        title = match.group("title").strip() if match else heading
+        title = _MARKDOWN_EDGE_EMPHASIS.sub("", title).strip()
+        return title or None
+    return None
+
+
+def extract_adr_title(text: str, fallback: str) -> str:
+    """Return the ADR heading title, or the fallback title slug."""
+    title = extract_adr_title_or_none(text)
+    return fallback if title is None else title

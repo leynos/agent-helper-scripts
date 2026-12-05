@@ -124,6 +124,20 @@ def test_the_rust_doctest_guide_marks_every_rust_fence() -> None:
     )
 
 
+def test_the_migration_guide_skeleton_body_is_pinned() -> None:
+    """The style guide's migration skeleton keeps its nested Rust placeholders."""
+    examples = load_tested_examples(STYLE_GUIDE_PATH)
+    skeleton = next(
+        example
+        for example in examples
+        if example.identifier == "migration-guide-skeleton"
+    )
+
+    assert "```rust,no_run\n<old code>\n```" in skeleton.body
+    assert "```rust,no_run\n<new code>\n```" in skeleton.body
+    assert "## Migration checklist" in skeleton.body
+
+
 def test_the_style_guide_marks_every_executable_fence() -> None:
     """The style guide marks its templates, Rust examples, and sweep command."""
     examples = load_tested_examples(STYLE_GUIDE_PATH)
