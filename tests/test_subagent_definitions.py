@@ -587,6 +587,8 @@ def test_scrutineer_description_puts_event_streams_before_polling() -> None:
         "event-stream.stderr",
         "event-stream.exit",
         "remaining budget",
+        "watch.bound",
+        "bounded-call checkpoint",
         "runtimes that cannot interrupt the listener",
         "Bounded CI polling fallback",
         "30 seconds",
@@ -632,7 +634,7 @@ def test_scrutineer_actions_wait_is_not_polling_by_default() -> None:
     [
         'gh run watch "$run_id" --repo "$repo" --exit-status',
         "--interval 30",
-        'timeout "${remaining_seconds}s"',
+        'timeout "${watch_seconds}s"',
         "remaining_seconds=$(( deadline_epoch - $(date +%s) ))",
         'gh run view "$run_id" --repo "$repo" --attempt "$attempt"',
         "--json status,conclusion,headSha,attempt,jobs,url",

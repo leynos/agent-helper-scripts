@@ -130,6 +130,7 @@ class Transcript:
     initial_base: str = "main"
     exit_status: int = 0
     exit_budget_remaining: int | None = None
+    exit_state: LiveState | None = None
     error: str | None = None
 
 
@@ -144,9 +145,12 @@ def _final_budget(transcript: Transcript) -> int:
     Returns
     -------
     int
-        The exit-time budget when recorded, otherwise the last checkpoint's
-        budget, otherwise zero.
+        The exit-time reconciliation budget when recorded, otherwise the
+        exit-time budget, otherwise the last checkpoint's budget, otherwise
+        zero.
     """
+    if transcript.exit_state is not None:
+        return transcript.exit_state.budget_remaining
     if transcript.exit_budget_remaining is not None:
         return transcript.exit_budget_remaining
     if transcript.checkpoints:
@@ -193,6 +197,42 @@ def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
     return decisions, False
 
 
+def _exit_reconciliation(transcript: Transcript, decisions: list[str]) -> int:
+    """Append the post-timeout live read and return the remaining budget.
+
+    Parameters
+    ----------
+    transcript : Transcript
+        One recorded listener call.
+    decisions : list of str
+        Decisions already taken.
+
+    Returns
+    -------
+    int
+        The remaining assignment budget, or a negative value when the
+        reconciliation made the wait terminal.
+    """
+    exit_state = transcript.exit_state
+    if exit_state is None:
+        return _final_budget(transcript)
+    decisions.append(RECONCILE)
+    previous = (
+        transcript.checkpoints[-1].state
+        if transcript.checkpoints
+        else LiveState(head=transcript.initial_head, base=transcript.initial_base)
+    )
+    if exit_state.head != previous.head or exit_state.base != previous.base:
+        decisions.append(SUPERSEDE)
+    if exit_state.all_terminal:
+        decisions.append(STOP_TERMINAL)
+        return -1
+    if exit_state.rate_limit_seconds > exit_state.budget_remaining:
+        decisions.append(RATE_LIMITED)
+        return -1
+    return exit_state.budget_remaining
+
+
 def _transport_decisions(
     transcript: Transcript, decisions: list[str]
 ) -> tuple[str, ...]:
@@ -216,14 +256,17 @@ def _transport_decisions(
     if transcript.error is not None:
         decisions.append(TRANSPORT_ERROR)
         return tuple(decisions)
-    budget = _final_budget(transcript)
     if transcript.exit_status in (8, 124):
         decisions.append(CHECKPOINT)
+        budget = _exit_reconciliation(transcript, decisions)
+        if budget < 0:
+            return tuple(decisions)
         decisions.append(CONTINUE if budget > 0 else DEADLINE)
         return tuple(decisions)
     if transcript.exit_status != 0:
         decisions.append(TRANSPORT_ERROR)
         return tuple(decisions)
+    budget = _final_budget(transcript)
     decisions.append(CONTINUE if budget > 0 else DEADLINE)
     return tuple(decisions)
 

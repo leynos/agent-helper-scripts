@@ -204,8 +204,15 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
         shim_dir = manager.shim_dir
         assert shim_dir is not None, "cmd-mox must expose its shim directory"
         assert_gh_is_doubled(environment, shim_dir)
+        allowance = capture.get("execution_allowance_seconds")
+        bindings = (
+            ""
+            if allowance is None
+            else f"execution_allowance_seconds={allowance}\n"
+        )
         completed = run_script(
-            preamble(assignment, deadline_offset=budget)
+            bindings
+            + preamble(assignment, deadline_offset=budget)
             + _capture_procedure()
             + _report(),
             bundle_dir=bundle_dir,
@@ -272,6 +279,18 @@ def _assert_watch_status(capture: dict[str, typ.Any], status: int) -> None:
     assert capture["statuses"]["watch_status"] == status, (
         f"expected watch_status {status}, got {capture['statuses']}; "
         f"stderr: {capture['stderr']}"
+    )
+
+
+@then(parsers.parse("the watcher bound is recorded as {seconds:d}"))
+def _assert_watch_bound(capture: dict[str, typ.Any], seconds: int) -> None:
+    """The watcher bound is the smaller of the allowance and the budget."""
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    fields = (bundle_dir / "watch.bound").read_text().split()
+
+    assert len(fields) == 2, f"expected watch status and bound, got {fields}"
+    assert int(fields[1]) == seconds, (
+        f"expected watcher bound {seconds}, got {fields[1]}"
     )
 
 

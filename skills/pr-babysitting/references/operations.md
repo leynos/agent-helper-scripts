@@ -171,13 +171,14 @@ procedure resolves candidates, verifies every run identity, watches with
 `gh run watch --exit-status`, snapshots the observed attempt, and captures
 private failure logs.
 
-Keep each Actions refresh bounded to about 30 seconds. Read commit statuses
-that the stream does not cover no more often than every 60 seconds while
-pending, and use the same observation budget. For mixed checks, keep suite
-events for the covered CI and give the uncovered commit statuses their own
-bounded refresh checkpoints. Respect `Retry-After` and rate-limit reset; do not
-switch transports to bypass backoff. If the wait extends past the deadline,
-record incomplete evidence rather than a pass.
+Keep each Actions refresh bounded to about 30 seconds, and bound each watcher
+call by the smaller of the runtime's foreground allowance and the remaining
+assignment budget. Read commit statuses that the stream does not cover no more
+often than every 60 seconds while pending, and use the same observation budget.
+For mixed checks, keep suite events for the covered CI and give the uncovered
+commit statuses their own bounded refresh checkpoints. Respect `Retry-After`
+and rate-limit reset; do not switch transports to bypass backoff. If the wait
+extends past the deadline, record incomplete evidence rather than a pass.
 
 The fallback preserves the exact run ID, attempt, tested commit, workflow
 event, conclusion, and failure logs. A PR-level suite event is transport

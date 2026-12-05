@@ -1145,27 +1145,39 @@ agent_tools_subagents:
         `gh run watch` blocks until
         the run completes; neither `--exit-status` nor `--interval` bounds it,
         so a queued or long-running run would otherwise hold the assignment
-        past its deadline. Derive `remaining_seconds` from the established
-        observation deadline and bound the watcher with `timeout`. Capture both
+        past its deadline. Set `execution_allowance_seconds` from the runtime's
+        foreground limit (default 1800), choose the smaller of it and
+        `remaining_seconds`, and bound the watcher with `timeout`. Capture both
         output streams and preserve the exit status even under shell errexit:
 
         ```bash
         remaining_seconds=$(( deadline_epoch - $(date +%s) ))
+        execution_allowance_seconds=${execution_allowance_seconds:-1800}
+        watch_seconds=$execution_allowance_seconds
+        if [ "$remaining_seconds" -lt "$watch_seconds" ]; then
+          watch_seconds=$remaining_seconds
+        fi
+        if [ "$watch_seconds" -lt 1 ]; then watch_seconds=1; fi
         watch_status=0
         if [ "$remaining_seconds" -le 0 ]; then
           watch_status=124
         else
-          timeout "${remaining_seconds}s" \
+          timeout "${watch_seconds}s" \
             gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 \
             > "$bundle_dir/watch.log" 2>&1 || watch_status=$?
         fi
+        printf '%s %s\n' "$watch_status" "$watch_seconds" \
+          > "$bundle_dir/watch.bound"
         ```
 
-      - `timeout` exits `124` when it stops the watcher, so treat
-        `watch_status=124` as the observation deadline being reached, not as a
-        workflow failure. Record it as a distinct `deadline-reached` watcher
-        outcome and leave the run's own status as observed. Reaching the
-        deadline stops only the local watcher; never cancel the hosted run.
+      - `timeout` exits `124` when it stops the watcher. When `watch_seconds`
+        was the remaining assignment budget, record a distinct
+        `deadline-reached` outcome. When the execution allowance or the
+        30-minute cap expired first, record a bounded-call checkpoint, re-read
+        the run state, and continue while assignment budget remains. Treat a
+        `timeout` stop as an observation outcome, not as a workflow failure.
+        Leave the run's own status as observed. Reaching a bound stops only the
+        local watcher; never cancel the hosted run.
       - Record the watch command, exit code, and observation timestamps.
         A watcher exit code alone is not a workflow verdict: authentication,
         network, or API errors can also stop the watcher. After the watcher
@@ -1283,8 +1295,9 @@ agent_tools_subagents:
         Retain each live reconciliation checkpoint under its own name and
         keep it separate from run and attempt evidence. A PR-level suite event
         never supplies a run ID or attempt.
-      - In the polling fallback, `run.json` and `watch.log` exist for every
-        observed run and attempt.
+      - In the polling fallback, `run.json`, `watch.log`, and `watch.bound`
+        exist for every observed run and attempt; `watch.bound` records the
+        watcher exit status and the bound used.
         `failed.log` and `failed-log.stderr` are conditional: they exist only
         for a run that reached `status=completed` with a non-success
         conclusion. A successful, still-pending, missing, or inaccessible run

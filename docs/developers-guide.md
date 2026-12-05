@@ -1394,10 +1394,11 @@ Observation is bounded and read-only. A stream listener is bounded by the
 lesser of 30 minutes, the execution allowance, and the remaining observation
 budget; `gh run watch` blocks until the run completes, and neither
 `--exit-status` nor `--interval` bounds it, so the fallback watcher is wrapped
-in `timeout`, using a `remaining_seconds` value derived from the observation
-deadline. A `timeout` exit status of `124` is recorded as a distinct
-`deadline-reached` outcome, not a workflow failure. A stream listener's own `8`
-is an observation checkpoint rather than a deadline or a failure. An
+in `timeout`, using the smaller of the execution allowance and the remaining
+observation budget. A `124` from assignment-budget expiry is recorded as a
+distinct `deadline-reached` outcome; one from the execution allowance is a
+bounded-call checkpoint. Neither is a workflow failure. A stream listener's own
+`8` is an observation checkpoint rather than a deadline or a failure. An
 observation deadline stops only local observation; hosted runs are never
 cancelled. The assignment never reruns, dispatches, approves, merges, or edits
 a workflow.

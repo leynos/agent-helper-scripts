@@ -38,6 +38,14 @@ Feature: Scrutineer captures GitHub Actions evidence
     And the procedures finish before the watcher would have
     And the attempt snapshot is captured
 
+  Scenario: The execution allowance bounds the watcher
+    Given a run that completed with conclusion "failure"
+    And the execution allowance is 60 seconds
+    When the capture procedures run with 300 seconds of budget remaining
+    Then the watcher status is recorded as 0
+    And the watcher bound is recorded as 60
+    And the attempt snapshot is captured
+
   Scenario: A log retrieval failure stays separate from the run's conclusion
     Given a run that completed with conclusion "failure"
     And the watcher exits with status 1
