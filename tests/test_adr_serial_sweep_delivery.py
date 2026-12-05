@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import subprocess
+import types
 
 import pytest
 
@@ -199,6 +200,22 @@ def test_an_unsupported_git_date_is_a_sweep_error() -> None:
         adr_serial_sweep_git._parse_git_date(
             "10000-01-01T00:00:00Z",
             "docs/adrs/adr-0001-example.md",
+        )
+
+
+def test_an_unsupported_date_reaches_the_introduction_error_path(
+    tmp_path: Path,
+) -> None:
+    """An out-of-range date from git log raises through the production call site."""
+    repository = init_repository(tmp_path / "repo")
+    reader = adr_serial_sweep_git.CuprumGitReader(repository)
+    reader._run = lambda *args, **kwargs: types.SimpleNamespace(
+        stdout="abc\t10000-01-01T00:00:00Z\t10000-01-01T00:00:00Z\n"
+    )
+
+    with pytest.raises(adr_serial_sweep_git.SweepError, match="git date"):
+        reader.introductions(
+            "HEAD", "docs/adrs/adr-0001-example.md"
         )
 
 
