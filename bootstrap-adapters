@@ -39,6 +39,13 @@ if ! declare -F fs_install >/dev/null 2>&1; then
   }
 fi
 
+if ! declare -F fs_symlink >/dev/null 2>&1; then
+  function fs_symlink()
+  {
+    ln -sfn "$@"
+  }
+fi
+
 if ! declare -F fs_atomic_write >/dev/null 2>&1; then
   function fs_atomic_write()
   {

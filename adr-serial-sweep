@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
 
 # Run the shared ADR serial namespace sweep from the managed helper checkout.
-# The home-phase bootstrap installs this launcher at ~/.local/bin/adr-serial-sweep
-# and keeps the implementation in HELPER_TOOLS_REPO_DIR/scripts.
+# The home-phase bootstrap installs this file as a symlink at
+# ~/.local/bin/adr-serial-sweep. Resolving the script's real path keeps the
+# launcher bound to the checkout it was installed from when
+# HELPER_TOOLS_REPO_DIR is unset in a later shell.
 
 set -euo pipefail
 
-HELPER_TOOLS_REPO_DIR=${HELPER_TOOLS_REPO_DIR:-${HOME}/git/agent-helper-scripts}
-SWEEP_SCRIPT=${HELPER_TOOLS_REPO_DIR}/scripts/adr_serial_sweep_cli.py
+SCRIPT_PATH=$(readlink -f -- "${BASH_SOURCE[0]}")
+SCRIPT_DIR=$(dirname -- "${SCRIPT_PATH}")
+
+if [[ -n ${HELPER_TOOLS_REPO_DIR:-} ]]; then
+  HELPER_ROOT=${HELPER_TOOLS_REPO_DIR}
+elif [[ -f ${SCRIPT_DIR}/scripts/adr_serial_sweep_cli.py ]]; then
+  HELPER_ROOT=${SCRIPT_DIR}
+else
+  HELPER_ROOT=${HOME}/git/agent-helper-scripts
+fi
+
+SWEEP_SCRIPT=${HELPER_ROOT}/scripts/adr_serial_sweep_cli.py
 
 if ! command -v uv >/dev/null 2>&1; then
   printf '%s\n' \

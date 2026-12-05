@@ -477,10 +477,11 @@ offline, and never checks out or renumbers anything.
 
 ### Install and invoke
 
-The home-phase helper bootstrap installs the launcher at
-`~/.local/bin/adr-serial-sweep`. The launcher runs
-`scripts/adr_serial_sweep_cli.py` from the managed helper checkout named by
-`HELPER_TOOLS_REPO_DIR`, which defaults to
+The home-phase helper bootstrap installs a symlink at
+`~/.local/bin/adr-serial-sweep` that resolves into the managed helper checkout.
+The launcher runs `scripts/adr_serial_sweep_cli.py` from that checkout, so it
+keeps working when `HELPER_TOOLS_REPO_DIR` is unset in a later shell. The
+default checkout is
 
 ```text
 ${HOME}/git/agent-helper-scripts
@@ -543,11 +544,15 @@ highest serial line says `none (empty namespace)`.
 The sweep sees fetched refs only. It never fetches, so run
 `git fetch --all --prune` before allocating a serial, after every rebase, and
 immediately before publication. If the refresh fails, a stale report is not a
-valid publication check.
+valid publication check. In a `--single-branch` clone, that fetch updates only
+the configured branches; add fetch refspecs for every relevant branch, or use a
+clone that tracks them, before treating a clean result as estate-wide.
 
 The sweep cannot see unfetched branches, forks that are not configured as
 remotes, prose-only reservations, uncommitted changes, or an allocation made
-after it runs. It is not an atomic reservation. It is a contributor-side
+after it runs. A path first added in a merge resolution may be reported as
+having no determinable introduction; inspect the merge before applying the
+tie-break. The sweep is not an atomic reservation. It is a contributor-side
 pre-publication gate, not a CI job, because an ordinary CI checkout cannot see
 every open branch or fork.
 

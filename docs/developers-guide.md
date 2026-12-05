@@ -2524,27 +2524,38 @@ Rust example's resolvable shape rather than only its marker.
 ## ADR serial namespace sweep
 
 `adr-serial-sweep` reports the ADR serial namespace visible from every fetched
-ref. It is delivered by three files:
+ref. It is delivered by these files:
 
-- `adr-serial-sweep` is the launcher installed at
+- `adr-serial-sweep` is the launcher symlinked into
   `${HOME}/.local/bin/adr-serial-sweep`.
 - `scripts/adr_serial_sweep_cli.py` is the Cyclopts front end with the PEP 723
   runtime metadata.
-- `scripts/adr_serial_sweep.py` holds the scan, ordering, and formatting rules
-  plus the cuprum Git adapter.
+- `scripts/adr_serial_sweep_model.py` holds the path parser, report
+  vocabulary, and `GitReader` protocol.
+- `scripts/adr_serial_sweep_git.py` implements the cuprum Git adapter.
+- `scripts/adr_serial_sweep_order.py` collects evidence and applies the
+  tie-break.
+- `scripts/adr_serial_sweep.py` orchestrates the scan.
+- `scripts/adr_serial_sweep_report.py` renders the deterministic report.
 
-`bootstrap-common` adds the launcher and both modules to
-`HELPER_TOOLS_SPARSE_PATHS`, and `get-python-tooling` installs the launcher with
-`install_helper_script adr-serial-sweep`. The launcher runs the CLI from the
-managed checkout with `uv run --script`, so a consumer repository never needs a
-copy of the implementation.
+`bootstrap-common` adds the launcher and all six modules to
+`HELPER_TOOLS_SPARSE_PATHS`, and `get-python-tooling` calls
+`install_helper_symlink adr-serial-sweep`. The symlink keeps the installed
+command bound to the checkout the bootstrap used; the launcher resolves its own
+real path, so a later shell does not need `HELPER_TOOLS_REPO_DIR`. The CLI runs
+with `uv run --script`, so a consumer repository never needs a copy of the
+implementation.
 
-The module follows the scripting standards: Python 3.14, Cyclopts parameters,
+The modules follow the scripting standards: Python 3.14, Cyclopts parameters,
 cuprum for every Git process, and `pathlib` for filesystem paths. `sweep()`
 depends only on the `GitReader` protocol; `CuprumGitReader` implements it with
 read-only Git commands (`for-each-ref`, `symbolic-ref`, `rev-parse`, `ls-tree`,
-`log`, `show`, and `merge-base`). `GIT_OPTIONAL_LOCKS=0` keeps the scan
-read-only.
+`log --full-history`, `show`, and `merge-base`). Each command runs with a
+replacement environment that removes inherited repository selectors such as
+`GIT_DIR` and `GIT_WORK_TREE`, strips `GIT_EXEC_PATH` and ambient
+`GIT_CONFIG_*` injection, sets `GIT_OPTIONAL_LOCKS=0` and
+`GIT_NO_LAZY_FETCH=1`, and therefore stays read-only and offline in a partial
+clone.
 
 The exit statuses are `0` for a clean visible scan, `1` for a collision, and
 `2` for an incomplete scan. Evidence failures are recorded in the report and
@@ -2557,11 +2568,14 @@ The tests are:
 - `tests/test_adr_serial_sweep.py` exercises parsing, numeric ordering, and the
   tie-break with an in-memory `GitReader`.
 - `tests/test_adr_serial_sweep_git.py` builds isolated temporary repositories
-  and local bare remotes; it needs no network or live estate checkout.
+  and local bare remotes for the inventory and collision cases.
+- `tests/test_adr_serial_sweep_delivery.py` covers refresh, read-only
+  operation, failure statuses, shallow history, merge history, inherited
+  repository selectors, and launcher delivery.
 - `tests/test_adr_serial_sweep_example.py` executes the marked `sh` example
   from the shipped style guide through the installed launcher.
 - `tests/test_bootstrap_common.py` covers the sparse-checkout paths and the
-  `get-python-tooling` installation.
+  `get-python-tooling` symlink installation.
 
 Do not add mandatory CI enforcement for the sweep. An ordinary CI checkout
 cannot establish estate-wide visibility of open branches and forks.
