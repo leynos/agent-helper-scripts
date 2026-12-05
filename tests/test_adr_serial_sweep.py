@@ -1,0 +1,371 @@
+"""Unit tests for the ADR serial namespace sweep's pure logic."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from adr_serial_sweep_test_support import (
+    commit_info,
+    make_fake_reader,
+    sweep,
+)
+
+CANONICAL_PATHS = (
+    ("docs/adrs/adr-0001-example.md", 1, "example"),
+    ("docs/adrs/adr-0100-two-part-slug.md", 100, "two-part-slug"),
+    ("docs/adrs/adr-9999-z9.md", 9999, "z9"),
+)
+
+NON_CANONICAL_PATHS = (
+    "docs/adr-0001-example.md",
+    "docs/adrs/adr-0001.md",
+    "docs/adrs/adr-00001-example.md",
+    "docs/adrs/adr-0001-Example.md",
+    "docs/adrs/adr-0001-example.markdown",
+    "docs/adrs/adr-0001-.md",
+    "docs/adrs/adr-0001--example.md",
+    "docs/adrs/subdirectory/adr-0001-example.md",
+    "docs/adrs/notes.md",
+    "docs/adrs/adr-0001-example.md.bak",
+)
+
+
+@pytest.mark.parametrize(
+    ("path", "serial", "slug"),
+    CANONICAL_PATHS,
+    ids=[path for path, _, _ in CANONICAL_PATHS],
+)
+def test_canonical_adr_paths_are_parsed(
+    path: str, serial: int, slug: str
+) -> None:
+    """Canonical ADR paths expose their numeric serial and title slug."""
+    parsed = sweep.parse_adr_path(path)
+    assert parsed is not None, path
+    assert parsed.serial == serial, parsed
+    assert parsed.slug == slug, parsed
+
+
+@pytest.mark.parametrize("path", NON_CANONICAL_PATHS)
+def test_non_canonical_paths_are_ignored(path: str) -> None:
+    """Legacy, malformed, and unrelated paths do not count as ADRs."""
+    assert sweep.parse_adr_path(path) is None, path
+
+
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    (
+        (
+            "# Architectural decision record (ADR) 0001: Canonical title",
+            "Canonical title",
+        ),
+        ("# ADR 0001 — Em dash title", "Em dash title"),
+        ("# ADR 0001 – En dash title", "En dash title"),
+        ("# ADR 0001 - Hyphen title", "Hyphen title"),
+        ("# 0001. Numeric title", "Numeric title"),
+        ("# Untagged heading", "Untagged heading"),
+    ),
+)
+def test_titles_are_extracted_from_common_heading_forms(
+    heading: str, expected: str
+) -> None:
+    """Common ADR heading forms expose the title used for the tie-break."""
+    assert sweep.extract_adr_title(heading + "\n", fallback="fallback") == expected
+
+
+def test_a_document_without_a_level_one_heading_uses_the_slug() -> None:
+    """A file with no H1 falls back to its title slug."""
+    assert sweep.extract_adr_title("No heading here.\n", fallback="slug") == "slug"
+
+
+def test_empty_repository_has_an_explicit_empty_namespace(
+    tmp_path: Path,
+) -> None:
+    """A repository with no refs reports an explicit empty namespace."""
+    reader = make_fake_reader(tmp_path, refs={}, trees={})
+    report = sweep.sweep(reader)
+
+    assert report.serials == ()
+    assert report.collisions == ()
+    assert report.highest_serial is None
+    assert report.exit_code == sweep.EXIT_CLEAN
+    rendered = sweep.format_report(report)
+    assert "serials:\n  (empty namespace)" in rendered
+    assert "highest visible serial: none (empty namespace)" in rendered
+
+
+def test_one_adr_inherited_across_many_refs_is_not_a_collision(
+    tmp_path: Path,
+) -> None:
+    """A single ADR held by several refs is inheritance, not a collision."""
+    path = "docs/adrs/adr-0001-shared.md"
+    reader = make_fake_reader(
+        tmp_path,
+        refs={
+            "refs/heads/main": "c1",
+            "refs/remotes/origin/main": "c1",
+            "refs/heads/feature": "c2",
+        },
+        trees={"c1": (path,), "c2": (path,)},
+    )
+    report = sweep.sweep(reader)
+
+    assert len(report.serials) == 1
+    holder = report.serials[0].holders[0]
+    assert holder.adr.path == path
+    assert holder.refs == (
+        "refs/heads/feature",
+        "refs/heads/main",
+        "refs/remotes/origin/main",
+    )
+    assert report.collisions == ()
+    assert report.exit_code == sweep.EXIT_CLEAN
+
+
+def test_serials_are_reported_in_numeric_order(tmp_path: Path) -> None:
+    """Serials order numerically, not lexicographically, including zeroes."""
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": "c1"},
+        trees={
+            "c1": (
+                "docs/adrs/adr-0100-hundred.md",
+                "docs/adrs/adr-0009-nine.md",
+                "docs/adrs/adr-0010-ten.md",
+            )
+        },
+    )
+    report = sweep.sweep(reader)
+
+    assert [entry.serial for entry in report.serials] == [9, 10, 100]
+    rendered = sweep.format_report(report)
+    assert rendered.index("0009") < rendered.index("0010") < rendered.index("0100")
+
+
+def _collision_reader(
+    root: Path,
+    *,
+    first_author_date: str = "2026-11-20T19:06:00+01:00",
+    second_author_date: str = "2026-11-24T02:24:00+01:00",
+    ancestry: tuple[tuple[str, str], ...] = (),
+    shallow: bool = False,
+    first_introductions: tuple[sweep.CommitInfo, ...] | None = None,
+    second_introductions: tuple[sweep.CommitInfo, ...] | None = None,
+):
+    """Build a two-path collision reader with configurable evidence."""
+    first_path = "docs/adrs/adr-0084-alpha.md"
+    second_path = "docs/adrs/adr-0084-beta.md"
+    first_commit = "1111111111111111111111111111111111111111"
+    second_commit = "2222222222222222222222222222222222222222"
+    first_intro = commit_info(first_commit, first_author_date)
+    second_intro = commit_info(second_commit, second_author_date)
+    first_values = (
+        (first_intro,) if first_introductions is None else first_introductions
+    )
+    second_values = (
+        (second_intro,)
+        if second_introductions is None
+        else second_introductions
+    )
+    return make_fake_reader(
+        root,
+        refs={
+            "refs/heads/first": "a1",
+            "refs/heads/second": "b1",
+        },
+        trees={"a1": (first_path,), "b1": (second_path,)},
+        introductions={
+            ("a1", first_path): first_values,
+            ("b1", second_path): second_values,
+        },
+        ancestry=ancestry,
+        shallow=shallow,
+        files={
+            (first_commit, first_path): "# ADR 0084: Alpha\n",
+            (second_commit, second_path): "# ADR 0084: Beta\n",
+        },
+    )
+
+
+def test_distinct_paths_sharing_a_serial_are_a_collision(
+    tmp_path: Path,
+) -> None:
+    """Two distinct ADR paths on one serial collide and name a later claimant."""
+    report = sweep.sweep(_collision_reader(tmp_path))
+
+    assert len(report.collisions) == 1
+    collision = report.collisions[0]
+    assert collision.serial == 84
+    assert [evidence.adr.path for evidence in collision.paths] == [
+        "docs/adrs/adr-0084-alpha.md",
+        "docs/adrs/adr-0084-beta.md",
+    ]
+    assert collision.tie_break.retain == "docs/adrs/adr-0084-alpha.md"
+    assert collision.tie_break.renumber == (
+        "docs/adrs/adr-0084-beta.md",
+    )
+    assert report.exit_code == sweep.EXIT_COLLISION
+
+
+def test_ancestor_order_overrides_author_dates(tmp_path: Path) -> None:
+    """An ancestor introduction commit wins even with a later author date."""
+    reader = _collision_reader(
+        tmp_path,
+        first_author_date="2026-11-25T00:00:00+00:00",
+        second_author_date="2026-11-20T00:00:00+00:00",
+        ancestry=(
+            (
+                "1111111111111111111111111111111111111111",
+                "2222222222222222222222222222222222222222",
+            ),
+        ),
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.retain == "docs/adrs/adr-0084-alpha.md"
+    assert "is an ancestor of" in " ".join(collision.tie_break.reasons)
+
+
+def test_incomparable_histories_use_author_dates(tmp_path: Path) -> None:
+    """Divergent histories fall back to the earlier author date."""
+    report = sweep.sweep(_collision_reader(tmp_path))
+
+    collision = report.collisions[0]
+    assert collision.tie_break.retain == "docs/adrs/adr-0084-alpha.md"
+    assert "incomparable" in " ".join(collision.tie_break.reasons)
+
+
+def test_equal_author_dates_on_incomparable_histories_are_ambiguous(
+    tmp_path: Path,
+) -> None:
+    """Equal timestamps and no ancestry produce an explicit ambiguity."""
+    reader = _collision_reader(
+        tmp_path,
+        first_author_date="2026-11-20T00:00:00+00:00",
+        second_author_date="2026-11-20T00:00:00+00:00",
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    assert "author dates are equal" in " ".join(collision.tie_break.reasons)
+    assert report.exit_code == sweep.EXIT_COLLISION
+    assert "tie-break: unresolved" in sweep.format_report(report)
+
+
+def test_same_introduction_commit_uses_alphabetical_title_order(
+    tmp_path: Path,
+) -> None:
+    """ADRs introduced together are ordered by title, not path order."""
+    first_path = "docs/adrs/adr-0084-alpha.md"
+    second_path = "docs/adrs/adr-0084-beta.md"
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: (first_path, second_path)},
+        introductions={
+            (commit, first_path): (intro,),
+            (commit, second_path): (intro,),
+        },
+        files={
+            (commit, first_path): "# ADR 0084: Zebra\n",
+            (commit, second_path): "# ADR 0084: Apple\n",
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.retain == second_path
+    assert collision.tie_break.renumber == (first_path,)
+    assert "sorts before" in " ".join(collision.tie_break.reasons)
+
+
+def test_multiple_introductions_are_ambiguous(tmp_path: Path) -> None:
+    """A path with more than one visible addition cannot be ordered safely."""
+    duplicate = commit_info(
+        "4444444444444444444444444444444444444444",
+        "2026-11-19T00:00:00+00:00",
+    )
+    first_introductions = (
+        commit_info(
+            "1111111111111111111111111111111111111111",
+            "2026-11-20T00:00:00+00:00",
+        ),
+        duplicate,
+    )
+    reader = _collision_reader(
+        tmp_path, first_introductions=first_introductions
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert "multiple introduction commits" in " ".join(
+        collision.tie_break.reasons
+    )
+
+
+def test_missing_introduction_is_ambiguous(tmp_path: Path) -> None:
+    """A path with no visible addition is reported rather than guessed."""
+    reader = _collision_reader(tmp_path, first_introductions=())
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert "no introduction commit is visible" in " ".join(
+        collision.tie_break.reasons
+    )
+
+
+def test_shallow_history_reports_unresolved_tie_break(tmp_path: Path) -> None:
+    """A shallow clone still inventories serials but does not guess their order."""
+    report = sweep.sweep(_collision_reader(tmp_path, shallow=True))
+
+    assert report.shallow is True
+    assert any("shallow" in warning for warning in report.warnings)
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert report.exit_code == sweep.EXIT_COLLISION
+    assert "history: shallow" in sweep.format_report(report)
+
+
+def test_detached_head_is_included_in_the_inventory(tmp_path: Path) -> None:
+    """A detached HEAD contributes its ADR even when no branch holds it."""
+    path = "docs/adrs/adr-0007-detached.md"
+    reader = make_fake_reader(
+        tmp_path,
+        refs={},
+        trees={"c1": (path,)},
+        detached_head="c1",
+    )
+    report = sweep.sweep(reader)
+
+    assert len(report.serials) == 1
+    assert report.serials[0].holders[0].refs == ("HEAD",)
+    assert "detached HEAD: yes" in sweep.format_report(report)
+
+
+def test_evidence_failure_makes_the_report_incomplete(tmp_path: Path) -> None:
+    """A failed evidence command is an incomplete scan, not a clean result."""
+    reader = _collision_reader(tmp_path)
+    original = reader.introductions
+
+    def failing_introductions(
+        revision: str, path: str
+    ) -> tuple[sweep.CommitInfo, ...]:
+        """Fail the second path's evidence lookup."""
+        if path.endswith("beta.md"):
+            raise sweep.SweepError("git log failed with status 128")
+        return original(revision, path)
+
+    reader.introductions = failing_introductions  # type: ignore[method-assign]
+    report = sweep.sweep(reader)
+
+    assert report.errors
+    assert report.exit_code == sweep.EXIT_ERROR
+    assert "errors:" in sweep.format_report(report)

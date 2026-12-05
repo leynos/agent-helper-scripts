@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+
+# Run the shared ADR serial namespace sweep from the managed helper checkout.
+# The home-phase bootstrap installs this launcher at ~/.local/bin/adr-serial-sweep
+# and keeps the implementation in HELPER_TOOLS_REPO_DIR/scripts.
+
+set -euo pipefail
+
+HELPER_TOOLS_REPO_DIR=${HELPER_TOOLS_REPO_DIR:-${HOME}/git/agent-helper-scripts}
+SWEEP_SCRIPT=${HELPER_TOOLS_REPO_DIR}/scripts/adr_serial_sweep_cli.py
+
+if ! command -v uv >/dev/null 2>&1; then
+  printf '%s\n' \
+    'adr-serial-sweep: error: uv is required; run the helper bootstrap first' >&2
+  exit 2
+fi
+
+if [[ ! -f ${SWEEP_SCRIPT} ]]; then
+  printf 'adr-serial-sweep: error: cannot find %s; run the helper bootstrap or set HELPER_TOOLS_REPO_DIR\n' \
+    "${SWEEP_SCRIPT}" >&2
+  exit 2
+fi
+
+exec uv run --script "${SWEEP_SCRIPT}" "$@"

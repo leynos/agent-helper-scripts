@@ -551,6 +551,57 @@ def test_git_supports_sparse_checkout_skip_checks_detects_version(
     )
 
 
+def test_sparse_paths_include_the_adr_sweep_helper(tmp_path: Path) -> None:
+    """The managed sparse checkout carries the launcher and its two modules."""
+    result = run_bootstrap_script(
+        tmp_path,
+        'printf "%s\\n" "${HELPER_TOOLS_SPARSE_PATHS[@]}"',
+    )
+
+    assert result.returncode == 0, result.stderr
+    sparse_paths = result.stdout.splitlines()
+    assert "adr-serial-sweep" in sparse_paths, sparse_paths
+    assert "scripts/adr_serial_sweep.py" in sparse_paths, sparse_paths
+    assert "scripts/adr_serial_sweep_cli.py" in sparse_paths, sparse_paths
+
+
+def test_get_python_tooling_installs_the_adr_sweep_launcher(
+    tmp_path: Path,
+) -> None:
+    """The Python tooling helper installs adr-serial-sweep into ~/.local/bin."""
+    helper_checkout = tmp_path / "helpers"
+    helper_checkout.mkdir()
+    source = helper_checkout / "adr-serial-sweep"
+    source.write_text(REPO_ROOT.joinpath("adr-serial-sweep").read_text())
+    source.chmod(0o755)
+    bin_directory = tmp_path / "bin"
+    bin_directory.mkdir()
+    uv_shim = bin_directory / "uv"
+    uv_shim.write_text("#!/usr/bin/env bash\nexit 0\n")
+    uv_shim.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+
+    result = subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
+        ["bash", "--norc", "--noprofile", str(REPO_ROOT / "get-python-tooling")],
+        cwd=tmp_path,
+        env={
+            "HOME": home.as_posix(),
+            "PATH": f"{bin_directory}:{os.defpath}",
+            "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    destination = home / ".local" / "bin" / "adr-serial-sweep"
+    assert result.returncode == 0, result.stderr
+    assert destination.is_file(), result.stdout + result.stderr
+    assert destination.read_text() == source.read_text()
+    assert destination.stat().st_mode & 0o777 == 0o755
+
+
 def test_install_helper_script_copies_executable(tmp_path: Path) -> None:
     """install_helper_script copies helper content and writes mode 0755."""
     helper_checkout = tmp_path / "helpers"
@@ -613,8 +664,12 @@ def test_clone_or_update_helper_tools_repo_uses_local_git_remote(
         text=True,
     )
     (source_repo / "bootstrap-common").write_text("# bootstrap common\n")
+    (source_repo / "adr-serial-sweep").write_text("#!/usr/bin/env bash\n")
+    (source_repo / "scripts").mkdir()
+    (source_repo / "scripts" / "adr_serial_sweep.py").write_text("# module\n")
+    (source_repo / "scripts" / "adr_serial_sweep_cli.py").write_text("# cli\n")
     subprocess.run(
-        ["git", "-C", source_repo.as_posix(), "add", "bootstrap-common"],
+        ["git", "-C", source_repo.as_posix(), "add", "--all"],
         check=True,
         capture_output=True,
         text=True,
@@ -661,6 +716,15 @@ def test_clone_or_update_helper_tools_repo_uses_local_git_remote(
     )
     assert checkout.exists(), f"helper checkout should exist at {checkout}"
     assert (checkout / ".git").exists(), f"helper checkout should contain .git at {checkout}"
+    assert (checkout / "adr-serial-sweep").is_file(), (
+        "the sparse checkout must include the launcher"
+    )
+    assert (checkout / "scripts" / "adr_serial_sweep.py").is_file(), (
+        "the sparse checkout must include the sweep module"
+    )
+    assert (checkout / "scripts" / "adr_serial_sweep_cli.py").is_file(), (
+        "the sparse checkout must include the sweep CLI"
+    )
 
 
 def test_clone_or_update_helper_tools_repo_uses_adapter_overrides(

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs Python tooling into the user environment using uv.
 # Ensures ~/.local/bin is on PATH, then installs ruff, pyright, ty, pyscn,
-# and basedpyright as uv tools.
+# basedpyright as uv tools, and the repository-owned adr-serial-sweep command.
 # Requires: uv
 
 if [[ "${WITH_TRACE:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
@@ -16,9 +16,21 @@ case ":${PATH}:" in
         ;;
 esac
 
+HELPER_TOOLS_REPO_DIR=${HELPER_TOOLS_REPO_DIR:-${HOME}/git/agent-helper-scripts}
+SCRIPT_DIR=$(
+  cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd
+)
+
+# shellcheck source=bootstrap-common
+source "${SCRIPT_DIR}/bootstrap-common"
+
 # Python tooling
 uv tool install ruff
 uv tool install 'pyright[nodejs]'
 uv tool install ty
 uv tool install pyscn
 uv tool install basedpyright
+
+# Repository-owned helper binary; the command runs the sweep module from the
+# managed checkout through `uv run --script`.
+install_helper_script adr-serial-sweep
