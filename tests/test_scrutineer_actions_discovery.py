@@ -23,6 +23,7 @@ from scrutineer_actions_support import (
     PR_CHECKS_TSV_DUPLICATED,
     Assignment,
     GhDouble,
+    GhDoubleOptions,
     assert_gh_is_doubled,
     child_environment,
     preamble,
@@ -77,8 +78,8 @@ def _execute(context: dict[str, typ.Any], procedure: str) -> None:
     bundle_dir = typ.cast("Path", context["bundle_dir"])
     double = GhDouble(
         context["double_assignment"] or assignment,
+        GhDoubleOptions(**context["options"]),
         bundle_dir=bundle_dir,
-        **context["options"],
     )
     manager = EnvironmentManager()
     with CmdMox(environment=manager) as mox:

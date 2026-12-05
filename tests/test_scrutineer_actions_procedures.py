@@ -23,6 +23,7 @@ from scrutineer_actions_support import (
     MISSING_PREREQUISITES,
     Assignment,
     GhDouble,
+    GhDoubleOptions,
     assert_gh_is_doubled,
     child_environment,
     preamble,
@@ -189,10 +190,12 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
 
     double = GhDouble(
         assignment,
-        candidate=candidate,
+        GhDoubleOptions(
+            candidate=candidate,
+            watcher_marker=WATCHER_MARKER,
+            **capture["options"],
+        ),
         bundle_dir=bundle_dir,
-        watcher_marker=WATCHER_MARKER,
-        **capture["options"],
     )
     manager = EnvironmentManager()
     started = time.monotonic()
@@ -238,9 +241,8 @@ def _run_stream_procedure(capture: dict[str, typ.Any], budget: int) -> None:
     bundle_dir = typ.cast("Path", capture["bundle_dir"])
     double = GhDouble(
         assignment,
+        GhDoubleOptions(event_marker=EVENT_MARKER, **capture["options"]),
         bundle_dir=bundle_dir,
-        event_marker=EVENT_MARKER,
-        **capture["options"],
     )
     manager = EnvironmentManager()
     with CmdMox(environment=manager) as mox:

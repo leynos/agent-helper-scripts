@@ -101,6 +101,25 @@ STREAM_EVENT = (
 )
 
 
+@dc.dataclass(frozen=True)
+class GhDoubleOptions:
+    """Optional canned responses and failure settings for the doubled `gh`."""
+
+    pr_checks: str = PR_CHECKS_TSV
+    run_list: Sequence[dict[str, object]] | None = None
+    candidate: dict[str, object] | None = None
+    latest_attempt: str | None = None
+    watch_exit: int = 0
+    watch_delay: float = 0.0
+    logs_exit: int = 0
+    event_exit: int = 0
+    event_delay: float = 0.0
+    event_notices: Sequence[str] | None = None
+    event_events: Sequence[str] | None = None
+    watcher_marker: str = "watcher-started.marker"
+    event_marker: str = "event-listener.marker"
+
+
 class GhContractViolation(RuntimeError):
     """Raised when the doubled `gh` is addressed with the wrong arguments."""
 
@@ -164,38 +183,27 @@ class GhDouble:
     def __init__(
         self,
         assignment: Assignment,
+        options: GhDoubleOptions | None = None,
         *,
-        pr_checks: str = PR_CHECKS_TSV,
-        run_list: Sequence[dict[str, object]] | None = None,
-        candidate: dict[str, object] | None = None,
-        latest_attempt: str | None = None,
-        watch_exit: int = 0,
-        watch_delay: float = 0.0,
-        logs_exit: int = 0,
-        event_exit: int = 0,
-        event_delay: float = 0.0,
-        event_notices: Sequence[str] | None = None,
-        event_events: Sequence[str] | None = None,
         bundle_dir: Path | None = None,
-        watcher_marker: str = "watcher-started.marker",
-        event_marker: str = "event-listener.marker",
     ) -> None:
-        """Store the assignment and the canned responses and failure settings."""
+        """Store the assignment, canned responses, and evidence bundle."""
+        settings = options or GhDoubleOptions()
         self.assignment = assignment
-        self.pr_checks = pr_checks
-        self.run_list = run_list
-        self.candidate = candidate
-        self.latest_attempt = latest_attempt or assignment.attempt
-        self.watch_exit = watch_exit
-        self.watch_delay = watch_delay
-        self.logs_exit = logs_exit
-        self.event_exit = event_exit
-        self.event_delay = event_delay
-        self.event_notices = event_notices
-        self.event_events = event_events
+        self.pr_checks = settings.pr_checks
+        self.run_list = settings.run_list
+        self.candidate = settings.candidate
+        self.latest_attempt = settings.latest_attempt or assignment.attempt
+        self.watch_exit = settings.watch_exit
+        self.watch_delay = settings.watch_delay
+        self.logs_exit = settings.logs_exit
+        self.event_exit = settings.event_exit
+        self.event_delay = settings.event_delay
+        self.event_notices = settings.event_notices
+        self.event_events = settings.event_events
         self.bundle_dir = bundle_dir
-        self.watcher_marker = watcher_marker
-        self.event_marker = event_marker
+        self.watcher_marker = settings.watcher_marker
+        self.event_marker = settings.event_marker
         self.violations: list[str] = []
         self.invocations: list[list[str]] = []
 

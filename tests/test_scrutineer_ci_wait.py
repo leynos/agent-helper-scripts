@@ -182,162 +182,143 @@ def test_reconnect_catches_a_completion_missed_while_disconnected() -> None:
     assert decide(transcript) == (RECONCILE, RECONCILE, STOP_TERMINAL)
 
 
-def test_exit_8_is_a_checkpoint_not_a_failure() -> None:
-    """A listener timeout refreshes live state and continues while pending."""
-    transcript = Transcript(
-        checkpoints=(_event(_state(budget_remaining=300)),),
-        exit_status=8,
-        exit_state=_state(budget_remaining=300),
-    )
+_STATUS_STATE = _state(
+    checks=(_check(), Check(name="legacy-status", status="in_progress")),
+    commit_status_pending=True,
+)
 
-    assert decide(transcript) == (
-        RECONCILE,
-        CHECKPOINT,
-        RECONCILE,
-        CONTINUE,
-    )
-
-
-def test_exit_8_after_budget_exhaustion_is_incomplete() -> None:
-    """The same timeout becomes a deadline when no observation budget remains."""
-    transcript = Transcript(
-        checkpoints=(_event(_state(budget_remaining=0)),),
-        exit_status=8,
-        exit_state=_state(budget_remaining=0),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        CHECKPOINT,
-        RECONCILE,
-        DEADLINE,
-    )
-
-
-def test_outer_timeout_is_the_observation_deadline() -> None:
-    """An outer `timeout` status 124 stops local observation."""
-    transcript = Transcript(
-        checkpoints=(_event(_state()),),
-        exit_status=124,
-        exit_state=_state(budget_remaining=0),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        CHECKPOINT,
-        RECONCILE,
-        DEADLINE,
-    )
-
-
-def test_outer_timeout_with_budget_remaining_is_a_checkpoint() -> None:
-    """A per-call bound that expires first leaves the assignment running."""
-    transcript = Transcript(
-        checkpoints=(_event(_state()),),
-        exit_status=124,
-        exit_state=_state(budget_remaining=300),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        CHECKPOINT,
-        RECONCILE,
-        CONTINUE,
-    )
-
-
-def test_exit_budget_is_read_after_the_listener_exits() -> None:
-    """A stale in-call budget cannot mask an exhausted exit-time budget."""
-    transcript = Transcript(
-        checkpoints=(_event(_state(budget_remaining=10)),),
-        exit_status=8,
-        exit_state=_state(budget_remaining=0),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        CHECKPOINT,
-        RECONCILE,
-        DEADLINE,
-    )
-
-
-def test_timeout_reconciliation_stops_when_checks_are_terminal() -> None:
-    """The exit-time read can stop the wait even after a timeout."""
-    transcript = Transcript(
-        checkpoints=(_event(_state()),),
-        exit_status=8,
-        exit_state=_state(checks=(_check(),)),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        CHECKPOINT,
-        RECONCILE,
-        STOP_TERMINAL,
-    )
-
-
-def test_timeout_reconciliation_supersedes_a_moved_head() -> None:
-    """The exit-time read reassesses a head that moved during the wait."""
-    transcript = Transcript(
-        initial_head="head1",
-        checkpoints=(_event(_state()),),
-        exit_status=8,
-        exit_state=_state(head="head2"),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        CHECKPOINT,
-        RECONCILE,
-        SUPERSEDE,
-        CONTINUE,
-    )
-
-
-def test_timeout_reconciliation_applies_rate_limit() -> None:
-    """The exit-time read also checks whether the backoff fits the budget."""
-    transcript = Transcript(
-        checkpoints=(_event(_state()),),
-        exit_status=8,
-        exit_state=_state(rate_limit_seconds=900, budget_remaining=60),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        CHECKPOINT,
-        RECONCILE,
-        RATE_LIMITED,
-    )
-
-
-def test_successful_exit_with_an_exhausted_budget_is_incomplete() -> None:
-    """An event that leaves no budget and pending checks is not a pass."""
-    transcript = Transcript(
-        checkpoints=(_event(_state()),),
-        exit_budget_remaining=0,
-    )
-
-    assert decide(transcript) == (RECONCILE, DEADLINE)
+_TRANSCRIPT_CASES = (
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state(budget_remaining=300)),),
+            exit_status=8,
+            exit_state=_state(budget_remaining=300),
+        ),
+        (RECONCILE, CHECKPOINT, RECONCILE, CONTINUE),
+        id="exit-8-checkpoint",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state(budget_remaining=0)),),
+            exit_status=8,
+            exit_state=_state(budget_remaining=0),
+        ),
+        (RECONCILE, CHECKPOINT, RECONCILE, DEADLINE),
+        id="exit-8-budget-exhausted",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state()),),
+            exit_status=124,
+            exit_state=_state(budget_remaining=0),
+        ),
+        (RECONCILE, CHECKPOINT, RECONCILE, DEADLINE),
+        id="outer-timeout-deadline",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state()),),
+            exit_status=124,
+            exit_state=_state(budget_remaining=300),
+        ),
+        (RECONCILE, CHECKPOINT, RECONCILE, CONTINUE),
+        id="outer-timeout-checkpoint",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state(budget_remaining=10)),),
+            exit_status=8,
+            exit_state=_state(budget_remaining=0),
+        ),
+        (RECONCILE, CHECKPOINT, RECONCILE, DEADLINE),
+        id="exit-budget-read-at-exit",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state()),),
+            exit_status=8,
+            exit_state=_state(checks=(_check(),)),
+        ),
+        (RECONCILE, CHECKPOINT, RECONCILE, STOP_TERMINAL),
+        id="timeout-reconciliation-terminal",
+    ),
+    pytest.param(
+        Transcript(
+            initial_head="head1",
+            checkpoints=(_event(_state()),),
+            exit_status=8,
+            exit_state=_state(head="head2"),
+        ),
+        (RECONCILE, CHECKPOINT, RECONCILE, SUPERSEDE, CONTINUE),
+        id="timeout-reconciliation-supersedes-head",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state()),),
+            exit_status=8,
+            exit_state=_state(rate_limit_seconds=900, budget_remaining=60),
+        ),
+        (RECONCILE, CHECKPOINT, RECONCILE, RATE_LIMITED),
+        id="timeout-reconciliation-rate-limited",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state()),),
+            exit_budget_remaining=0,
+        ),
+        (RECONCILE, DEADLINE),
+        id="successful-exit-budget-exhausted",
+    ),
+    pytest.param(
+        Transcript(
+            initial_head="head1",
+            checkpoints=(_event(_state(head="head2")),),
+            exit_status=8,
+            exit_state=_state(head="head2"),
+        ),
+        (RECONCILE, SUPERSEDE, CHECKPOINT, RECONCILE, CONTINUE),
+        id="changed-head-supersedes",
+    ),
+    pytest.param(
+        Transcript(
+            initial_base="main",
+            checkpoints=(_event(_state(base="release")),),
+            exit_status=8,
+            exit_state=_state(base="release"),
+        ),
+        (RECONCILE, SUPERSEDE, CHECKPOINT, RECONCILE, CONTINUE),
+        id="changed-base-supersedes",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(
+                _event(_STATUS_STATE, at_seconds=0),
+                _event(_STATUS_STATE, at_seconds=1),
+            ),
+        ),
+        (RECONCILE, STATUS_REFRESH, RECONCILE, CONTINUE),
+        id="commit-status-interval",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(
+                _event(_STATUS_STATE, at_seconds=0),
+                _event(_STATUS_STATE, at_seconds=60),
+            ),
+        ),
+        (RECONCILE, STATUS_REFRESH, RECONCILE, STATUS_REFRESH, CONTINUE),
+        id="commit-status-resume",
+    ),
+)
 
 
-def test_changed_head_supersedes_old_evidence_and_reassesses() -> None:
-    """A moved head discards the old candidate's eligibility."""
-    transcript = Transcript(
-        initial_head="head1",
-        checkpoints=(_event(_state(head="head2")),),
-        exit_status=8,
-        exit_state=_state(head="head2"),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        SUPERSEDE,
-        CHECKPOINT,
-        RECONCILE,
-        CONTINUE,
-    )
+@pytest.mark.parametrize(("transcript", "expected"), _TRANSCRIPT_CASES)
+def test_recorded_transcript_decisions(
+    transcript: Transcript,
+    expected: tuple[str, ...],
+) -> None:
+    """Each recorded transcript produces its documented decision sequence."""
+    assert decide(transcript) == expected
 
 
 def test_changed_head_stops_when_the_new_candidate_is_terminal() -> None:
@@ -348,24 +329,6 @@ def test_changed_head_stops_when_the_new_candidate_is_terminal() -> None:
     )
 
     assert decide(transcript) == (RECONCILE, SUPERSEDE, STOP_TERMINAL)
-
-
-def test_changed_base_supersedes_old_evidence() -> None:
-    """A retarget discards the old candidate's eligibility as well."""
-    transcript = Transcript(
-        initial_base="main",
-        checkpoints=(_event(_state(base="release")),),
-        exit_status=8,
-        exit_state=_state(base="release"),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        SUPERSEDE,
-        CHECKPOINT,
-        RECONCILE,
-        CONTINUE,
-    )
 
 
 @pytest.mark.parametrize(
@@ -409,45 +372,6 @@ def test_commit_status_not_in_the_stream_gets_a_bounded_refresh() -> None:
     )
 
     assert decide(transcript) == (RECONCILE, STATUS_REFRESH, CONTINUE)
-
-
-def test_commit_status_refresh_is_rate_limited_to_each_minute() -> None:
-    """Two pending reads one second apart produce only one status refresh."""
-    status = Check(name="legacy-status", status="in_progress")
-    state = _state(checks=(_check(), status), commit_status_pending=True)
-    transcript = Transcript(
-        checkpoints=(
-            _event(state, at_seconds=0),
-            _event(state, at_seconds=1),
-        ),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        STATUS_REFRESH,
-        RECONCILE,
-        CONTINUE,
-    )
-
-
-def test_commit_status_refresh_resumes_after_sixty_seconds() -> None:
-    """A pending status is refreshed again once the interval has elapsed."""
-    status = Check(name="legacy-status", status="in_progress")
-    state = _state(checks=(_check(), status), commit_status_pending=True)
-    transcript = Transcript(
-        checkpoints=(
-            _event(state, at_seconds=0),
-            _event(state, at_seconds=60),
-        ),
-    )
-
-    assert decide(transcript) == (
-        RECONCILE,
-        STATUS_REFRESH,
-        RECONCILE,
-        STATUS_REFRESH,
-        CONTINUE,
-    )
 
 
 def test_rate_limit_longer_than_the_budget_is_incomplete() -> None:

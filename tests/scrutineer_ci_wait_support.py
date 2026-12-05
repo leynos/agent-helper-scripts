@@ -102,13 +102,15 @@ def eligible(state: LiveState) -> bool:
         preview access, live listener output the observer can interrupt, and a
         PR-scoped assignment.
     """
-    return (
-        state.github_com
-        and state.gh_version >= (2, 105, 0)
-        and state.preview_enabled
-        and state.live_output
-        and state.can_interrupt_listener
-        and not state.standalone_run
+    return all(
+        (
+            state.github_com,
+            state.gh_version >= (2, 105, 0),
+            state.preview_enabled,
+            state.live_output,
+            state.can_interrupt_listener,
+            not state.standalone_run,
+        )
     )
 
 
@@ -158,6 +160,56 @@ def _final_budget(transcript: Transcript) -> int:
     return 0
 
 
+def _status_refresh_due(
+    state: LiveState,
+    checkpoint: Checkpoint,
+    last_refresh: int | None,
+) -> bool:
+    """Return whether an uncovered commit status is due a refresh.
+
+    Parameters
+    ----------
+    state : LiveState
+        The live state at this checkpoint.
+    checkpoint : Checkpoint
+        The checkpoint carrying the observation time.
+    last_refresh : int or None
+        Time of the last status refresh, or None when none has run.
+
+    Returns
+    -------
+    bool
+        True when a pending status may be read under the 60-second interval.
+    """
+    if not state.commit_status_pending:
+        return False
+    return last_refresh is None or checkpoint.at_seconds - last_refresh >= 60
+
+
+def _candidate_changed(
+    state: LiveState,
+    expected_head: str,
+    expected_base: str,
+) -> bool:
+    """Return whether the observed candidate moved from the expected one.
+
+    Parameters
+    ----------
+    state : LiveState
+        The live state at this checkpoint.
+    expected_head : str
+        Head the observation was bound to.
+    expected_base : str
+        Base the observation was bound to.
+
+    Returns
+    -------
+    bool
+        True when either the head or base differs.
+    """
+    return state.head != expected_head or state.base != expected_base
+
+
 def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
     """Return reconciliation decisions for each recorded checkpoint.
 
@@ -178,13 +230,10 @@ def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
     for checkpoint in transcript.checkpoints:
         state = checkpoint.state
         decisions.append(RECONCILE)
-        if state.commit_status_pending and (
-            last_status_refresh is None
-            or checkpoint.at_seconds - last_status_refresh >= 60
-        ):
+        if _status_refresh_due(state, checkpoint, last_status_refresh):
             decisions.append(STATUS_REFRESH)
             last_status_refresh = checkpoint.at_seconds
-        if state.head != expected_head or state.base != expected_base:
+        if _candidate_changed(state, expected_head, expected_base):
             decisions.append(SUPERSEDE)
             expected_head = state.head
             expected_base = state.base
