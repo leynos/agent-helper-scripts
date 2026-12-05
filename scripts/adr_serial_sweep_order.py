@@ -251,8 +251,16 @@ def _compare_pair(
                 f"cannot read the title of {second.adr.path}: {second.title_error}",
                 second.title_error,
             )
-        first_key = (first.title.casefold(), first.adr.path)
-        second_key = (second.title.casefold(), second.adr.path)
+        first_key = first.title.casefold()
+        second_key = second.title.casefold()
+        if first_key == second_key:
+            return (
+                None,
+                f"both paths were introduced in {first_introduction.commit} "
+                f"with the same title {first.title!r}; the title tie-break "
+                "cannot order them",
+                None,
+            )
         if first_key < second_key:
             return (
                 first.adr.path,

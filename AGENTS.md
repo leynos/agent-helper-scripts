@@ -101,7 +101,7 @@ and run the shared serial namespace sweep after the final rebase and before
 publication:
 
 ```bash
-git fetch --all --prune
+git fetch --all --prune &&
 adr-serial-sweep --repository .
 ```
 

@@ -431,6 +431,29 @@ refuses a source that already carries the canonical note outside protected
 text, so a previously vendored file cannot serve as input. Repositories that
 refresh by merging the library edition are unaffected by this change.
 
+## ADR serial namespace sweep
+
+`adr-serial-sweep` is a new read-only, repository-agnostic command that reports
+collisions between canonical ADR paths across every visible local and
+remote-tracking ref. The helper bootstrap installs it at
+`~/.local/bin/adr-serial-sweep` as a symlink into the managed checkout and
+warms its Python 3.14 dependency environment, so a later offline invocation can
+reuse the cache.
+
+Refresh the refs and run the sweep from the repository being checked:
+
+```bash
+git fetch --all --prune &&
+adr-serial-sweep --repository .
+```
+
+Exit status `0` means the visible namespace is clean, `1` means at least one
+serial is held by two or more distinct paths, and `2` means the scan was
+incomplete or a Git command failed. The command is a contributor-side
+pre-publication gate, not a CI job. See the
+[users' guide](users-guide.md#adr-serial-namespace-sweep) for output, the
+visibility limits, and the tie-break.
+
 ## Weave managed user-wide enrolment
 
 The `dev-env-rocky` deployment now enrols Weave user-wide, superseding the
