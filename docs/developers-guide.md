@@ -583,6 +583,60 @@ deliberately Dependabot's job, since `.github/dependabot.yml` already tracks the
 one gate delegated — `make ci CI_SKIP_MARKDOWNLINT=1` — while a local `make ci`
 still runs it.
 
+### Colour-variable inheritance in the Markdown gate
+
+The gate forwards the environment it inherits. It does not add, remove or
+rewrite `NO_COLOR` or `FORCE_COLOR`, the two variables Node-based tools such
+as `markdownlint-cli2` consult before colouring their output; a gate that
+filtered either one would replace the execution host's evidence with its own
+policy. `tests/test_markdown_gate.py` pins that contract with a stub that
+records only the presence and value of those two names. The test covers
+`NO_COLOR=1` with `FORCE_COLOR` absent, both set to `1`, and neither set. It
+also checks that each stub marker reaches only its own stream, and that a
+linter status of `3` still fails `make` while its standard-error line remains
+visible.
+
+A host that exports both variables with value `1` produces the warning
+`The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.` on
+standard error. Node documents that a supported `FORCE_COLOR` value makes it
+ignore `NO_COLOR`, so the warning reports a real precedence conflict rather
+than a defect in the linter. The gate still passes; the warning makes the run
+unsuitable as warning-free evidence.
+
+The conflict observed in this repository came from boundaries outside the gate.
+`NO_COLOR=1` was set in the owner's Claude Code `env` configuration, and
+`FORCE_COLOR=1` was assigned by Lody's `buildShellEnv`, which merges the
+inherited environment and then sets `FORCE_COLOR` last, so neither the
+inherited value nor the session configuration can override it. No assignment
+existed in this repository's `Makefile`, workflows, scripts, tests, shell
+start-up files or systemd user environment. The producer-owned fix belongs to
+the execution-host owner; the upstream Lody issue is linked from
+[issue 218](https://github.com/leynos/agent-helper-scripts/issues/218). Do not
+add a warning filter or an `env=` override to the gate: either hides the
+conflict instead of removing it.
+
+#### Recording colour-variable evidence
+
+Capture a comparable baseline and a run after the fix in a fresh process at the
+same revision and working directory:
+
+1. Record the revision, the working-tree status, the resolved paths of `node`
+   and `markdownlint-cli2`, and the versions of `node`, `markdownlint-cli2`,
+   `uv` and `python3`.
+2. Record whether each stream is a terminal or a file.
+3. Read only the presence and value of `NO_COLOR` and `FORCE_COLOR`. Never dump
+   the environment or a credential-bearing configuration.
+4. Redirect standard output and standard error to separate files, run
+   `make markdownlint`, and record its exit status immediately.
+5. Search only standard error for the warning text above.
+
+Authorized, redacted assignment evidence is limited to the variable name, its
+value and the assignment's path and line number. Report the sanitized run
+record with the evidence. This procedure grants no permission to inspect or
+change global configuration or services without the execution-host owner's
+explicit authorization. Compare the before and after streams and status; the
+fix should remove the warning and change nothing else.
+
 ### Shared en-GB-oxendict spelling data
 
 The architecture and trade-offs are recorded in
