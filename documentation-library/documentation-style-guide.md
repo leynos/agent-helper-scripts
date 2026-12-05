@@ -795,13 +795,15 @@ contents of the manual.
   and behave as documented.
 - Refer to the documented item through an import or a qualified path in each
   example. Rustdoc compiles a doctest as an external crate that depends on the
-  documented crate, so a bare reference cannot resolve without one. Import a
-  free function directly with a hidden line such as
-  `# use crate_name::function;`. For a method such as `Widget::render`, import
-  the enclosing type, such as `# use crate_name::Widget;`, and call the method
-  through the type or on a receiver. A trait method needs its trait in scope
-  unless it is already in scope, for example through the prelude. A bound such
-  as `T: crate_name::Trait` or a fully qualified call also makes the method
+  documented crate, so a bare reference cannot resolve without one. When the
+  example calls a free function by an unqualified name, import it directly with
+  a hidden line such as `# use crate_name::function;`; a qualified call such as
+  `crate_name::function()` needs no import. For a method such as
+  `Widget::render`, import the enclosing type, such as
+  `# use crate_name::Widget;`, and call the method through the type or on a
+  receiver. A trait method needs its trait in scope unless it is already in
+  scope, for example through the prelude. A bound such as
+  `T: crate_name::Trait` or a fully qualified call also makes the method
   callable without a separate import. A method cannot be imported on its own.
 - Use `no_run` for complete examples that must compile but must not execute,
   such as examples that require external resources, environment-specific setup,
