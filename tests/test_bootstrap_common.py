@@ -583,8 +583,13 @@ def test_get_python_tooling_installs_the_adr_sweep_launcher(
     source.chmod(0o755)
     bin_directory = tmp_path / "bin"
     bin_directory.mkdir()
+    uv_log = tmp_path / "uv.log"
     uv_shim = bin_directory / "uv"
-    uv_shim.write_text("#!/usr/bin/env bash\nexit 0\n")
+    uv_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >> "${UV_LOG}"\n'
+        "exit 0\n"
+    )
     uv_shim.chmod(0o755)
     home = tmp_path / "home"
     home.mkdir()
@@ -596,6 +601,7 @@ def test_get_python_tooling_installs_the_adr_sweep_launcher(
             "HOME": home.as_posix(),
             "PATH": f"{bin_directory}:{os.defpath}",
             "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
+            "UV_LOG": uv_log.as_posix(),
         },
         text=True,
         capture_output=True,
@@ -606,6 +612,12 @@ def test_get_python_tooling_installs_the_adr_sweep_launcher(
     assert result.returncode == 0, result.stderr
     assert destination.is_symlink(), result.stdout + result.stderr
     assert destination.resolve() == source.resolve()
+    uv_invocations = uv_log.read_text().splitlines()
+    assert any(
+        invocation.startswith("run --script ")
+        and "adr_serial_sweep_cli.py --help" in invocation
+        for invocation in uv_invocations
+    ), uv_invocations
 
 
 def test_install_helper_script_copies_executable(tmp_path: Path) -> None:

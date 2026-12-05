@@ -291,6 +291,34 @@ def test_same_introduction_commit_uses_alphabetical_title_order(
     assert "sorts before" in " ".join(collision.tie_break.reasons)
 
 
+def test_same_commit_equal_titles_are_ambiguous(tmp_path: Path) -> None:
+    """Equal same-commit titles cannot be ordered by the title tie-break."""
+    first_path = "docs/adrs/adr-0084-alpha.md"
+    second_path = "docs/adrs/adr-0084-beta.md"
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: (first_path, second_path)},
+        introductions={
+            (commit, first_path): (intro,),
+            (commit, second_path): (intro,),
+        },
+        files={
+            (commit, first_path): "# ADR 0084: Same title\n",
+            (commit, second_path): "# ADR 0084: Same title\n",
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    assert "same title" in " ".join(collision.tie_break.reasons)
+    assert report.exit_code == sweep.EXIT_COLLISION
+
+
 def test_multiple_introductions_are_ambiguous(tmp_path: Path) -> None:
     """A path with more than one visible addition cannot be ordered safely."""
     duplicate = commit_info(

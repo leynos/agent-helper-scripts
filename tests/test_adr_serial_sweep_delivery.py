@@ -407,6 +407,36 @@ def test_the_bootstrap_launcher_runs_from_an_unrelated_checkout(
     assert "highest visible serial: 0001" in result.stdout
 
 
+def test_the_launcher_runs_offline_after_a_warm_invocation(
+    tmp_path: Path,
+) -> None:
+    """The warmed PEP 723 environment supports a later offline invocation."""
+    consumer = init_repository(tmp_path / "consumer")
+    commit_adr(
+        consumer,
+        "docs/adrs/adr-0001-example.md",
+        "Example",
+    )
+    launcher = install_launcher(tmp_path / "bin" / "adr-serial-sweep")
+
+    warm = run_launcher(
+        launcher,
+        consumer,
+        helper_repository=REPOSITORY_ROOT,
+    )
+    assert warm.returncode == 0, (warm.stdout, warm.stderr)
+
+    offline = run_launcher(
+        launcher,
+        consumer,
+        helper_repository=REPOSITORY_ROOT,
+        environment={"UV_OFFLINE": "1"},
+    )
+
+    assert offline.returncode == 0, (offline.stdout, offline.stderr)
+    assert "docs/adrs/adr-0001-example.md" in offline.stdout
+
+
 def test_the_launcher_reports_a_missing_helper_checkout(
     tmp_path: Path,
 ) -> None:

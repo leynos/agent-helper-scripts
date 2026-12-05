@@ -488,8 +488,10 @@ ${HOME}/git/agent-helper-scripts
 ```
 
 Run the bootstrap as usual, or rerun `get-python-tooling` on a host that
-already has the managed checkout. A contributor without the bootstrap runs the
-same implementation from an `agent-helper-scripts` checkout:
+already has the managed checkout. The bootstrap warms the command's Python 3.14
+dependency environment, so a later offline invocation can reuse the cache. A
+contributor without the bootstrap runs the same implementation from an
+`agent-helper-scripts` checkout while online:
 
 ```bash
 uv run --script scripts/adr_serial_sweep_cli.py --repository /path/to/repo
@@ -499,7 +501,7 @@ Refresh every configured remote, then run the sweep from the repository being
 checked:
 
 ```bash
-git fetch --all --prune
+git fetch --all --prune &&
 adr-serial-sweep --repository .
 ```
 

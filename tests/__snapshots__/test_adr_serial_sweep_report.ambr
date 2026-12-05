@@ -1,0 +1,147 @@
+# serializer version: 1
+# name: test_empty_namespace_report
+  '''
+  ADR serial namespace sweep
+  repository: /repo
+  refs scanned: 0 (local branches: 0, remote-tracking: 0, detached HEAD: no)
+  remotes: none
+  history: complete
+  warnings:
+    - no remote-tracking refs are visible; fetch all configured remotes before treating this as an estate-wide check
+  
+  serials:
+    (empty namespace)
+  
+  collisions:
+    none
+  
+  highest visible serial: none (empty namespace)
+  '''
+# ---
+# name: test_incomplete_scan_report
+  '''
+  ADR serial namespace sweep
+  repository: /repo
+  refs scanned: 2 (local branches: 2, remote-tracking: 0, detached HEAD: no)
+  remotes: none
+  history: complete
+  warnings:
+    - no remote-tracking refs are visible; fetch all configured remotes before treating this as an estate-wide check
+  
+  serials:
+    0084  docs/adrs/adr-0084-alpha.md
+          refs: refs/heads/first
+          docs/adrs/adr-0084-beta.md
+          refs: refs/heads/second
+  
+  collisions:
+    0084: 2 distinct ADR paths
+      docs/adrs/adr-0084-alpha.md
+        refs: refs/heads/first
+        introduction: 1111111111111111111111111111111111111111 2026-11-20T00:00:00+00:00 (author date; seen on refs/heads/first)
+        retrieve: git log --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+        merge check: git log -m --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+      docs/adrs/adr-0084-beta.md
+        refs: refs/heads/second
+        introduction: unavailable (docs/adrs/adr-0084-beta.md: git log b1 -- docs/adrs/adr-0084-beta.md failed with status 128)
+        retrieve: git log --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+        merge check: git log -m --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+      tie-break: unresolved
+        reason: docs/adrs/adr-0084-beta.md: docs/adrs/adr-0084-beta.md: git log b1 -- docs/adrs/adr-0084-beta.md failed with status 128
+        action: resolve the order by hand before publication; the sweep does not renumber files
+  
+  highest visible serial: 0084
+  
+  errors:
+    - docs/adrs/adr-0084-beta.md: git log b1 -- docs/adrs/adr-0084-beta.md failed with status 128
+  '''
+# ---
+# name: test_inherited_adr_report
+  '''
+  ADR serial namespace sweep
+  repository: /repo
+  refs scanned: 3 (local branches: 2, remote-tracking: 1, detached HEAD: no)
+  remotes: origin
+  history: complete
+  
+  serials:
+    0001  docs/adrs/adr-0001-example.md
+          refs: refs/heads/feature, refs/heads/main, refs/remotes/origin/main
+  
+  collisions:
+    none
+  
+  highest visible serial: 0001
+  '''
+# ---
+# name: test_resolved_collision_report
+  '''
+  ADR serial namespace sweep
+  repository: /repo
+  refs scanned: 2 (local branches: 2, remote-tracking: 0, detached HEAD: no)
+  remotes: none
+  history: complete
+  warnings:
+    - no remote-tracking refs are visible; fetch all configured remotes before treating this as an estate-wide check
+  
+  serials:
+    0084  docs/adrs/adr-0084-alpha.md
+          refs: refs/heads/first
+          docs/adrs/adr-0084-beta.md
+          refs: refs/heads/second
+  
+  collisions:
+    0084: 2 distinct ADR paths
+      docs/adrs/adr-0084-alpha.md
+        refs: refs/heads/first
+        introduction: 1111111111111111111111111111111111111111 2026-11-20T19:06:00+01:00 (author date; seen on refs/heads/first)
+        retrieve: git log --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+        merge check: git log -m --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+      docs/adrs/adr-0084-beta.md
+        refs: refs/heads/second
+        introduction: 2222222222222222222222222222222222222222 2026-11-24T02:24:00+01:00 (author date; seen on refs/heads/second)
+        retrieve: git log --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+        merge check: git log -m --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+      tie-break: docs/adrs/adr-0084-alpha.md is earlier
+        reason: author date 2026-11-20T19:06:00+01:00 precedes 2026-11-24T02:24:00+01:00; the histories are incomparable
+        retain: docs/adrs/adr-0084-alpha.md
+        renumber: docs/adrs/adr-0084-beta.md
+  
+  highest visible serial: 0084
+  '''
+# ---
+# name: test_unresolved_collision_report
+  '''
+  ADR serial namespace sweep
+  repository: /repo
+  refs scanned: 2 (local branches: 2, remote-tracking: 0, detached HEAD: no)
+  remotes: none
+  history: complete
+  warnings:
+    - no remote-tracking refs are visible; fetch all configured remotes before treating this as an estate-wide check
+  
+  serials:
+    0084  docs/adrs/adr-0084-alpha.md
+          refs: refs/heads/first
+          docs/adrs/adr-0084-beta.md
+          refs: refs/heads/second
+  
+  collisions:
+    0084: 2 distinct ADR paths
+      docs/adrs/adr-0084-alpha.md
+        refs: refs/heads/first
+        introduction: 1111111111111111111111111111111111111111 2026-11-20T00:00:00+00:00 (author date; seen on refs/heads/first)
+        retrieve: git log --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+        merge check: git log -m --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+      docs/adrs/adr-0084-beta.md
+        refs: refs/heads/second
+        introduction: 2222222222222222222222222222222222222222 2026-11-20T00:00:00+00:00 (author date; seen on refs/heads/second)
+        retrieve: git log --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+        merge check: git log -m --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+      tie-break: unresolved
+        reason: docs/adrs/adr-0084-alpha.md and docs/adrs/adr-0084-beta.md: the author dates are equal and neither introduction commit is an ancestor of the other
+        action: resolve the order by hand before publication; the sweep does not renumber files
+  
+  highest visible serial: 0084
+  '''
+# ---

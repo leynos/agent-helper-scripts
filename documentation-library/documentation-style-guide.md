@@ -628,7 +628,7 @@ every configured remote, then run the shared sweep:
 
 <!-- tested-example: adr-serial-namespace-sweep -->
 ```sh
-git fetch --all --prune
+git fetch --all --prune &&
 adr-serial-sweep --repository .
 ```
 
@@ -636,7 +636,8 @@ The helper bootstrap installs a symlink at `~/.local/bin/adr-serial-sweep` that
 resolves into the managed helper checkout. A contributor without the bootstrap
 runs
 `uv run --script scripts/adr_serial_sweep_cli.py --repository /path/to/consuming-repository`
-from an `agent-helper-scripts` checkout. See the
+from an `agent-helper-scripts` checkout once while online, which prepares the
+uv cache for later offline runs. See the
 [helper users' guide](https://github.com/leynos/agent-helper-scripts/blob/main/docs/users-guide.md#adr-serial-namespace-sweep)
 for installation, options, output, and exit statuses. The command is
 repository-agnostic: it assumes only the canonical `docs/adrs/` path shape and
@@ -686,6 +687,7 @@ the naming convention before publication. Author dates are evidence only:
 clock skew, `GIT_AUTHOR_DATE`, and history rewrites can make them unreliable,
 and the canonical rule does not use them to choose between incomparable
 commits.
+For a same-commit pair, if the titles are equal, the order is unresolved.
 
 If the evidence is incomplete, the report says the order is unresolved instead
 of guessing. In particular, run `git fetch --unshallow` before relying on

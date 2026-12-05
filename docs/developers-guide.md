@@ -2567,15 +2567,19 @@ The tests are:
 
 - `tests/test_adr_serial_sweep.py` exercises parsing, numeric ordering, and the
   tie-break with an in-memory `GitReader`.
+- `tests/test_adr_serial_sweep_properties.py` states the tie-break, serial
+  ordering, and collision-grouping invariants with Hypothesis.
+- `tests/test_adr_serial_sweep_report.py` pins the report variants with syrupy
+  snapshots.
 - `tests/test_adr_serial_sweep_git.py` builds isolated temporary repositories
   and local bare remotes for the inventory and collision cases.
 - `tests/test_adr_serial_sweep_delivery.py` covers refresh, read-only
   operation, failure statuses, shallow history, merge history, inherited
-  repository selectors, and launcher delivery.
+  repository selectors, offline reuse, and launcher delivery.
 - `tests/test_adr_serial_sweep_example.py` executes the marked `sh` example
-  from the shipped style guide through the installed launcher.
-- `tests/test_bootstrap_common.py` covers the sparse-checkout paths and the
-  `get-python-tooling` symlink installation.
+  from the shipped style guide and proves a failed refresh stops the sweep.
+- `tests/test_bootstrap_common.py` covers the sparse-checkout paths, the
+  `get-python-tooling` symlink installation, and the environment warm-up.
 
 Do not add mandatory CI enforcement for the sweep. An ordinary CI checkout
 cannot establish estate-wide visibility of open branches and forks.

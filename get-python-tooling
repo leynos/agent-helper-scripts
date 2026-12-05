@@ -34,3 +34,8 @@ uv tool install basedpyright
 # Repository-owned helper binary; the symlink keeps the installed command
 # bound to the checkout this bootstrap used, even in later shells.
 install_helper_symlink adr-serial-sweep
+
+# Warm the PEP 723 interpreter and dependency environment while the bootstrap
+# has network access, so a later offline invocation can reuse the cache.
+uv run --script \
+  "${HELPER_TOOLS_REPO_DIR}/scripts/adr_serial_sweep_cli.py" --help >/dev/null
