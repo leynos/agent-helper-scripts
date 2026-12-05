@@ -10,6 +10,7 @@ only distinct paths sharing a serial count as collisions.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import itertools
 from pathlib import Path
 
 from hypothesis import HealthCheck, given, settings
@@ -69,6 +70,60 @@ def _outcome(tie_break: sweep.TieBreak) -> tuple[bool, str | None, frozenset[str
         tie_break.ambiguous,
         tie_break.retain,
         frozenset(tie_break.renumber),
+    )
+
+
+def _transitive_closure(
+    count: int, edges: set[tuple[int, int]]
+) -> dict[int, set[int]]:
+    """Return the transitive closure of a generated acyclic edge set."""
+    reach = {index: set() for index in range(count)}
+    for first, second in edges:
+        reach[first].add(second)
+    changed = True
+    while changed:
+        changed = False
+        for first in range(count):
+            for second in list(reach[first]):
+                for third in reach[second]:
+                    if third not in reach[first]:
+                        reach[first].add(third)
+                        changed = True
+    return reach
+
+
+def _pairwise_outcome(
+    evidence: tuple[sweep.PathEvidence, ...],
+    ancestry: set[tuple[str, str]],
+) -> tuple[bool, str | None, frozenset[str]]:
+    """Return the expected tie-break from an independent pairwise oracle."""
+    paths = [item.adr.path for item in evidence]
+    wins = {path: 0 for path in paths}
+    for first in range(len(evidence)):
+        for second in range(first + 1, len(evidence)):
+            left = evidence[first]
+            right = evidence[second]
+            left_intro = left.introductions[0]
+            right_intro = right.introductions[0]
+            if (left_intro.commit, right_intro.commit) in ancestry:
+                winner = left
+            elif (right_intro.commit, left_intro.commit) in ancestry:
+                winner = right
+            elif left_intro.author_datetime < right_intro.author_datetime:
+                winner = left
+            elif right_intro.author_datetime < left_intro.author_datetime:
+                winner = right
+            else:
+                return (True, None, frozenset(paths))
+            wins[winner.adr.path] += 1
+    counts = sorted(wins.values(), reverse=True)
+    if counts != list(range(len(evidence) - 1, -1, -1)):
+        return (True, None, frozenset(paths))
+    retain = max(paths, key=lambda path: wins[path])
+    return (
+        False,
+        retain,
+        frozenset(path for path in paths if path != retain),
     )
 
 
@@ -216,6 +271,87 @@ def test_serials_parse_and_report_in_numeric_order(
         for serial in sorted(by_serial)
     ]
     assert positions == sorted(positions)
+
+
+def test_a_mixed_ancestry_cycle_is_ambiguous() -> None:
+    """Ancestry and author-date decisions that form a cycle stay unresolved."""
+    evidence = (
+        _evidence(0, 84, "alpha", "Alpha", 3),
+        _evidence(1, 84, "beta", "Beta", 1),
+        _evidence(2, 84, "gamma", "Gamma", 2),
+    )
+    commits = [item.introductions[0].commit for item in evidence]
+    reader = FakeReader(ROOT, ancestry={(commits[0], commits[1])})
+
+    tie_break, errors = decide_tie_break(reader, evidence, shallow=False)
+
+    assert not errors
+    assert tie_break.ambiguous is True
+    assert tie_break.retain is None
+
+
+@SETTINGS
+@given(data=st.data())
+def test_mixed_ancestry_graphs_match_the_pairwise_oracle(
+    data: st.DataObject,
+) -> None:
+    """Generated acyclic graphs agree with an independent pairwise oracle."""
+    count = data.draw(st.integers(min_value=2, max_value=4), label="count")
+    order = data.draw(st.permutations(range(count)), label="rank order")
+    rank = {node: index for index, node in enumerate(order)}
+    valid_pairs = [
+        (first, second)
+        for first in range(count)
+        for second in range(count)
+        if rank[first] < rank[second]
+    ]
+    selected = data.draw(
+        st.lists(
+            st.booleans(),
+            min_size=len(valid_pairs),
+            max_size=len(valid_pairs),
+        ),
+        label="edges",
+    )
+    edges = {
+        pair for pair, chosen in zip(valid_pairs, selected, strict=True) if chosen
+    }
+    reach = _transitive_closure(count, edges)
+    commits = [f"{index:040x}" for index in range(count)]
+    ancestry = {
+        (commits[first], commits[second])
+        for first in range(count)
+        for second in reach[first]
+    }
+    dates = data.draw(
+        st.lists(
+            st.integers(min_value=0, max_value=5),
+            min_size=count,
+            max_size=count,
+        ),
+        label="dates",
+    )
+    titles = data.draw(
+        st.lists(
+            st.text(min_size=1, max_size=8),
+            min_size=count,
+            max_size=count,
+        ),
+        label="titles",
+    )
+    evidence = tuple(
+        _evidence(index, 84, f"slug-{index}", titles[index], dates[index])
+        for index in range(count)
+    )
+    reader = FakeReader(ROOT, ancestry=ancestry)
+    expected = _pairwise_outcome(evidence, ancestry)
+
+    for permutation in itertools.permutations(evidence):
+        tie_break, errors = decide_tie_break(
+            reader, permutation, shallow=False
+        )
+        assert not errors
+        assert _outcome(tie_break) == expected
 
 
 @SETTINGS

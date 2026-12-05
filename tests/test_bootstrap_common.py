@@ -620,6 +620,47 @@ def test_get_python_tooling_installs_the_adr_sweep_launcher(
     ), uv_invocations
 
 
+def test_get_python_tooling_propagates_a_failed_launcher_install(
+    tmp_path: Path,
+) -> None:
+    """A direct invocation fails when the launcher symlink cannot be created."""
+    helper_checkout = tmp_path / "helpers"
+    helper_checkout.mkdir()
+    source = helper_checkout / "adr-serial-sweep"
+    source.write_text("#!/usr/bin/env bash\nexit 0\n")
+    source.chmod(0o755)
+    scripts_directory = helper_checkout / "scripts"
+    scripts_directory.mkdir()
+    (scripts_directory / "adr_serial_sweep_cli.py").write_text("# cli\n")
+    bin_directory = tmp_path / "bin"
+    bin_directory.mkdir()
+    for name, body in (
+        ("uv", "#!/usr/bin/env bash\nexit 0\n"),
+        ("ln", "#!/usr/bin/env bash\nexit 1\n"),
+    ):
+        shim = bin_directory / name
+        shim.write_text(body)
+        shim.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+
+    result = subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
+        ["bash", "--norc", "--noprofile", str(REPO_ROOT / "get-python-tooling")],
+        cwd=tmp_path,
+        env={
+            "HOME": home.as_posix(),
+            "PATH": f"{bin_directory}:{os.defpath}",
+            "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert not (home / ".local" / "bin" / "adr-serial-sweep").exists()
+
+
 def test_install_helper_script_copies_executable(tmp_path: Path) -> None:
     """install_helper_script copies helper content and writes mode 0755."""
     helper_checkout = tmp_path / "helpers"
