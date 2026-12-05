@@ -4,6 +4,8 @@
 # basedpyright as uv tools, and the repository-owned adr-serial-sweep command.
 # Requires: uv
 
+set -euo pipefail
+
 if [[ "${WITH_TRACE:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
   set -x
 fi
