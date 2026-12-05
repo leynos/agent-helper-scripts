@@ -172,7 +172,7 @@ def _collision_reader(
     *,
     first_author_date: str = "2026-11-20T19:06:00+01:00",
     second_author_date: str = "2026-11-24T02:24:00+01:00",
-    ancestry: tuple[tuple[str, str], ...] = (),
+    ancestry: tuple[tuple[str, str], ...] | None = None,
     shallow: bool = False,
     first_introductions: tuple[sweep.CommitInfo, ...] | None = None,
     second_introductions: tuple[sweep.CommitInfo, ...] | None = None,
@@ -186,6 +186,8 @@ def _collision_reader(
     second_commit = "2222222222222222222222222222222222222222"
     first_intro = commit_info(first_commit, first_author_date)
     second_intro = commit_info(second_commit, second_author_date)
+    if ancestry is None:
+        ancestry = ((first_commit, second_commit),)
     first_values = (
         (first_intro,) if first_introductions is None else first_introductions
     )
@@ -258,30 +260,34 @@ def test_ancestor_order_overrides_author_dates(tmp_path: Path) -> None:
     assert "is an ancestor of" in " ".join(collision.tie_break.reasons)
 
 
-def test_incomparable_histories_use_author_dates(tmp_path: Path) -> None:
-    """Divergent histories fall back to the earlier author date."""
-    report = sweep.sweep(_collision_reader(tmp_path))
+def test_incomparable_histories_are_unresolved(tmp_path: Path) -> None:
+    """Incomparable histories need PR or stack evidence, so they stay unresolved."""
+    report = sweep.sweep(_collision_reader(tmp_path, ancestry=()))
 
     collision = report.collisions[0]
-    assert collision.tie_break.retain == "docs/adrs/adr-0084-alpha.md"
-    assert "incomparable" in " ".join(collision.tie_break.reasons)
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    reasons = " ".join(collision.tie_break.reasons)
+    assert "incomparable" in reasons
+    assert "PR" in reasons or "stack" in reasons
 
 
-def test_equal_author_dates_on_incomparable_histories_are_ambiguous(
+def test_equal_author_dates_do_not_decide_incomparable_histories(
     tmp_path: Path,
 ) -> None:
-    """Equal timestamps and no ancestry produce an explicit ambiguity."""
+    """Equal timestamps are evidence only, not a tie-break decision."""
     reader = _collision_reader(
         tmp_path,
         first_author_date="2026-11-20T00:00:00+00:00",
         second_author_date="2026-11-20T00:00:00+00:00",
+        ancestry=(),
     )
     report = sweep.sweep(reader)
 
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
-    assert "author dates are equal" in " ".join(collision.tie_break.reasons)
+    assert "incomparable" in " ".join(collision.tie_break.reasons)
     assert report.exit_code == sweep.EXIT_COLLISION
     assert "tie-break: unresolved" in sweep.format_report(report)
 

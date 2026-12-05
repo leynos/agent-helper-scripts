@@ -119,10 +119,6 @@ def _pairwise_outcome(
                 winner = left
             elif (right_intro.commit, left_intro.commit) in ancestry:
                 winner = right
-            elif left_intro.author_datetime < right_intro.author_datetime:
-                winner = left
-            elif right_intro.author_datetime < left_intro.author_datetime:
-                winner = right
             else:
                 return (True, None, tuple(sorted(paths)))
             wins[winner.adr.path] += 1
@@ -207,12 +203,12 @@ def test_ancestry_chain_yields_the_same_total_order_in_any_input_order(
         max_size=4,
     ),
 )
-def test_incomparable_histories_are_totally_ordered_or_ambiguous(
+def test_incomparable_histories_are_unresolved(
     slugs: list[str],
     dates: list[int],
     titles: list[str],
 ) -> None:
-    """Without ancestry, the result is either a total order or unresolved."""
+    """Without ancestry, author-date evidence cannot decide the order."""
     count = min(len(slugs), len(dates), len(titles))
     if count < 2:
         return
@@ -229,16 +225,9 @@ def test_incomparable_histories_are_totally_ordered_or_ambiguous(
 
     assert not errors
     assert not reversed_errors
-    if first.ambiguous:
-        assert first.retain is None
-        assert set(first.renumber) == {item.adr.path for item in evidence}
-    else:
-        assert first.retain is not None
-        assert set(first.renumber) == {
-            item.adr.path
-            for item in evidence
-            if item.adr.path != first.retain
-        }
+    assert first.ambiguous is True
+    assert first.retain is None
+    assert set(first.renumber) == {item.adr.path for item in evidence}
     assert _outcome(first) == _outcome(reversed_result)
 
 
