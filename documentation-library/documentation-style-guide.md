@@ -233,6 +233,7 @@ name, for example `docs/rstest-bdd-v0-5-0-migration-guide.md`.
 
 #### Migration guide skeleton
 
+<!-- tested-example: migration-guide-skeleton -->
 ````markdown
 # Migration guide: v0.8.0 to v0.9.0
 
@@ -479,6 +480,7 @@ proposal:
 
 #### RFC template
 
+<!-- tested-example: rfc-template -->
 ```markdown
 # RFC 0001: <title>
 
@@ -612,6 +614,86 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
   The losing document takes the next free number, before publication when it is
   unpublished and after publication when it is already published.
 
+  The [ADR serial namespace
+  sweep](#checking-the-adr-serial-namespace-before-publication) reports the
+  committed-ref evidence for the first two criteria and the facts used by the
+  remaining criteria where Git can determine them; apply the full rule below
+  when that evidence is incomplete.
+
+### Checking the ADR serial namespace before publication
+
+Serials are allocated from a namespace shared by every open branch, so a serial
+that is free in the current checkout can already be taken elsewhere. Refresh
+every configured remote, then run the shared sweep:
+
+<!-- tested-example: adr-serial-namespace-sweep -->
+```sh
+git fetch --all --prune
+adr-serial-sweep --repository .
+```
+
+The helper bootstrap installs `adr-serial-sweep` at
+`~/.local/bin/adr-serial-sweep`. A contributor without the bootstrap runs
+`uv run --script scripts/adr_serial_sweep_cli.py --repository .` from an
+`agent-helper-scripts` checkout. See the
+[helper users' guide](https://github.com/leynos/agent-helper-scripts/blob/main/docs/users-guide.md#adr-serial-namespace-sweep)
+for installation, options, output, and exit statuses. The command is
+repository-agnostic: it assumes only the canonical `docs/adrs/` path shape and
+the Git repository named by `--repository`.
+
+The sweep reads committed trees without checking out or changing a branch. It
+enumerates every non-symbolic local branch and every remote-tracking ref for
+every configured remote, and it adds a detached `HEAD`. It matches
+`docs/adrs/adr-nnnn-title-slug.md`, compares serials numerically, and prints:
+
+- the serial, each distinct ADR path, and every ref that holds that path, in
+  numeric serial order, then path and ref order;
+- a collision only when two or more distinct paths share a serial, with each
+  path's holding refs and introduction evidence;
+- the highest visible serial, or an explicit empty namespace.
+
+A single ADR inherited by many branches is not a collision. Ordinary edits to a
+shared ADR do not change which path holds a serial and are not collisions.
+Independently introduced ADRs that happen to use the same path cannot be
+distinguished by this sweep; the path is the identity the scan can see.
+
+Exit status `0` means the visible namespace is clean, `1` means at least one
+collision was found, and `2` means the scan was incomplete or a Git command
+failed. Status `2` takes precedence over `1`. A clean result is evidence about
+fetched refs only. It cannot see unfetched branches, forks that are not
+configured as remotes, prose-only reservations, uncommitted changes, or an
+allocation made after the scan. This is a contributor-side pre-publication
+gate, not an atomic reservation, and it is deliberately not a CI job: an
+ordinary CI checkout cannot see every open branch or fork. If the refresh
+fails, do not treat a stale report as a valid publication check. Run the sweep
+before allocating a serial, after every rebase, and again immediately before
+publication; a single run at the start of a long-lived branch is not enough.
+
+For each collision the report prints the distinct paths, their holding refs,
+the introduction commit, the author date where Git can determine it, and a
+`retrieve` command for each path. The canonical precedence rule is the one in
+the naming convention above. The sweep can decide its first two criteria from
+committed refs: whether one introduction commit is an ancestor of the other,
+and, when both appear in the same commit, which title sorts earlier. For
+incomparable introduction commits it cannot recover the introducing pull
+request or stack position offline, so it reports the pair as unresolved and
+prints the refs, commits, and author dates as evidence. Apply criteria 3-7 from
+the naming convention before publication. Author dates are evidence only:
+clock skew, `GIT_AUTHOR_DATE`, and history rewrites can make them unreliable,
+and the canonical rule does not use them to choose between incomparable
+commits.
+
+If the evidence is incomplete, the report says the order is unresolved instead
+of guessing. In particular, run `git fetch --unshallow` before relying on
+ancestry evidence in a shallow clone, and investigate a path whose history
+shows more than one addition. The document that takes precedence keeps the
+serial; the other moves to the next serial, records the existing `Renumbered
+from NNNN on YYYY-MM-DD (duplicate number)` annotation, and updates every
+inbound link, including number-only references. An unpublished earlier
+claimant may yield voluntarily, but the historical record must say that the
+claimant yielded; it must not claim the yield reversed the rule. The sweep
+never renumbers files and never fills gaps.
+
 ### Required sections
 
 Every ADR must include the following sections in order:
@@ -668,6 +750,7 @@ Include these sections as appropriate to the decision's complexity:
 
 ### ADR template
 
+<!-- tested-example: adr-template -->
 ```markdown
 # Architectural decision record (ADR) nnnn: <title>
 
@@ -776,6 +859,7 @@ guidance rather than embedding that material in the developer's guide.
 
 ## Example snippet
 
+<!-- tested-example: rust-example-snippet -->
 ```rust,no_run
 /// A simple function demonstrating documentation style.
 fn add(a: i32, b: i32) -> i32 {
@@ -817,6 +901,7 @@ contents of the manual.
   `ignore` skips both compilation and execution.
 - Put function attributes after the doc comment.
 
+<!-- tested-example: rust-api-doc-comment -->
 ```rust,no_run
 /// Returns the sum of `a` and `b`.
 ///
@@ -924,6 +1009,7 @@ This hierarchy should align with the GIST framework:
 
 ### Roadmap example
 
+<!-- tested-example: roadmap-example -->
 ```markdown
 ## 1. Core infrastructure
 
