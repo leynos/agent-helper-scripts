@@ -1335,32 +1335,64 @@ references. The report distinguishes stale, unresolved, head-unverified and
 incomplete evidence; it never treats an outer green check or partial collection
 as proof of a clean review.
 
-Actions monitoring requires an authenticated `gh` CLI and `jq`. `gh run watch`
-does not support fine-grained PAT authentication, and the agent must never
-broaden permissions or change authentication to make watching work. A missing
-`gh` or `jq` is classified `infrastructure-error` rather than reported as a
-successful observation.
+Actions monitoring requires an authenticated `gh` CLI and `jq`. The scrutineer
+prefers GitHub Event Streams for a github.com pull-request check-suite wait when
+`gh` is 2.105.0 or later, Event Streams preview access is enabled for the
+account, and the runtime exposes the listener's output live. It subscribes with:
 
-Correlation is explicit: repository via `--repo OWNER/REPO`, expected commit
-SHA, run ID and attempt. Candidate resolution and verification are published,
-executable procedures rather than prose guidance. `gh pr checks` links are
-parsed into `candidate-runs.txt`, or `gh run list --commit` resolves
-commit-scoped work, and every candidate is confirmed with `gh run view` before
-it may enter the watch or evidence steps. Verification records one of three
-`candidate-identity.txt` states — `verified`, `pr-head-synthetic-merge`, or
-`sha-mismatch` — because a `pull_request` run reports the PR head as its
-`headSha` while GitHub actually builds a synthetic merge of that head into the
-base. `gh run watch` does not pin an attempt, so the latest attempt and
-candidate identity are rechecked before hand-off; superseded evidence is
-retained and reported as stale rather than silently transferred to the new
-attempt.
+```bash
+gh event listen --resource PR_URL \
+  --event com.github.pull_request.check_suite.status.changed.v1
+```
 
-Observation is bounded and read-only. `gh run watch` blocks until the run
-completes, and neither `--exit-status` nor `--interval` bounds it, so the
-watcher is wrapped in `timeout`, using a `remaining_seconds` value derived from
-the observation deadline. A `timeout` exit status of `124` is recorded as a
-distinct `deadline-reached` watcher outcome, not a workflow failure. An
-observation deadline stops only the local watcher; hosted runs are never
+The call is bounded by the lesser of 30 minutes, the execution allowance, and
+the observation deadline. `gh run watch` is the bounded fallback for standalone
+Actions runs, exact-commit or post-merge jobs, older CLIs, non-github.com
+hosts, accounts without preview access, runtimes without live listener output,
+and required commit statuses, which check-suite events do not cover.
+`gh run watch` does not support fine-grained PAT authentication, and the agent
+must never broaden permissions or change authentication to make watching work.
+A missing `gh` or `jq` is classified `infrastructure-error` rather than
+reported as a successful observation.
+
+The stream reports that one check suite completed; it does not report that
+every check passed, and GitHub sends no "all checks completed" event. The
+manifest requires a live refresh of the PR head and the complete applicable
+check set after every attach or reconnect notice and after every event, because
+GitHub does not replay events and the attach race would otherwise hide a
+completion. An event is a prompt to refresh, never a verdict. If the head or
+base moved, earlier evidence is superseded and the new candidate is reassessed.
+Listener exit status `8` is an observation checkpoint: the observer refreshes
+and continues while work remains pending and budget remains. An outer `timeout`
+status `124` is the deadline. Any other listener or API error is a transport
+failure, kept separate from check conclusions; a `403` naming Event Streams
+enablement selects the fallback and is not retried. A PR-level event is never
+attributed to a specific run or attempt; after an event the observer
+re-resolves and verifies candidates before recording a conclusion.
+
+Correlation in the polling fallback is explicit: repository via
+`--repo OWNER/REPO`, expected commit SHA, run ID and attempt. Candidate
+resolution and verification are published, executable procedures rather than
+prose guidance. `gh pr checks` links are parsed into `candidate-runs.txt`, or
+`gh run list --commit` resolves commit-scoped work, and every candidate is
+confirmed with `gh run view` before it may enter the watch or evidence steps.
+Verification records one of three `candidate-identity.txt` states — `verified`,
+`pr-head-synthetic-merge`, or `sha-mismatch` — because a `pull_request` run
+reports the PR head as its `headSha` while GitHub actually builds a synthetic
+merge of that head into the base. `gh run watch` does not pin an attempt, so
+the latest attempt and candidate identity are rechecked before hand-off;
+superseded evidence is retained and reported as stale rather than silently
+transferred to the new attempt.
+
+Observation is bounded and read-only. A stream listener is bounded by the
+lesser of 30 minutes, the execution allowance, and the remaining observation
+budget; `gh run watch` blocks until the run completes, and neither
+`--exit-status` nor `--interval` bounds it, so the fallback watcher is wrapped
+in `timeout`, using a `remaining_seconds` value derived from the observation
+deadline. A `timeout` exit status of `124` is recorded as a distinct
+`deadline-reached` outcome, not a workflow failure. A stream listener's own `8`
+is an observation checkpoint rather than a deadline or a failure. An
+observation deadline stops only local observation; hosted runs are never
 cancelled. The assignment never reruns, dispatches, approves, merges, or edits
 a workflow.
 
@@ -1372,9 +1404,15 @@ from a workflow failure; a nonzero `gh run watch` exit code is not by itself a
 verdict.
 
 Evidence is written to a private `mktemp` directory under `/tmp` created with
-`umask 077`, with a `run-<id>-attempt-<n>` subdirectory per run and attempt.
-Resolution and verification add their own artefacts to that bundle: `pr.json`
-and `candidate-runs.txt` for PR-scoped resolution, with
+`umask 077`, with a `run-<id>-attempt-<n>` subdirectory per run and attempt in
+the polling fallback. For a stream wait, the root also holds
+`event-stream.jsonl` (stdout events), `event-stream.stderr` (attach and
+reconnect notices plus listener errors), and `event-stream.exit` (one exit
+status per listener call), with each live reconciliation checkpoint retained
+under its own name. Those artefacts are transport evidence; the run and attempt
+artefacts below belong to the polling fallback and to any post-event evidence
+capture. Resolution and verification add their own artefacts to that bundle:
+`pr.json` and `candidate-runs.txt` for PR-scoped resolution, with
 `non-actions-checks.txt` recording checks that are not Actions runs;
 `run-list.json` and `candidate-runs.txt` for commit-scoped resolution, with
 `candidates.missing` written only when no runs were found for the commit; and
@@ -1402,10 +1440,12 @@ redacted from any excerpts.
 the manifest's `instructions` body and execute them against a `gh` double that
 validates repository, run ID, attempt, commit SHA, and required flags, so the
 tests cannot drift from the published Actions contract.
-`tests/test_subagent_definitions.py` pins the Scrutineer models and
-load-bearing instruction requirements, including foreground-only monitoring and
-the PR review workflow; update those contract assertions when the authoritative
-manifest changes.
+`tests/test_scrutineer_ci_wait.py` rehearses the stream and fallback decisions
+from recorded transcripts, including attach, reconnect, timeout, head-change,
+and preview-unavailable cases. `tests/test_subagent_definitions.py` pins the
+Scrutineer models and load-bearing instruction requirements, including
+foreground-only monitoring and the PR review workflow; update those contract
+assertions when the authoritative manifest changes.
 
 ### Skill manifest tooling dependencies
 

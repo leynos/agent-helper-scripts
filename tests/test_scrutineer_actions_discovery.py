@@ -43,7 +43,7 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
         allow_module_level=True,
     )
 
-PUBLISHED_SNIPPET_COUNT = 7
+PUBLISHED_SNIPPET_COUNT = 8
 
 # Each procedure is selected by a fragment unique to it, so reordering the
 # manifest cannot silently swap one procedure for another.

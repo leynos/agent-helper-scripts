@@ -53,10 +53,16 @@ if typ.TYPE_CHECKING:
 BASH = shutil.which("bash")
 TIMEOUT = shutil.which("timeout")
 JQ = shutil.which("jq")
+TEE = shutil.which("tee")
 
 MISSING_PREREQUISITES = [
     name
-    for name, path in (("bash", BASH), ("timeout", TIMEOUT), ("jq", JQ))
+    for name, path in (
+        ("bash", BASH),
+        ("timeout", TIMEOUT),
+        ("jq", JQ),
+        ("tee", TEE),
+    )
     if path is None
 ]
 
@@ -84,6 +90,13 @@ PR_CHECKS_TSV_DUPLICATED = PR_CHECKS_TSV + (
 
 ACTIONS_RUN_IDS = ("34537498828", "34537499940")
 NON_ACTIONS_CHECKS = ("Kody Code Review", "Sourcery review", "CodeRabbit")
+CHECK_SUITE_EVENT = "com.github.pull_request.check_suite.status.changed.v1"
+#: One CloudEvent line shaped after `gh event listen` stdout.
+STREAM_EVENT = (
+    '{"id":"evt-1","type":"com.github.pull_request.check_suite.status.changed.v1",'
+    '"data":{"conclusion":"success","api_url":"https://api.github.com/repos/'
+    'octo/example/check-suites/1"}}\n'
+)
 
 
 class GhContractViolation(RuntimeError):
@@ -157,8 +170,13 @@ class GhDouble:
         watch_exit: int = 0,
         watch_delay: float = 0.0,
         logs_exit: int = 0,
+        event_exit: int = 0,
+        event_delay: float = 0.0,
+        event_notices: Sequence[str] | None = None,
+        event_events: Sequence[str] | None = None,
         bundle_dir: Path | None = None,
         watcher_marker: str = "watcher-started.marker",
+        event_marker: str = "event-listener.marker",
     ) -> None:
         """Store the assignment and the canned responses and failure settings."""
         self.assignment = assignment
@@ -169,8 +187,13 @@ class GhDouble:
         self.watch_exit = watch_exit
         self.watch_delay = watch_delay
         self.logs_exit = logs_exit
+        self.event_exit = event_exit
+        self.event_delay = event_delay
+        self.event_notices = event_notices
+        self.event_events = event_events
         self.bundle_dir = bundle_dir
         self.watcher_marker = watcher_marker
+        self.event_marker = event_marker
         self.violations: list[str] = []
         self.invocations: list[list[str]] = []
 
@@ -258,23 +281,28 @@ class GhDouble:
             for run_id in ACTIONS_RUN_IDS
         ]
 
+    def _pr_url(self) -> str:
+        """Return the web URL of the assigned pull request."""
+        return (
+            f"https://github.com/{self.assignment.repo}/pull/"
+            f"{self.assignment.pr_number}"
+        )
+
     def _handle_pr(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh pr view`` with the PR identity and ``gh pr checks`` with the table."""
         self._check_repo(args)
         self._check_positional(args, self.assignment.pr_number, "PR number")
         if args[1] == "view":
             self._check_flags(args, ["--json"])
-            return (
-                json.dumps(
-                    {
-                        "number": int(self.assignment.pr_number),
-                        "headRefOid": self.assignment.expected_sha,
-                        "baseRefName": self.assignment.base_ref,
-                    }
-                ),
-                "",
-                0,
-            )
+            payload = {
+                "number": int(self.assignment.pr_number),
+                "headRefOid": self.assignment.expected_sha,
+                "baseRefName": self.assignment.base_ref,
+                "url": self._pr_url(),
+            }
+            if _flag_value(args, "--jq") == ".url":
+                return (f"{payload['url']}\n", "", 0)
+            return (json.dumps(payload), "", 0)
         # `gh pr checks` exits nonzero whenever a check is failing or pending;
         # the procedure must not gate its parse on that.
         return (self.pr_checks, "", 8)
@@ -328,6 +356,40 @@ class GhDouble:
             candidate["attempt"] = int(self.latest_attempt)
         return (json.dumps(candidate), "", 0)
 
+    def _handle_event_listen(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer ``gh event listen`` with recorded notices, events, and status."""
+        self._check_flags(args, ["--resource", "--event", "--timeout"])
+        resource = _flag_value(args, "--resource")
+        self._require(
+            resource == self._pr_url(),
+            f"--resource must be {self._pr_url()!r}, got {resource!r}",
+        )
+        event = _flag_value(args, "--event")
+        self._require(
+            event == CHECK_SUITE_EVENT,
+            f"--event must be {CHECK_SUITE_EVENT!r}, got {event!r}",
+        )
+        timeout = _flag_value(args, "--timeout")
+        self._require(
+            bool(timeout),
+            f"--timeout must bound the listener, got {timeout!r}",
+        )
+        if self.bundle_dir is not None:
+            (self.bundle_dir / self.event_marker).touch()
+        if self.event_delay:
+            time.sleep(self.event_delay)
+        notices = (
+            ("Listening for events.\n",)
+            if self.event_notices is None
+            else tuple(self.event_notices)
+        )
+        events = (
+            (STREAM_EVENT,)
+            if self.event_events is None
+            else tuple(self.event_events)
+        )
+        return ("".join(events), "".join(notices), self.event_exit)
+
     def handler(self) -> Callable[[Invocation], tuple[str, str, int]]:
         """Return the cmd-mox handler for the doubled `gh`."""
 
@@ -344,6 +406,8 @@ class GhDouble:
                     return self._handle_run_watch(args)
                 case ["run", "view"]:
                     return self._handle_run_view(args)
+                case ["event", "listen"]:
+                    return self._handle_event_listen(args)
                 case _:
                     self.violations.append(f"unexpected gh invocation: {args}")
                     return ("", f"unexpected gh invocation: {args}\n", 2)

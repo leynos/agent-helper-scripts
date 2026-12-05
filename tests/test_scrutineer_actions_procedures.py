@@ -19,6 +19,7 @@ import pytest
 from cmd_mox import CmdMox, EnvironmentManager, skip_if_unsupported
 from pytest_bdd import given, parsers, scenarios, then, when
 from scrutineer_actions_support import (
+    CHECK_SUITE_EVENT,
     MISSING_PREREQUISITES,
     Assignment,
     GhDouble,
@@ -41,10 +42,12 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
         allow_module_level=True,
     )
 
+STREAM = "gh event listen"
 WATCH = "gh run watch"
 SNAPSHOT = "--json status,conclusion"
 FAILURE_LOGS = "--log-failed"
 WATCHER_MARKER = "watcher-started.marker"
+EVENT_MARKER = "event-listener.marker"
 
 scenarios("features/scrutineer_actions_capture.feature")
 
@@ -58,6 +61,11 @@ def _capture_procedure() -> str:
             snippet_containing(FAILURE_LOGS),
         )
     )
+
+
+def _stream_procedure() -> str:
+    """Return the published Event Streams wait procedure."""
+    return snippet_containing(STREAM)
 
 
 def _report() -> str:
@@ -98,7 +106,7 @@ def capture(tmp_path: Path) -> dict[str, typ.Any]:
 @given("the manifest publishes the Actions capture procedures")
 def _manifest_publishes_procedures() -> None:
     """The scenarios must exercise the manifest, not a private copy."""
-    for needle in (WATCH, SNAPSHOT, FAILURE_LOGS):
+    for needle in (STREAM, WATCH, SNAPSHOT, FAILURE_LOGS):
         snippet_containing(needle)
 
 
@@ -131,6 +139,18 @@ def _watcher_hangs(capture: dict[str, typ.Any], seconds: int) -> None:
 def _logs_exit(capture: dict[str, typ.Any], status: int) -> None:
     """Set the exit status the doubled `--log-failed` retrieval returns."""
     capture["options"]["logs_exit"] = status
+
+
+@given(parsers.parse("the stream listener exits with status {status:d}"))
+def _stream_exit(capture: dict[str, typ.Any], status: int) -> None:
+    """Set the exit status the doubled `gh event listen` returns."""
+    capture["options"]["event_exit"] = status
+
+
+@given(parsers.parse("the stream listener attaches {count:d} times"))
+def _stream_attaches(capture: dict[str, typ.Any], count: int) -> None:
+    """Emit the attach notice once per attachment, including reconnects."""
+    capture["options"]["event_notices"] = ("Listening for events.\n",) * count
 
 
 @when(
@@ -189,6 +209,43 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
     capture["elapsed"] = time.monotonic() - started
     capture["statuses"] = _statuses(completed.stdout)
     capture["stderr"] = completed.stderr
+    capture["double"] = double
+
+    assert double.violations == [], double.violations
+
+
+@when(
+    parsers.parse(
+        "the stream wait procedure runs with {budget:d} seconds of budget remaining"
+    )
+)
+def _run_stream_procedure(capture: dict[str, typ.Any], budget: int) -> None:
+    """Execute the published stream wait against the `gh` double."""
+    assignment = typ.cast("Assignment", capture["assignment"])
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    double = GhDouble(
+        assignment,
+        bundle_dir=bundle_dir,
+        event_marker=EVENT_MARKER,
+        **capture["options"],
+    )
+    manager = EnvironmentManager()
+    with CmdMox(environment=manager) as mox:
+        mox.stub("gh").runs(double.handler())
+        mox.replay()
+        environment = child_environment(bundle_dir)
+        shim_dir = manager.shim_dir
+        assert shim_dir is not None, "cmd-mox must expose its shim directory"
+        assert_gh_is_doubled(environment, shim_dir)
+        run_script(
+            preamble(assignment, deadline_offset=budget) + _stream_procedure(),
+            bundle_dir=bundle_dir,
+            environment=environment,
+        )
+        capture["journal"] = list(mox.journal)
+    capture["stream_status"] = int(
+        (bundle_dir / "event-stream.exit").read_text().strip()
+    )
     capture["double"] = double
 
     assert double.violations == [], double.violations
@@ -342,3 +399,51 @@ def _assert_clean(capture: dict[str, typ.Any]) -> None:
         "view_status": 0,
         "logs_status": 0,
     }
+
+
+@then(parsers.parse("the stream listener status is recorded as {status:d}"))
+def _assert_stream_status(capture: dict[str, typ.Any], status: int) -> None:
+    """The listener's own exit status must survive verbatim."""
+    assert capture["stream_status"] == status, (
+        f"expected stream status {status}, got {capture['stream_status']}"
+    )
+
+
+@then("the stream listener attach notice is preserved")
+def _assert_stream_notice(capture: dict[str, typ.Any]) -> None:
+    """The attach/reconnect notice is transport evidence, not an event."""
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    notices = (bundle_dir / "event-stream.stderr").read_text()
+
+    assert "Listening for events." in notices, (
+        "the attach notice must be preserved in event-stream.stderr"
+    )
+
+
+@then("the suite event is preserved")
+def _assert_stream_event(capture: dict[str, typ.Any]) -> None:
+    """The event line is preserved as one CloudEvent JSON object per line."""
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    lines = [
+        line
+        for line in (bundle_dir / "event-stream.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+
+    assert lines, "the listener event must be preserved in event-stream.jsonl"
+    event = json.loads(lines[0])
+    assert event["type"] == CHECK_SUITE_EVENT
+    assert event["data"]["conclusion"] == "success"
+
+
+@then("no stream listener was started")
+def _assert_no_stream_listener(capture: dict[str, typ.Any]) -> None:
+    """An already-spent budget must not start a listener it cannot bound."""
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+
+    assert capture["double"].calls("event", "listen") == [], (
+        "no stream listener may start once the observation deadline has passed"
+    )
+    assert not (bundle_dir / EVENT_MARKER).exists(), (
+        "the listener double must never have been entered"
+    )

@@ -223,3 +223,24 @@ def test_green_pull_request_does_not_discharge_a_failing_integration_job() -> No
         f"even when the pull request converged, but the guard order returned "
         f"{actual!r} for {observation_state!r}"
     )
+
+
+def test_green_ci_does_not_substitute_for_completed_review_evidence() -> None:
+    """A suite event is transport evidence, not a completed CodeRabbit review."""
+    observation_state = observation(
+        coverage_complete=False, required_checks_green=True
+    )
+    actual = classify(observation_state)
+
+    assert actual == INSPECTION_INCOMPLETE, (
+        "green CI must not turn an incomplete inspection into a clean review, "
+        f"but the guard order returned {actual!r}"
+    )
+    stated = normalize(read(SKILL_PATH))
+    assert (
+        "A check-suite event is not a completed review and does not authorize "
+        "dispatch, readiness, or merge."
+    ) in stated, (
+        "the skill must keep the suite-event separation rule that this "
+        "rehearsal relies on"
+    )

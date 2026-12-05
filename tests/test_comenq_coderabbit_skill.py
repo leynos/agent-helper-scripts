@@ -25,6 +25,7 @@ import pytest
 import yaml
 
 from comenq_coderabbit_contract_data import (
+    CI_WAIT_LINK,
     EVIDENCE_LINK,
     FAILURE_MODES_LINK,
     FAILURE_MODE_CASE_COUNT,
@@ -144,6 +145,10 @@ def validate_skill_contract(skill: str, failure_modes: str, evidence: str) -> No
     for example in QUEUE_EXAMPLES:
         assert example in skill, f"the skill must document `{example}`"
 
+    assert CI_WAIT_LINK in skill, (
+        "the skill must link the CI wait to the canonical pr-babysitting "
+        "procedure instead of restating a transport"
+    )
     assert_links_resolve(skill, SKILL_PATH, "comenq-coderabbit skill")
     validate_failure_modes(failure_modes)
     validate_evidence(evidence)

@@ -277,21 +277,25 @@ but do not transfer old merge eligibility to a different base/head combination.
 ## 2. Observe CI through a scrutineer
 
 Immediately after PR creation, assign the scrutineer the published candidate
-and its relevant hosted runs. Have it use the established watcher and
-`gh run watch --exit-status`, collect failing-step logs, and return the
-repository, base/head, run ID, attempt, tested commit, conclusion, log URLs,
-and a concise failure summary. Distinguish a failed watcher or log download
-from failed CI.
+and its relevant hosted runs. Have it use the
+[PR CI wait](references/operations.md#wait-for-pr-ci) procedure: prefer GitHub
+Event Streams for an eligible pull-request check-suite wait, and use the bounded
+`gh run watch --exit-status` fallback otherwise. The stream wait is bounded to
+the next suite completion, not proof that all CI passed. Collect failing-step
+logs, and return the repository, base/head, run ID, attempt, tested commit,
+conclusion, log URLs, and a concise failure summary. Distinguish a failed
+watcher, listener, or log download from failed CI.
 
 Read the effective scrutineer definition in `agents/subagents.yml` in
 `leynos/agent-helper-scripts` and use its monitoring-only assignment and
 private evidence-bundle procedure. Supply the exact candidate, requested
-workflows or verified run IDs, and an observation contract. Keep watchers in
-the foreground; bound each call by the actual execution allowance and report
-pending work honestly. Monitoring alone starts neither local gates nor a new
-CodeRabbit review; report those activities as `not-requested`. Refresh the
-assignment after publication, a push, rebase, retargeting, or readiness.
-Monitor required post-merge jobs separately against the landed commit.
+workflows or verified run IDs, and an observation contract. Keep watchers and
+stream listeners in the foreground; bound each call by the actual execution
+allowance and report pending work honestly. Monitoring alone starts neither
+local gates nor a new CodeRabbit review; report those activities as
+`not-requested`. Refresh the assignment after publication, a push, rebase,
+retargeting, or readiness. Monitor required post-merge jobs separately against
+the landed commit.
 
 Inspect the complete current check set, including non-required checks and
 non-Actions providers. Map synthetic PR-merge checks to the relevant base/head;

@@ -628,12 +628,13 @@ agent_tools_subagents:
       typecheck, unit and behavioural tests, Markdown lint, Mermaid
       validation, Molecule role tests). Provides CodeRabbit review monitoring
       through an explicitly requested `coderabbit review --agent` pass and
-      monitors GitHub Actions success/failure with `gh run watch`. Returns
-      an evidence-backed summary bundle with run results and captured failure
-      logs to the summoning agent. Scopes docs-only diffs to Markdown gates;
-      supports monitoring-only assignments for PR and post-merge workflows.
-      Do not use to author code or documentation; this subagent never edits
-      tracked files.
+      monitors GitHub Actions success/failure, preferring GitHub Event Streams
+      for pull-request check-suite waits and falling back to bounded
+      `gh run watch` polling. Returns an evidence-backed summary bundle with
+      run results and captured failure logs to the summoning agent. Scopes
+      docs-only diffs to Markdown gates; supports monitoring-only assignments
+      for PR and post-merge workflows. Do not use to author code or
+      documentation; this subagent never edits tracked files.
     # TODO(#27): the rate-limit back-off in the instructions below calls
     # `vsleep`, which is slated to be renamed to `catnap`. Once the `catnap`
     # rename is finalized, update this instructions body (and regenerate the
@@ -944,6 +945,91 @@ agent_tools_subagents:
         post-merge integration scope, requested workflows or run IDs, and
         observation deadline. Use explicit `--repo "$repo"` and run IDs;
         never rely on interactive run selection or the current checkout.
+      - For a github.com pull request, prefer the Event Streams wait when `gh`
+        is 2.105.0 or later, Event Streams preview access is enabled for the
+        authenticated account, and this runtime exposes the listener's stdout
+        and stderr live. Check `gh --version` before selecting this path. The
+        canonical transport and attach-race procedure is in
+        `skills/pr-babysitting/references/operations.md` under
+        `Wait for PR CI`. Otherwise use the bounded polling fallback below,
+        and also use it for standalone Actions runs, exact-commit or
+        post-merge jobs, non-github.com hosts, and required commit statuses,
+        which the stream does not carry.
+      - The stream emits one event when a check suite on the PR head completes.
+        It is not proof that all CI passed, and GitHub sends no "all checks
+        completed" event. Read the live PR head and the complete applicable
+        check set — including non-required, skipped, and non-Actions checks —
+        after each attach or reconnect notice and after each event. A single
+        blocking call followed by one status read does not cover the attach
+        race. Stop waiting immediately when every applicable check is already
+        terminal. On a changed head or base, retain the earlier evidence as
+        superseded and reassess the new candidate. An event is a prompt to
+        refresh, never a verdict.
+      - Resolve the PR URL and listen in the foreground. Bound each call by
+        the lesser of 30 minutes, the execution allowance, and the remaining
+        observation budget, and retain the live output in the evidence
+        bundle:
+
+        ```bash
+        pr_url=$(gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
+          || pr_url=""
+        remaining_seconds=$(( deadline_epoch - $(date +%s) ))
+        stream_status=0
+        if [ -z "$pr_url" ]; then
+          stream_status=1
+        elif [ "$remaining_seconds" -le 0 ]; then
+          stream_status=124
+        else
+          if [ "$remaining_seconds" -lt 60 ]; then
+            listen_timeout="${remaining_seconds}s"
+          else
+            listen_minutes=$(( remaining_seconds / 60 ))
+            if [ "$listen_minutes" -gt 30 ]; then listen_minutes=30; fi
+            listen_timeout="${listen_minutes}m"
+          fi
+          timeout "${remaining_seconds}s" \
+            gh event listen --resource "$pr_url" \
+              --event com.github.pull_request.check_suite.status.changed.v1 \
+              --count 1 \
+              --timeout "$listen_timeout" \
+              > >(tee -a "$bundle_dir/event-stream.jsonl") \
+              2> >(tee -a "$bundle_dir/event-stream.stderr" >&2) \
+            || stream_status=$?
+          wait
+        fi
+        printf '%s\n' "$stream_status" >> "$bundle_dir/event-stream.exit"
+        ```
+      - The listener prints `Listening for events.` to stderr when the stream
+        attaches and after an automatic reconnect. GitHub does not replay
+        events. Re-read live state on every such notice before continuing to
+        wait. Treat exit status `8` as an observation checkpoint: refresh and
+        start another bounded call while work remains pending and budget
+        remains. Treat an outer `timeout` status `124` as the deadline being
+        reached. Treat any other listener or API error as a transport failure,
+        not a check verdict. A `403` naming Event Streams enablement means
+        preview access is unavailable: record it and use the fallback; do not
+        retry it. The snippet's `wait` drains the local capture helpers before
+        the exit status is written. Do not replace the listener's own
+        reconnects and `Retry-After` backoff with a tight retry loop. Do not
+        delete subscriptions or mutate the PR.
+      - Stream observations are transport evidence, not run identity. A
+        PR-level suite event does not identify a workflow run or attempt.
+        After an event, re-resolve and verify candidates with the fallback
+        procedures below before recording a conclusion. Capture failure logs
+        from the observed completed non-success outcome and the recorded
+        attempt regardless of the listener's exit, and retain the final
+        latest-attempt recheck. Do not attribute an event to a run or attempt.
+
+      Bounded CI polling fallback:
+      - Use the resolution, verification, watch, snapshot, and log steps below
+        when the stream is not eligible, and for standalone Actions runs,
+        exact-commit or post-merge jobs, and commit statuses the stream does
+        not carry. Keep each Actions refresh interval at about 30 seconds and
+        read uncovered commit statuses no more often than every 60 seconds
+        while pending, within the same observation budget. Respect
+        `Retry-After` and rate-limit reset; do not switch transports to bypass
+        backoff. If the wait extends past the observation budget, record
+        incomplete evidence rather than a pass.
       - For a PR, read `gh pr view` and `gh pr checks` to identify its current
         head, base, and check links. `gh pr checks` reports check links, not
         run identities, and exits nonzero whenever a check is failing or
@@ -1029,8 +1115,9 @@ agent_tools_subagents:
         and attempt. Set `bundle_dir` to that subdirectory while collecting
         that run's evidence. Never overwrite an earlier attempt or another
         observer's evidence.
-      - Watch each selected run with `gh run watch`, using a modest refresh
-        interval and the assignment's time budget. `gh run watch` blocks until
+      - In the polling fallback, watch each selected run with `gh run watch`,
+        using a modest refresh interval and the assignment's time budget.
+        `gh run watch` blocks until
         the run completes; neither `--exit-status` nor `--interval` bounds it,
         so a queued or long-running run would otherwise hold the assignment
         past its deadline. Derive `remaining_seconds` from the established
@@ -1069,7 +1156,8 @@ agent_tools_subagents:
         ```
 
       - Recheck the latest attempt and candidate identity before hand-off.
-        `gh run watch` does not pin an attempt. If a rerun or rewritten PR
+        `gh run watch` does not pin an attempt, and a stream event does not
+        identify one. If a rerun or rewritten PR
         changes that identity, retain the old evidence and report it as stale
         or superseded; do not silently transfer its verdict to the new one:
 
@@ -1106,8 +1194,9 @@ agent_tools_subagents:
 
       Actions failure logs (mandatory on non-success):
       - After a completed non-successful run, capture its failed-step log
-        using the recorded attempt, even when watching exited nonzero.
-        Never use `&&` to gate failure-log collection on watcher success.
+        using the recorded attempt, even when the watcher or stream listener
+        exited nonzero. Never use `&&` to gate failure-log collection on
+        watcher success.
         Gate it on the run's own outcome instead, read from the `run.json`
         already captured rather than from a second API call: retrieve the
         failed-step log only when `status` is `completed` and `conclusion` is
@@ -1160,7 +1249,16 @@ agent_tools_subagents:
         workflow, event, expected and observed SHA, run ID, attempt, run URL,
         job URLs, status/conclusion, observation timestamps, command exit
         codes, and paths to `run.json`, `watch.log`, and captured failure logs.
-      - `run.json` and `watch.log` exist for every observed run and attempt.
+        For stream observation, include the PR URL, listener exit status,
+        attach and reconnect notices, and reconciliation checkpoint paths;
+        do not invent a run identity for a PR-level event.
+      - For a stream wait, `event-stream.jsonl`, `event-stream.stderr`, and
+        `event-stream.exit` exist for each listener call. Retain each live
+        reconciliation checkpoint under its own name and keep it separate
+        from run and attempt evidence. A PR-level suite event never supplies
+        a run ID or attempt.
+      - In the polling fallback, `run.json` and `watch.log` exist for every
+        observed run and attempt.
         `failed.log` and `failed-log.stderr` are conditional: they exist only
         for a run that reached `status=completed` with a non-success
         conclusion. A successful, still-pending, missing, or inaccessible run

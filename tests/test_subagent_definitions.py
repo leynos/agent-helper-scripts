@@ -534,6 +534,7 @@ def test_scrutineer_report_marks_logs_as_canonical_evidence() -> None:
         "deterministic commit gates",
         "CodeRabbit review monitoring",
         "GitHub Actions",
+        "GitHub Event Streams",
         "gh run watch",
         "summary bundle",
     ],
@@ -545,6 +546,76 @@ def test_scrutineer_description_advertises_monitoring(capability: str) -> None:
 
     assert capability in description, (
         f"Scrutineer's description must advertise {capability!r}"
+    )
+
+
+def test_scrutineer_description_puts_event_streams_before_polling() -> None:
+    """The advertised default must be the stream, with polling as fallback."""
+    entry = load_subagent_entry("scrutineer")
+    description = _normalized(cast("str", entry["description"]))
+
+    stream = description.index("GitHub Event Streams")
+    polling = description.index("gh run watch")
+    assert stream < polling, (
+        "Scrutineer's description must name Event Streams before the fallback "
+        "watcher, so polling is not advertised as the default"
+    )
+
+
+@pytest.mark.parametrize(
+    "required",
+    [
+        "gh event listen",
+        "--event com.github.pull_request.check_suite.status.changed.v1",
+        "--count 1",
+        "gh --version",
+        "2.105.0",
+        "Event Streams preview access",
+        "Listening for events.",
+        "does not replay events",
+        "attach race",
+        "not proof that all CI passed",
+        "status `8`",
+        "observation checkpoint",
+        "event-stream.jsonl",
+        "event-stream.stderr",
+        "event-stream.exit",
+        "Bounded CI polling fallback",
+        "30 seconds",
+        "60 seconds",
+        "Retry-After",
+        "transport evidence, not run identity",
+        "recorded attempt",
+        "latest-attempt recheck",
+    ],
+)
+def test_scrutineer_prefers_event_streams_for_pr_ci(required: str) -> None:
+    """The stream path is bounded and reconciled, and polling is the fallback."""
+    instructions = _normalized(_scrutineer_instructions())
+
+    assert required in instructions, (
+        f"Scrutineer's PR CI wait must retain {required!r}"
+    )
+
+
+def test_scrutineer_actions_wait_is_not_polling_by_default() -> None:
+    """A return to default `gh run watch` polling must fail the contract."""
+    instructions = _normalized(_scrutineer_instructions())
+    actions = instructions.split("GitHub Actions monitoring (when requested):", 1)[1]
+
+    stream = actions.index("gh event listen")
+    fallback = actions.index("Bounded CI polling fallback")
+    watch = actions.index("gh run watch")
+    assert stream < fallback < watch, (
+        "the stream procedure must precede the explicitly named fallback, "
+        f"which must precede the fallback watcher: {stream}, {fallback}, {watch}"
+    )
+    assert "In the polling fallback, watch each selected run" in actions, (
+        "`gh run watch` must be introduced as the polling fallback, not as the "
+        "default PR CI wait"
+    )
+    assert "Watch each selected run with `gh run watch`" not in actions, (
+        "the manifest must not retain the old default-polling instruction"
     )
 
 

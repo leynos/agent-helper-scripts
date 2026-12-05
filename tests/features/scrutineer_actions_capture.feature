@@ -1,7 +1,8 @@
 Feature: Scrutineer captures GitHub Actions evidence
-  The scrutineer sub-agent's instructions publish three shell procedures for
-  observing a workflow run and capturing its evidence: a deadline-bounded
-  `gh run watch`, an attempt-specific `gh run view` snapshot, and a
+  The scrutineer sub-agent's instructions publish shell procedures for
+  observing pull-request CI and capturing evidence: a bounded
+  `gh event listen` wait for the next check-suite completion, a deadline-bounded
+  `gh run watch` fallback, an attempt-specific `gh run view` snapshot, and a
   `--log-failed` retrieval.
 
   These scenarios extract those procedures from `agents/subagents.yml` and run
@@ -75,3 +76,26 @@ Feature: Scrutineer captures GitHub Actions evidence
       | 1              |
       | 124            |
       | 143            |
+
+  Scenario: A stream listener records the attach notice and suite event
+    When the stream wait procedure runs with 300 seconds of budget remaining
+    Then the stream listener status is recorded as 0
+    And the stream listener attach notice is preserved
+    And the suite event is preserved
+
+  Scenario: A listener timeout is recorded as an observation checkpoint
+    Given the stream listener exits with status 8
+    When the stream wait procedure runs with 300 seconds of budget remaining
+    Then the stream listener status is recorded as 8
+    And the stream listener attach notice is preserved
+
+  Scenario: A reconnect is preserved as a second attach notice
+    Given the stream listener attaches 2 times
+    When the stream wait procedure runs with 300 seconds of budget remaining
+    Then the stream listener status is recorded as 0
+    And the stream listener attach notice is preserved
+
+  Scenario: An exhausted budget starts no stream listener
+    When the stream wait procedure runs with -5 seconds of budget remaining
+    Then the stream listener status is recorded as 124
+    And no stream listener was started
