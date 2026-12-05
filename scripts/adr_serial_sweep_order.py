@@ -116,6 +116,18 @@ def decide_tie_break(
     indeterminate = _indeterminate_reasons(evidences)
     if indeterminate:
         return _unresolved(paths, indeterminate), ()
+    if len(evidences) > 2:
+        return (
+            _unresolved(
+                paths,
+                (
+                    "three or more ADR paths share this serial; the naming "
+                    "convention requires maintainers to choose the retained "
+                    "document",
+                ),
+            ),
+            (),
+        )
 
     evidence_by_path = {
         evidence.adr.path: evidence for evidence in evidences

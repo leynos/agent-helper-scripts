@@ -119,12 +119,12 @@ def _format_evidence(evidence: PathEvidence) -> list[str]:
     lines.extend(_format_title(evidence))
     lines.append(
         "      retrieve: git log --diff-filter=A --no-renames "
-        "--full-history --format='%H %aI %cI' <REF> -- "
+        "--full-history --root --format='%H %aI %cI' <REF> -- "
         f"{evidence.adr.path}"
     )
     lines.append(
         "      merge check: git log -m --diff-filter=A --no-renames "
-        "--full-history --format='%H %aI %cI' <REF> -- "
+        "--full-history --root --format='%H %aI %cI' <REF> -- "
         f"{evidence.adr.path}"
     )
     return lines

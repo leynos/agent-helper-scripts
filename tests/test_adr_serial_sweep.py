@@ -77,6 +77,17 @@ def test_an_adr_prefix_with_an_empty_title_has_no_title() -> None:
     )
 
 
+def test_an_emphasized_adr_prefix_is_recognized() -> None:
+    """Heading-edge emphasis is removed before the ADR prefix is matched."""
+    assert (
+        sweep.extract_adr_title(
+            "# **Architectural decision record (ADR) 0084: Zulu**\n",
+            fallback="slug",
+        )
+        == "Zulu"
+    )
+
+
 @pytest.mark.parametrize(
     ("heading", "expected"),
     (
@@ -346,6 +357,32 @@ def test_same_commit_empty_title_is_ambiguous(tmp_path: Path) -> None:
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
     assert report.exit_code == sweep.EXIT_COLLISION
+
+
+def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:
+    """Three claimants require the maintainers to choose the retained document."""
+    paths = (
+        "docs/adrs/adr-0084-alpha.md",
+        "docs/adrs/adr-0084-beta.md",
+        "docs/adrs/adr-0084-gamma.md",
+    )
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: paths},
+        introductions={(commit, path): (intro,) for path in paths},
+        files={
+            (commit, path): f"# ADR 0084: {path[-9:-3]}\n" for path in paths
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    assert "three or more" in " ".join(collision.tie_break.reasons)
 
 
 def test_same_commit_missing_heading_is_ambiguous(tmp_path: Path) -> None:
