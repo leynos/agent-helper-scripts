@@ -133,8 +133,8 @@ def test_the_migration_guide_skeleton_body_is_pinned() -> None:
         if example.identifier == "migration-guide-skeleton"
     )
 
-    assert "```rust,no_run\n<old code>\n```" in skeleton.body
-    assert "```rust,no_run\n<new code>\n```" in skeleton.body
+    assert "```rust,ignore\n<old code>\n```" in skeleton.body
+    assert "```rust,ignore\n<new code>\n```" in skeleton.body
     assert "## Migration checklist" in skeleton.body
 
 

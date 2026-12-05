@@ -246,7 +246,8 @@ def extract_adr_title_or_none(text: str) -> str | None:
         if not stripped.startswith("# "):
             return None
         heading = stripped[2:].strip()
-        match = _ADR_TITLE_PREFIX_PATTERN.match(heading)
+        filtered_heading = _MARKDOWN_EDGE_EMPHASIS.sub("", heading).strip()
+        match = _ADR_TITLE_PREFIX_PATTERN.match(filtered_heading)
         if match is not None:
             title = match.group("title").strip()
             if not title:
