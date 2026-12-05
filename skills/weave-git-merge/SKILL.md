@@ -13,12 +13,42 @@ command recorded in `merge.weave.driver` for each selected path. Upstream setup
 records `weave-driver %O %A %B %L %P`; the estate baseline described below
 records a quoted absolute driver path with `WEAVE_EVENT=1` in front of it.
 
+## Weave is a tool, not an autopilot
+
+This rule is non-negotiable. A clean Weave merge is not evidence of a correct
+merge, whatever the version, exit code, confidence label, or `weave check`
+verdict.
+
+- Every Weave-resolved merge, rebase, or cherry-pick must pass the
+  repository's full commit gate (formatting, lint, type checking, tests, and
+  whatever else the repository defines) before it is committed, continued, or
+  pushed. "No conflict markers" never substitutes for the gate.
+- Git records a clean result without stopping, so arrange the stop up front:
+  run a merge or cherry-pick with `--no-commit`, review and gate the staged
+  result, then commit. A rebase has no such flag and Git records each replayed
+  commit before any `--exec` step runs, so replay on a detached `HEAD` with the
+  full gate as the `--exec` step. A failure stops the rebase before the next
+  replay, the real branch does not move until every replayed commit has passed,
+  and a conflict stop is gated before `git rebase --continue`. See
+  [Gate a rebase before the branch moves](#gate-a-rebase-before-the-branch-moves).
+- The gate executes repository code. For changes from an untrusted contributor,
+  run its executable steps in an isolated checkout with no operator
+  credentials, never in the operator's own checkout.
+- The author of the operation reviews the resolved diff, with particular
+  scrutiny for non-code content and for constants and literal values. See
+  [Scrutinize non-code content and constants](#scrutinize-non-code-content-and-constants).
+- When the gate fails after an auto-merge, do not patch around the failure.
+  Inspect what Weave did, then resolve the path by hand or rerun the operation
+  with the [no-driver fallback](#recover-safely), and rerun the gate.
+
 Read [behaviour.md](references/behaviour.md) before diagnosing a surprising
 result or deciding whether an unresolved file is safe to edit. In particular,
 Weave 0.3.6 has produced clean-exit semantic corruption that parses, compiles,
 and passes tests, so neither the driver's exit code nor a structural gate is
-sufficient evidence on its own. The 0.5.1 baseline is a containment change, not
-evidence that those defects are fixed.
+sufficient evidence on its own. Weave 0.5.4 fixed the renderer silently
+dropping top-level text outside entities, and 0.6.0 made the driver fail
+closed, but neither claim is a license to skip the review: the pin is a
+containment change, and no recorded corruption has been replayed against it.
 
 Every shell example below requires Bash. This matters for the stage-validation
 commands and stderr capture in particular: `set -o pipefail` and process
@@ -27,7 +57,7 @@ substitution are Bash features with no POSIX `sh` equivalent.
 ## Know the estate baseline
 
 The `dev-env-rocky` deployment pins `weave-cli` and `weave-driver` to the
-upstream `v0.5.1` tag and separates driver registration from attribute-based
+upstream `v0.7.1` tag and separates driver registration from attribute-based
 activation:
 
 - The driver is registered globally as
@@ -63,7 +93,7 @@ git config --show-origin --show-scope --get-regexp '^merge\.text\.'
 git check-attr merge -- src/lib.rs app.py app.ts app.tsx README.md Cargo.toml
 ```
 
-Both binaries must report `0.5.1`, and the versions resolved on `PATH` must
+Both binaries must report `0.7.1`, and the versions resolved on `PATH` must
 match the canonical `~/.cargo/bin` binaries. In a repository without its own
 attributes, `git check-attr merge` must report `merge: weave` for enrolled
 Rust, Python, TypeScript, and TSX paths, and `merge: unspecified` for other
@@ -82,9 +112,10 @@ probe must therefore cover the whole section: printing nothing and exiting 1
 means no custom `text` driver, while any other failure is a configuration read
 error rather than an absent driver. A repository's own reviewed attribute rule,
 and dogfooding the task explicitly requests, are deliberate enrolment rather
-than host faults. A host that reports `0.3.6` has not been reconciled either.
-Record any unexpected selection as an environment finding and apply the
-unattended bypass below rather than assuming the baseline.
+than host faults. A host that reports any other version, such as `0.3.6` or
+`0.5.1`, has not been reconciled either. Record any unexpected selection as an
+environment finding and apply the unattended bypass below rather than assuming
+the baseline.
 
 ## Establish the operation and evidence boundary
 
@@ -293,7 +324,7 @@ therefore replaces event capture and the quoted canonical path for that clone,
 whatever attributes select. On a managed host, verify the effective value with
 `git config --show-origin --get merge.weave.driver`; it must keep
 `WEAVE_EVENT=1` and the quoted absolute path, or the local setup has to be
-reversed with `weave unsetup`.
+reversed with `weave setup --off`.
 
 Repository attributes take precedence over the managed user-wide block, so a
 repository can opt out persistently. `*.rs !merge` in `.git/info/attributes`
@@ -364,11 +395,11 @@ desired rebased result and inspect the stage blobs when provenance matters.
 Never discard driver stderr. A line such as
 `weave: 5 entities auto-resolved (conflict confidence)` identifies a file or
 operation whose clean reconstruction deserves scrutiny; it is not proof of
-correctness. Weave 0.5.x adds two machine-parseable channels with stable
-prefixes, each followed by one space: `weave-warning:` carries one JSON line
-per semantic warning, and a merge can exit `0` while emitting these, which is
-the "clean with warnings" state; `weave-event:` carries one JSON line per merge
-when `WEAVE_EVENT=1` is set. The baseline driver command already sets
+correctness. Weave 0.5.x and later add two machine-parseable channels with
+stable prefixes, each followed by one space: `weave-warning:` carries one JSON
+line per semantic warning, and a merge can exit `0` while emitting these, which
+is the "clean with warnings" state; `weave-event:` carries one JSON line per
+merge when `WEAVE_EVENT=1` is set. The baseline driver command already sets
 `WEAVE_EVENT=1`. On an installation that does not, keep the environment
 override command-scoped rather than exporting it across an agent session:
 
@@ -392,8 +423,10 @@ printf 'rebase_status=%s\nevidence=%s\n' "$REBASE_STATUS" "$WEAVE_STDERR"
 
 Read the captured stderr after the operation and correlate every auto-resolved,
 warning-reported, or event-reported path with the post-operation audit below. A
-clean exit and a high-confidence label are evidence about Weave's decision, not
-evidence that the merged semantics are correct.
+file the entity merge refused but a deterministic rule then settled is reported
+as `weave: <path> settled by rule: ...`; treat it as an auto-resolution that
+needs the same scrutiny. A clean exit and a high-confidence label are evidence
+about Weave's decision, not evidence that the merged semantics are correct.
 
 After Git stops on a conflict:
 
@@ -401,17 +434,18 @@ After Git stops on a conflict:
 git status --short
 git diff --name-only --diff-filter=U
 git ls-files -u -- path/to/file.ts
-weave summary path/to/file.ts
+weave explain path/to/file.ts --summary
 weave explain path/to/file.ts
 ```
 
-In 0.5.x each enhanced marker box opens with a `refused_by:` comment naming the
-guard that declined to auto-merge and quoting the disputed lines, and the
-driver appends one trailing comment to a conflicted file of the form
-`# weave: run 'weave explain <path>' ...` in the file's own comment syntax.
-`weave explain` reads the three index stages and reports the guard, confidence,
-and hunks per conflicted entity. Remove the trailing comment with the markers;
-`weave check` reports it if it is left behind.
+Each enhanced marker box opens with a `refused_by:` comment naming the guard
+that declined to auto-merge and quoting the disputed lines. Since 0.6.0 the
+pointer to `weave explain <path>` rides on the closing marker line of the first
+box, not on a trailing comment, so resolving that box removes it, and
+`weave check` reports any marker line left behind. `weave explain` reads the
+three index stages and reports the guard, confidence, and hunks per conflicted
+entity. `--summary` replaces the older `weave summary`, which still answers but
+is hidden.
 
 Inspect the three index inputs without touching the working file:
 
@@ -452,9 +486,9 @@ must parse before `git add` records the resolution.
 During rebase, do not attach branch names to stages 2 and 3 from memory;
 identify them from their content and the rebase operation.
 
-`weave summary` understands Weave's enhanced markers. It may report no Weave
-conflicts when a path used the line-level fallback and therefore contains
-ordinary diff3 markers.
+`weave explain --summary` understands Weave's enhanced markers. It may report
+no Weave conflicts when a path used the line-level fallback and therefore
+contains ordinary diff3 markers.
 
 Review the whole merged file, including clean regions. Weave preserves the
 ours-side entity ordering, inserts theirs-only entities, merges interstitial
@@ -462,9 +496,12 @@ text separately, and performs cleanup and structural validation. A clean exit
 means no recorded conflict remains; it is not proof that the result has the
 intended semantics.
 
-Resolve remaining markers, perform the structural check, run the repository's
-normal formatting, tests, lint, and type checks, then `git add` the path and
-continue the Git operation.
+Resolve remaining markers, perform the structural check, and `git add` the
+path, so that staging filters have already produced the bytes Git will record.
+Review the staged result as described below, run the repository's full commit
+gate over exactly that staged content, then continue the Git operation. Restage
+and rerun the gate after any further edit. A Weave-resolved result that has not
+passed the gate is not ready to commit, continue, or push.
 
 ## Guard every replayed commit
 
@@ -476,9 +513,40 @@ is therefore strict: even when the next replay's own output parses, never
 accept a structurally invalid result as a safe stage 2 for the next replay.
 
 For agents, a per-replay guard is the default whenever Weave participates in a
-multi-commit rebase. Use `git rebase --exec` with the repository's cheapest
-credible structural gate, rather than reserving this only for import-relocation
-branches.
+multi-commit rebase, rather than being reserved for import-relocation branches.
+The guard is the repository's full commit gate, run as below. The structural
+examples that follow are the parser-level floor within it, and the only part
+that may be reduced, with the reduction recorded, when the full gate cannot run
+per commit for a reason the repository itself documents.
+
+### Gate a rebase before the branch moves
+
+`--exec` runs after Git has recorded the replayed commit, so it cannot prevent
+that commit from existing. What it can guarantee is the invariant below: no
+commit that failed the gate is reachable from the real branch, becomes input to
+a later replay, or is pushed. Replay on a detached `HEAD`, leave the branch
+untouched, and move the branch only once every commit has passed:
+
+```bash
+BRANCH=$(git symbolic-ref --short HEAD) || exit 1
+OLD_HEAD=$(git rev-parse HEAD)
+git switch --detach "$OLD_HEAD"
+# GATE is the repository's full commit gate, for example 'make check-fmt lint test'.
+git rebase --exec "$GATE" "$TARGET" || exit 1
+CANDIDATE=$(git rev-parse HEAD)
+git update-ref -m 'weave rebase: every commit gated' \
+  "refs/heads/$BRANCH" "$CANDIDATE" "$OLD_HEAD" && git switch "$BRANCH"
+```
+
+A failing `--exec` step stops the rebase, so the next replay never builds on an
+unchecked commit, and `git update-ref` with the old value fails if the branch
+moved meanwhile, which is a lease on the local ref. At a conflict stop, resolve,
+`git add`, run the gate by hand over the staged result, and then continue with
+the same `-c` overrides; the following `--exec` step gates the recorded commit
+again. Publish the result with `git push --force-with-lease`, naming the
+expected remote value. Review the semantic audit below against the final
+`HEAD`. For untrusted changes, run this whole procedure, gate included, in an
+isolated checkout with no operator credentials.
 
 Run a per-replay guard only on commits trusted to execute as the local user.
 `--exec` runs in the replayed tree, so a contributor's `build.rs` or test
@@ -587,12 +655,118 @@ caught by Markdownlint, while Rust duplicate blocks with stray braces have been
 caught by the compiler; these are useful detectors, but they complement rather
 than replace the semantic audit.
 
+## Scrutinize non-code content and constants
+
+Run this review after every Weave-participating operation, in addition to the
+audit above and before the full commit gate. Weave's merge checks and
+`weave check` look for lost lines, duplicates, markers, and dangling names.
+They cannot tell that a value is wrong, and a compiler, linter, or test suite
+often cannot either, so the reviewer must read these categories of change in
+full:
+
+- **Non-code content:** Markdown and other documentation, YAML, TOML, and JSON
+  configuration, lock files, comments and docstrings, prose, data files, and
+  file-level text outside any entity (the class of top-level text that versions
+  before 0.5.4 could silently drop). Read every changed hunk, not a sample.
+  Weave refuses prose rewritten differently on both sides, but it still
+  composes edits to different passages, and a composed document can contradict
+  itself.
+- **Constants and literals:** version pins, numeric limits, timeouts, retry
+  counts, feature flags, regular expressions, magic strings, and enum values.
+  Entity matching can keep one side's literal while the other side's change to
+  the surrounding code assumed the other value, or compose both sides into
+  something plausible and wrong. Since 0.6.0 Weave also merges neighbouring
+  top-level statements and unions entries added to one map, switch, constant
+  block, or test table, so independent edits there land without a conflict.
+
+Record the operation inputs first (`BRANCH_BASE`, `OLD_HEAD`, `TARGET`, and,
+for a merge, `MERGE_BASE`), then compare what each side intended against what
+the result applied. The helper keeps file and hunk order and three lines of
+context around each change, so a change to one of two identical lines is
+distinguishable from a change to the other, and drops only the line numbers, so
+a pure shift compares equal. Context that differs is expected where the other
+side edited nearby. It runs no text-conversion command on repository content,
+and fails when Git does, so an invalid revision cannot read as an empty,
+identical diff:
+
+```bash
+changed_lines() {
+  local diff_output
+  diff_output=$(git diff -U3 --no-color --no-ext-diff --no-textconv --no-renames "$@") || return 1
+  printf '%s\n' "$diff_output" | sed -nE '/^(diff |@@|[-+ ])/{s/^@@ [^@]* @@/@@/;p;}'
+}
+INTENT=$(mktemp -t weave-intent.XXXXXX) || exit 1
+APPLIED=$(mktemp -t weave-applied.XXXXXX) || exit 1
+```
+
+For a rebase, once it has completed, compare the branch's own change with what
+landed on the target; every difference needs an explanation. Exit status `1`
+from `diff` means differences, and anything higher is a failure:
+
+```bash
+changed_lines "$BRANCH_BASE" "$OLD_HEAD" > "$INTENT" || exit 1
+changed_lines "$TARGET" HEAD > "$APPLIED" || exit 1
+diff "$INTENT" "$APPLIED"
+git range-diff --creation-factor=999 "$BRANCH_BASE..$OLD_HEAD" "$TARGET..HEAD"
+```
+
+For a merge or cherry-pick run with `--no-commit`, review the staged index, not
+`HEAD`, which still names the pre-merge tip. Here `TARGET` is the commit merged
+in, and the comparison runs once per side:
+
+```bash
+changed_lines "$MERGE_BASE" "$TARGET" > "$INTENT" || exit 1
+changed_lines --cached "$OLD_HEAD" > "$APPLIED" || exit 1
+diff "$INTENT" "$APPLIED"
+changed_lines "$MERGE_BASE" "$OLD_HEAD" > "$INTENT" || exit 1
+changed_lines --cached "$TARGET" > "$APPLIED" || exit 1
+diff "$INTENT" "$APPLIED"
+```
+
+Lines that differ are expected only where the other side touched the same
+region; every other difference is a lost, misplaced, or invented change. Then
+enumerate and read the high-risk content in the result itself. Pick the result
+form once: the staged index before a merge or cherry-pick commit, or `HEAD`
+after a completed rebase or commit:
+
+```bash
+# Completed operation: the result against TARGET.
+git diff --name-only -z --no-textconv "$TARGET" HEAD |
+  grep -zEv '\.(rs|py|ts|tsx)$' | xargs -0 printf '%q\n'
+grep -E $'^[-+].*([0-9"\'`]|true|false|null|None)' "$APPLIED"
+
+# Staged merge or cherry-pick: repeat both against each parent with
+# `git diff --cached --name-only -z "$OLD_HEAD"` and `... "$TARGET"`, and
+# filter the `changed_lines --cached` output for each side.
+```
+
+Adjust the extension list to the repository's code languages. The `grep` is a
+reading aid that narrows attention, not a detector: a changed literal it does
+not match, such as an enum member, is still in scope. Work through this
+checklist and record the outcome in the operation receipt:
+
+- Every changed literal appears in `git show "$BRANCH_BASE:<path>"`,
+  `git show "$OLD_HEAD:<path>"`, or `git show "$TARGET:<path>"` as a value a
+  side deliberately wrote, and the pairing across files still holds (a limit in
+  code and the same limit in its documentation, a version pin and its lock
+  file).
+- No documentation, changelog, or configuration hunk was changed by Weave that
+  neither side's own diff touched.
+- Where both sides changed neighbouring lines, the composed text reads
+  correctly as a whole, in code and prose alike.
+- Every path that stderr reported as auto-resolved, warned, or settled by rule
+  has been read in full.
+- Comments and docstrings still describe the code beside them.
+
+Only after this review, run the repository's full commit gate. A gate failure
+sends the work back to inspection and hand resolution, not to a patch over the
+merged text.
+
 ## Run Weave's own post-merge checker when supported
 
 Record `weave --version` in the operation evidence. The estate is expected to
-provision Weave 0.5.1 or newer; on an installed version that supports
-`weave check`, run it while Git still holds the three-way context and before
-accepting the result:
+provision Weave 0.7.1; on an installed version that supports `weave check`, run
+it while Git still holds the three-way context and before accepting the result:
 
 ```bash
 weave --version
@@ -600,23 +774,68 @@ weave check --help >/dev/null
 weave check
 ```
 
-`weave check` with no arguments verifies the working tree against the merge
-inputs and can report leftover markers, including its own trailing comment,
-lines present on both sides that went missing, content repeated more often than
-either side supplied, and dangling references. Exit `0` means nothing was found
-and exit `1` means findings.
+`weave check` with no arguments verifies the working tree against the three
+merge stages and prints one verdict line per file the operation touched. It
+reports leftover markers, lines both sides kept that went missing, content
+repeated more often than either side supplied (`DUP`), dangling references
+(`DANGLING`), and modify/delete outcomes (an advisory that never changes the
+exit code). Add `--json` for machine-readable verdicts. Exit `0` means nothing
+was found, exit `1` means findings, and exit `2` means it could not verify at
+all (a Git failure, or the run outliving `--timeout`, which defaults to 300
+seconds).
 
-Know what the no-argument mode can see. In 0.5.1 it finds a three-way scope
-only when `MERGE_HEAD` exists or `HEAD` is a merge commit. A rebase or
-cherry-pick stop has `REBASE_HEAD` or `CHERRY_PICK_HEAD` but no `MERGE_HEAD`,
-and a completed rebase leaves a single-parent `HEAD`, so in those states the
-command prints a sentence containing `NOTHING WAS CHECKED` and exits `0`. That
-is an explicit "unchecked" state, never a pass. Confirm the scope before
-running it and fail closed on the sentence:
+Know what it can and cannot see. Since 0.6.0 the no-argument mode finds a
+three-way scope during a merge (`MERGE_HEAD`), a rebase (`REBASE_HEAD`), a
+cherry-pick (`CHERRY_PICK_HEAD`), or a revert (`REVERT_HEAD`), and for a merge
+commit that has just been made (two parents). For a replay the base is the
+replayed commit's parent. A completed rebase leaves a single-parent `HEAD`, and
+a rebase that replays a commit without stopping never exposes an operation ref,
+so in those states the command prints a sentence containing
+`NOTHING WAS CHECKED` and exits `0`. Git can also leave a stale `REBASE_HEAD`
+behind after a conflicted rebase completes. `weave check` selects that ref
+without checking that a rebase is running, so it reports a "rebase in progress"
+over whatever commit the ref names: usually zero files and
+`NOTHING WAS VERIFIED` with exit `0`, but possibly a real scope and a clean
+verdict about an obsolete operation. The wrapper therefore stops on a
+`REBASE_HEAD` with no rebase state directory, and it fingerprints the `HEAD`,
+operation refs, index, and working tree around the checker so a verdict is
+discarded if anything moved. The unchecked sentences are explicit states, never
+a pass. Even a verdict of `OK` answers only its four questions: it cannot tell
+that a literal value, a version pin, a prose sentence, or a configuration entry
+came out wrong, and a file type with no Weave grammar receives no verdict
+beyond Git's own. Its closing sentence that re-reading the files "will not find
+anything this did not" is true of those four questions only. Confirm the scope
+before running it and fail closed on the sentence:
 
 ```bash
-if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-  echo 'weave check: no MERGE_HEAD; working-tree mode has no three-way scope' >&2
+GIT_DIR_REBASE=$(git rev-parse --git-path rebase-merge) || exit 1
+GIT_DIR_APPLY=$(git rev-parse --git-path rebase-apply) || exit 1
+# Fingerprint the operation so a concurrent actor cannot swap the state under us.
+weave_state() (
+  set -o pipefail
+  {
+    git rev-parse HEAD
+    for ref in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+      git rev-parse -q --verify "$ref" || echo none
+    done
+    [ -e "$GIT_DIR_REBASE" ] && echo rebase-merge
+    [ -e "$GIT_DIR_APPLY" ] && echo rebase-apply
+    git diff --cached --binary --no-ext-diff --no-textconv
+    git diff --binary --no-ext-diff --no-textconv
+  } | git hash-object --stdin
+)
+# Capture before any scope decision, so the decision is part of what is compared.
+STATE_BEFORE=$(weave_state) || exit 1
+if git rev-parse -q --verify REBASE_HEAD >/dev/null &&
+   [ ! -e "$GIT_DIR_REBASE" ] && [ ! -e "$GIT_DIR_APPLY" ]; then
+  echo 'andon: stale REBASE_HEAD with no rebase in progress; scope is obsolete' >&2
+  exit 1
+fi
+if ! { git rev-parse -q --verify MERGE_HEAD ||
+       git rev-parse -q --verify REBASE_HEAD ||
+       git rev-parse -q --verify CHERRY_PICK_HEAD ||
+       git rev-parse -q --verify REVERT_HEAD; } >/dev/null; then
+  echo 'weave check: no operation ref; scope exists only for a merge commit' >&2
 fi
 WEAVE_CHECK_OUT=$(mktemp -t weave-check.XXXXXX) || exit 1
 weave check | tee -- "$WEAVE_CHECK_OUT"
@@ -628,7 +847,11 @@ if [ "$TEE_STATUS" -ne 0 ]; then
   echo 'andon: weave check output was not captured; stop before the audit' >&2
   exit 1
 fi
-if grep -q 'NOTHING WAS CHECKED' -- "$WEAVE_CHECK_OUT"; then
+if [ "$(weave_state)" != "$STATE_BEFORE" ]; then
+  echo 'andon: the operation changed while weave check ran; discard the verdict' >&2
+  exit 1
+fi
+if grep -qE 'NOTHING WAS (CHECKED|VERIFIED)' -- "$WEAVE_CHECK_OUT"; then
   echo 'andon: weave check verified nothing; record unchecked, not clean' >&2
   exit 1
 fi
@@ -644,14 +867,17 @@ status: `1` for findings, `127` for a missing `weave`, and any other non-zero
 value for a checker failure. A workflow that gates on the wrapper's exit status
 therefore cannot accept a result the checker rejected.
 
-For a merge, run it after resolving and before `git commit`, or immediately
-after the merge commit while `HEAD` still has two parents. For a rebase, run it
-per file while the conflict stop still has unmerged index stages, or use
-`weave check --base <rev> --ours <rev> --theirs <rev>`; that mode runs a
-cross-file binding pass between two revisions and emits findings JSON, so it
-describes a three-input comparison rather than the exact resolved tree being
-accepted. No 0.5.1 mode verifies a completed rebase's tree. Treat findings or
-an unsupported/missing checker as explicit evidence states; do not translate
+Run it after resolving and staging but before `git commit` or
+`git rebase --continue`, at each stop, because the operation ref disappears
+once the stop is continued. A merge can also be checked immediately after the
+merge commit while `HEAD` still has two parents. For a rebase that did not
+stop, or one already completed, no mode verifies the resulting tree.
+`weave check --base <rev> --ours <rev> --theirs <rev>` runs a cross-file
+binding pass (`DANGLING`, `SHADOW`, and `ARITY`, which flags a call left with
+the wrong argument count after one side changed a signature) between two
+revisions and emits findings JSON, so it describes a three-input comparison
+rather than the exact resolved tree being accepted. Treat findings or an
+unsupported/missing checker as explicit evidence states; do not translate
 "checker unavailable" or "nothing checked" into success.
 
 When the Weave MCP server is available, the read-only `weave_check` tool is the
@@ -679,21 +905,27 @@ for tools such as Jujutsu; Git's positional `%L` does not disable enhanced
 markers.
 
 Set `WEAVE_VERBOSE=1` to print per-file statistics. Prefer command-scoped
-`env WEAVE_VERBOSE=1 ...` rather than a session-wide export. Other 0.5.x
-environment switches:
+`env WEAVE_VERBOSE=1 ...` rather than a session-wide export. Other environment
+switches in 0.5.x and later:
 
 - `WEAVE_MAX_DUPLICATES=<n>` sets how often one name may repeat in a file
   before the merge takes the line-level route; the default is 10.
 - `WEAVE_STATS=1` re-enables the lifetime counters in `~/.weave/stats.json`;
-  0.5.x no longer records them by default.
+  0.5.x and later no longer record them by default.
+- `WEAVE_DEBUG_ELEMENTS=1` says which guard refused a collection union (the
+  0.6.0 element merge for maps, switches, constant blocks, and test tables).
+  Whether such a container is treated as an unordered set can be declared with
+  the `weave-set` Git attribute; do not add it without reviewing the ordering
+  semantics of that container.
 - `WEAVE_AUDIT=1` and `WEAVE_FINDINGS=1` write sidecar files into the working
   tree beside the merged path. Leave both unset for unattended work; the
   baseline does not enable them, and an unexpected untracked file would
   contaminate recovery evidence.
 
 `WEAVE_TIMEOUT` and the five-second entity-merge watchdog belong to 0.3.x only.
-Version 0.5.x removed the watchdog thread, so a slow merge no longer falls back
-to `git merge-file` on its own; setting `WEAVE_TIMEOUT` there has no effect.
+Versions 0.5.x and later removed the watchdog thread, so a slow merge no longer
+falls back to `git merge-file` on its own; setting `WEAVE_TIMEOUT` there has no
+effect.
 
 ## Andon triggers
 
@@ -705,10 +937,13 @@ candidate again when any of these occurs:
 - a target-only path differs from `TARGET` after the operation;
 - a branch-touched path contains an unexplained deletion against `TARGET`;
 - a repeated-block scan finds a new duplication that cannot be justified;
-- driver stderr records an auto-resolution or a `weave-warning:` line whose
-  affected path has not yet been audited;
-- `weave check` reports `NOTHING WAS CHECKED` and the receipt would otherwise
-  record the result as clean;
+- driver stderr records an auto-resolution, a `settled by rule` line, or a
+  `weave-warning:` line whose affected path has not yet been audited;
+- the full commit gate has not passed on a Weave-resolved result, or the
+  non-code and constants review has not been done, before the operation is
+  committed, continued, or pushed;
+- `weave check` reports `NOTHING WAS CHECKED` or `NOTHING WAS VERIFIED` and
+  the receipt would otherwise record the result as clean;
 - the installed `weave` and `weave-driver` versions disagree unexpectedly, or
   the required post-merge checker is unavailable;
 - a host selects Weave unexpectedly: outside the managed defaults for `rs`,
@@ -834,6 +1069,7 @@ native Git, or add `path/to/file -merge` to the clone-local attributes file to
 select Git's built-in binary driver for that path, which leaves the conflict
 for the operator to resolve.
 
-Remove repository configuration with `weave unsetup`. It removes the local
-`merge.weave` section and Weave rules from `.gitattributes` and
-`.git/info/attributes`; it does not remove global setup.
+Remove repository configuration with `weave setup --off` (the hidden
+`weave unsetup` still answers). It removes the local `merge.weave` section and
+Weave rules from `.gitattributes` and `.git/info/attributes`; it does not
+remove global setup.

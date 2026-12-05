@@ -510,6 +510,23 @@ cherry-picks. It ships with the other skills through `install-skills`, which
 installs the skill only and does not run `weave setup`; Weave itself must be
 configured separately.
 
+Weave is a tool, not an autopilot. A clean Weave merge is not evidence of a
+correct merge: every Weave-resolved merge, rebase, or cherry-pick must pass the
+repository's full commit gate before it is committed, continued, or pushed, and
+"no conflict markers" never substitutes for that gate. The author must also
+review the resolved diff with particular scrutiny for non-code content
+(Markdown, configuration, lock files, comments, prose, and file-level text) and
+for constants and literals (version pins, limits, timeouts, flags, regular
+expressions, and enum values). When the gate fails after an auto-merge, inspect
+the merge and resolve it by hand or with the built-in merge fallback rather
+than patch around it. Because Git records clean results without stopping, run
+merges and cherry-picks with `--no-commit`, gate the staged result before
+committing, and for a rebase replay on a detached `HEAD` with the full gate as
+the `--exec` step, so a failing replayed commit stops the rebase and the real
+branch moves only after every commit has passed. The gate executes repository
+code, so for an untrusted contributor's changes run it in an isolated checkout
+with no operator credentials.
+
 Treat the primary checkout as a read-only coordination anchor for unattended
 merge and rebase work; never use it as a scratch, formatting, conflict-repair,
 or rebase surface. Before any history rewrite, record the candidate head
@@ -518,7 +535,7 @@ completed rebase creates a new candidate, so gate and review evidence tied to
 the old head is stale for acceptance and the candidate-bound checks must be
 rerun against the new `HEAD`.
 
-The skill assumes the `dev-env-rocky` baseline: Weave `v0.5.1`, a globally
+The skill assumes the `dev-env-rocky` baseline: Weave `v0.7.1`, a globally
 registered driver command that carries `WEAVE_EVENT=1` and a quoted absolute
 path, and `merge.conflictStyle=zdiff3` set globally. Registration defines
 `merge.weave` but does not select it. Managed user-wide enrolment writes a
@@ -558,7 +575,7 @@ authorized `--skip`, rather than by editing attribute files. A `--exec` guard
 runs only on commits trusted to execute as the local user, because it compiles
 the replayed tree. This matters because Weave 0.3.6 has recorded clean-exit
 corruption modes that pass parsers, compilers, and tests, so a clean exit and a
-green suite are never acceptance evidence on their own, and the 0.5.1 pin is
+green suite are never acceptance evidence on their own, and the 0.7.1 pin is
 not a claim that those modes are fixed.
 
 When Weave is deliberately kept active, per-replay structural checks via
@@ -571,8 +588,11 @@ byte-identical to the target, every deletion against the target in a
 branch-touched file must be explained, and newly repeated multi-line blocks
 need inspection. Record `weave --version` and `weave-driver --version`, and run
 `weave check` (or the MCP `weave_check` tool) when supported, knowing that its
-working-tree mode verifies merges only and reports `NOTHING WAS CHECKED` after
-a rebase; the independent audit stays authoritative.
+working-tree mode verifies a merge, or a rebase, cherry-pick, or revert stop,
+and reports `NOTHING WAS CHECKED` (or `NOTHING WAS VERIFIED`, when Git leaves a
+stale `REBASE_HEAD`) after a completed rebase; it cannot judge whether a
+literal or a prose sentence is right. The independent audit and the review of
+non-code content and constants stay authoritative.
 
 Failures of any of these checks are andon events: stop, preserve evidence, and
 do not guess a repair. The `rebase` skill routes garbled or non-parsing

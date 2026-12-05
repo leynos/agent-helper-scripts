@@ -6,6 +6,7 @@
 - [Resolution pipeline](#resolution-pipeline)
 - [What resolves cleanly](#what-resolves-cleanly)
 - [Known clean-exit corruption](#known-clean-exit-corruption)
+- [Version changes since 0.5.1](#version-changes-since-051)
 - [What remains conflicted](#what-remains-conflicted)
 - [Fallbacks and limits](#fallbacks-and-limits)
 - [Driver observability](#driver-observability)
@@ -31,10 +32,12 @@ Version 0.3.6 records lifetime statistics on a best-effort basis; 0.5.x records
 them only when `WEAVE_STATS=1` is set. Statistics and optional conflict-free
 replicated data type (CRDT) recording never decide merge success.
 
-In 0.5.x, exit `1` output carries a `refused_by:` comment inside each enhanced
-marker box, naming the guard that declined to auto-merge, and one trailing
-comment of the form `# weave: run 'weave explain <path>' ...` in the file's own
-comment syntax. That trailing line is the whole findings channel; the
+From 0.5.x, exit `1` output carries a `refused_by:` comment inside each
+enhanced marker box, naming the guard that declined to auto-merge. Since 0.6.0
+the pointer to `weave explain <path>` for per-hunk detail and to `weave check`
+for verification rides on the closing marker line of the first box, so
+resolving that box removes it; before 0.6.0 it was a trailing comment line that
+survived resolution. That hint is the whole findings channel; the
 `.weave-findings.json` sidecar is written only with `WEAVE_FINDINGS=1`, and the
 per-entity audit sidecar only with `--audit` or `WEAVE_AUDIT=1`.
 
@@ -65,9 +68,10 @@ The core bridge is `entity_merge_with_registry`. In 0.3.6 the driver wraps it
 in a five-second watchdog, configurable through `WEAVE_TIMEOUT`, and uses
 `git merge-file` on timeout. Version 0.5.x removed the watchdog thread and the
 `WEAVE_TIMEOUT` variable; `git merge-file` remains the line-level route, but
-nothing falls back to it on elapsed time. Since 0.4.0, edits inside one method
-body are also resolved at statement and expression level before the whole
-entity is reported as a conflict, so some 0.3.6 conflicts now merge clean.
+nothing falls back to it on elapsed time. Version 0.4.0 added statement and
+expression-level merging inside one entity body; 0.6.0 withdrew it, so two
+edits to one body now compose only at line granularity, as in Git. Some 0.3.6
+conflicts therefore merge clean and some 0.5.x results now conflict.
 
 ## What resolves cleanly
 
@@ -82,10 +86,27 @@ Common clean cases include:
 - compatible decorator/annotation additions merge commutatively;
 - many import additions and supported grouped or multiline imports merge
   commutatively;
-- some structural renames are tracked so an entity is not emitted twice.
+- some structural renames are tracked so an entity is not emitted twice;
+- since 0.6.0, edits to different neighbouring top-level statements, such as
+  `A = 2` on one side and `B = 4` on the other, merge statement by statement;
+- since 0.6.0, entries that two sides add to one collection merge as a union
+  when its order carries no meaning: Go map and keyed struct literals, JS
+  object literals and export lists, Python dicts with constant keys, switches
+  that cannot fall through, distinctly named declarations, Go `const` blocks
+  without `iota`, and list literals in test files. The `weave-set` attribute
+  widens that set to containers a repository declares unordered;
+- since 0.6.0, a deterministic rule can settle a file the entity merge refused
+  when the two edits commute (agreement or subsumption, set union of import
+  lines, or a layout-only side); the driver reports it as
+  `weave: <path> settled by rule: ...`.
 
 These are implementation strategies, not semantic proofs. Always compile or
 test the result, then perform the target/branch audit in the main skill.
+
+Neighbouring-statement composition and collection unions are the cases where
+Weave now merges edits that Git would have conflicted on. They deserve the
+literal and prose review in the main skill precisely because no conflict marks
+the spot.
 
 Do not generalize the import-addition case to import relocation. With
 `weave-driver 0.3.6`, relocating symbols between modules while another branch
@@ -144,6 +165,48 @@ Taken together, these incidents establish two independent requirements:
    after the complete operation.
 
 Neither requirement subsumes the other.
+
+## Version changes since 0.5.1
+
+Facts taken from the upstream changelog and sources at tag `v0.7.1`; none has
+been replayed against the corruptions recorded above.
+
+- **0.5.4** stopped the renderer dropping top-level text (statements, comments,
+  strings) that every version agreed on, when one side deleted every entity in
+  a file while another entity elsewhere survived. On 0.5.1 that text could
+  vanish silently, which is why non-code and file-level content gets particular
+  scrutiny.
+- **0.6.0** made the driver fail closed. A clean exit now means the result
+  passed the checks in `weave_core::verify`: no markers, no unanimously kept
+  line lost, no line stated more often than applying both sides' edits to the
+  base states it (so two sides that each add the same line may yield two
+  copies, which the budget permits), no declaration stated more often than
+  either side states it, no name used that an input bound and the result no
+  longer binds, a result that parses when both sides do, a JSON, TOML, or YAML
+  result that still loads without a key stated twice, and no `case` label or
+  map key duplicated. A merge that fails a check falls back to Git's line
+  merge, or to a single `unverified merge` conflict. Upstream notes to expect
+  fewer clean merges than 0.5.4. It also added the closing-marker hint,
+  neighbouring top-level statement composition, collection unions, rule-settled
+  conflicts, an ARITY finding in `weave check`, rebase and cherry-pick scope
+  for working-tree `weave check`, and entity-level `weave edit` with per-entity
+  `--revert`.
+- **0.6.2** made the CLI and MCP output clearer for agents, shared parses within
+  one merge, and made repository-scope `weave check` faster with identical
+  findings.
+- **0.7.0** made entity region splitting lossless, so CRLF endings, a missing
+  final newline, and entities sharing lines survive reconstruction, and it
+  recognizes Unicode identifiers in binding analysis. Its sem-core upgrade also
+  makes more definitions visible as entities in several languages, which can
+  change what is merged as an entity rather than as text.
+- **0.7.1** makes `weave edit` take a repository lock and refuse the edit when
+  it cannot, so concurrent edits are not silently lost. Its changelog lists no
+  change to the merge driver's decisions.
+
+Weave's own verdicts remain narrow. Neither the driver's checks nor
+`weave check` can tell that a literal, a pin, or a sentence has the wrong
+value, so the main skill's review of non-code content and constants stays
+mandatory at every version.
 
 ## What remains conflicted
 
@@ -208,8 +271,8 @@ An auto-resolved count identifies reconstruction work that deserves inspection;
 it is not a success certificate. Correlate these lines with the paths touched
 by the operation and the post-operation audit.
 
-Weave 0.5.x adds two machine-parseable stderr channels with stable prefixes,
-each followed by a single space:
+Weave 0.5.x and later add two machine-parseable stderr channels with stable
+prefixes, each followed by a single space:
 
 - `weave-warning:` carries one JSON line per semantic warning. A merge can exit
   `0` and still emit these; upstream calls that "clean with warnings", and the
@@ -258,17 +321,33 @@ Weave 0.5.1 and later provide `weave check` in the expected estate baseline.
 With no arguments it verifies the merged working tree and can detect leftover
 markers, lines that both sides retained but the result lost, content stated
 more often than either side supplied, and dangling references. It exits `0`
-with nothing found and `1` with findings, in every mode.
+with nothing found and `1` with findings, in every mode; since 0.6.0 it exits
+`2` when it could not verify (a Git failure, or a run outliving `--timeout`,
+default 300 seconds).
 
 Working-tree mode derives its three-way scope from Git state: `MERGE_HEAD` when
-a merge is in progress, or the two parents when `HEAD` is a merge commit. A
-rebase or cherry-pick stop provides neither, and a completed rebase leaves a
-single-parent `HEAD`, so in those states the command prints a sentence
-containing `NOTHING WAS CHECKED` and exits `0`. The upstream wording is
-explicit that this is not a clean bill of health. `--base`, `--ours`, and
-`--theirs` select a cross-file binding pass between two revisions that emits
-findings JSON; it compares three inputs rather than verifying the resolved tree
-being accepted. No 0.5.1 mode verifies a completed rebase.
+a merge is in progress, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, or `REVERT_HEAD`
+during those operations (since 0.6.0; in 0.5.1 these stops had no scope), or
+the two parents when `HEAD` is a merge commit. For a replay the base is the
+replayed commit's parent. A completed rebase leaves a single-parent `HEAD` and
+no operation ref, and a rebase `--exec` step runs with none, so in those states
+the command prints a sentence containing `NOTHING WAS CHECKED` and exits `0`.
+Git can leave a stale `REBASE_HEAD` after a conflicted rebase completes, and
+0.7.1 selects that ref without checking that a rebase is running. The command
+then reports a rebase in progress over the commit the ref names: often zero
+files and `NOTHING WAS VERIFIED` with exit `0`, but possibly a real scope, and
+a clean verdict, about an obsolete operation. The phrase guard cannot catch the
+second case, so the skill's wrapper also requires a rebase state directory
+before it accepts a `REBASE_HEAD` scope, and fingerprints the repository state
+around the checker. The upstream wording is explicit that the unchecked
+sentences are not a clean bill of health. `--base`, `--ours`, and `--theirs`
+select a cross-file binding pass between two revisions that emits findings
+JSON; it compares three inputs rather than verifying the resolved tree being
+accepted. No mode verifies a completed rebase.
+
+The checker examines lost and duplicated lines, markers, and names. It does not
+validate values, so an `OK` verdict for a Markdown, configuration, or constants
+file says nothing about whether a literal is the right one.
 
 The MCP server exposes the corresponding read-only `weave_check` tool. The
 estate baseline does not provision `weave-mcp`. Use either interface when
@@ -310,13 +389,13 @@ consulted, so an absent setting is not an absent rule.
 ## Estate baseline
 
 The `dev-env-rocky` deployment, as of its September 2026 change "Pin Weave to
-v0.5.1 and make merge-driver activation opt-in", defines the baseline the main
-skill assumes. That change's repository-level-only activation clause is
-superseded by the later managed user-wide enrolment decision recorded in
-dev-env-rocky ADR 011 and PR #231:
+v0.5.1 and make merge-driver activation opt-in" and the later upgrade of that
+pin to `v0.7.1`, defines the baseline the main skill assumes. That change's
+repository-level-only activation clause is superseded by the later managed
+user-wide enrolment decision recorded in dev-env-rocky ADR 011 and PR #231:
 
-- `weave-cli` and `weave-driver` are installed from the upstream `v0.5.1` tag
-  with `cargo install --git ... --tag v0.5.1 --locked --force` into the owner's
+- `weave-cli` and `weave-driver` are installed from the upstream `v0.7.1` tag
+  with `cargo install --git ... --tag v0.7.1 --locked --force` into the owner's
   `~/.cargo`. The CLI package installs the executable named `weave`.
 - Provisioning verifies both canonical binary versions, probes
   `weave check --help`, and checks the versions resolved on the managed `PATH`
@@ -398,6 +477,8 @@ dev-env-rocky ADR 011 and PR #231:
 - No `weave-mcp` server, `WEAVE_AUDIT`, or `WEAVE_FINDINGS` sidecar is
   enabled.
 
-The pin is a containment change. The deployment does not claim that 0.5.1 fixes
+The pin is a containment change. The deployment does not claim that 0.7.1 fixes
 the 0.3.6 corruptions recorded above, and they have not been replayed against
-0.5.1.
+0.7.1. Whatever the version, a Weave-resolved result must pass the repository's
+full commit gate and the review of non-code content and constants before it is
+committed, continued, or pushed.
