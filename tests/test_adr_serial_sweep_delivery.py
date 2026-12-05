@@ -193,6 +193,15 @@ def test_a_repository_path_with_trailing_space_is_preserved(
     assert "docs/adrs/adr-0001-example.md" in result.stdout
 
 
+def test_an_unsupported_git_date_is_a_sweep_error() -> None:
+    """An out-of-range commit date is an incomplete scan, not a traceback."""
+    with pytest.raises(adr_serial_sweep_git.SweepError, match="git date"):
+        adr_serial_sweep_git._parse_git_date(
+            "10000-01-01T00:00:00Z",
+            "docs/adrs/adr-0001-example.md",
+        )
+
+
 def test_an_unresolvable_home_path_uses_the_error_status() -> None:
     """A bad `~user` path is reported as an incomplete scan, not a traceback."""
     result = run_cli(Path("~definitely-missing-account-311/repo"))
