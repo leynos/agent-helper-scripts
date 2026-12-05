@@ -103,7 +103,7 @@
         retrieve: git log --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
         merge check: git log -m --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
       tie-break: docs/adrs/adr-0084-alpha.md is earlier
-        reason: author date 2026-11-20T19:06:00+01:00 precedes 2026-11-24T02:24:00+01:00; the histories are incomparable
+        reason: introduction commit 1111111111111111111111111111111111111111 is an ancestor of 2222222222222222222222222222222222222222
         retain: docs/adrs/adr-0084-alpha.md
         renumber: docs/adrs/adr-0084-beta.md
   
@@ -139,7 +139,7 @@
         retrieve: git log --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
         merge check: git log -m --diff-filter=A --no-renames --full-history --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
       tie-break: unresolved
-        reason: docs/adrs/adr-0084-alpha.md and docs/adrs/adr-0084-beta.md: the author dates are equal and neither introduction commit is an ancestor of the other
+        reason: docs/adrs/adr-0084-alpha.md and docs/adrs/adr-0084-beta.md: the introduction commits are incomparable; the canonical precedence rule requires introducing-PR or stack facts, which the sweep cannot recover offline (author dates are reported as evidence only)
         action: resolve the order by hand before publication; the sweep does not renumber files
   
   highest visible serial: 0084

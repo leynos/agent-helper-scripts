@@ -71,6 +71,7 @@ def test_resolved_collision_report(snapshot: object) -> None:
                     commit_info(SECOND_COMMIT, "2026-11-24T02:24:00+01:00"),
                 ),
             },
+            ancestry={(FIRST_COMMIT, SECOND_COMMIT)},
             files={
                 (FIRST_COMMIT, FIRST_PATH): "# ADR 0084: Alpha\n",
                 (SECOND_COMMIT, SECOND_PATH): "# ADR 0084: Beta\n",

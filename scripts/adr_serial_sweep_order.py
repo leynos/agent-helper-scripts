@@ -312,7 +312,12 @@ def _compare_distinct_commits(
     first_introduction: IntroductionEvidence,
     second_introduction: IntroductionEvidence,
 ) -> tuple[str | None, str, str | None]:
-    """Order two ADRs introduced in distinct commits by ancestry and date."""
+    """Order two ADRs introduced in distinct commits by ancestry only.
+
+    The canonical precedence rule uses introducing-PR and stack facts for
+    incomparable commits. The sweep cannot recover those facts offline, so it
+    reports the pair as unresolved and leaves the author dates as evidence.
+    """
     try:
         first_is_ancestor = reader.is_ancestor(
             first_introduction.commit, second_introduction.commit
@@ -347,25 +352,10 @@ def _compare_distinct_commits(
             f"of {first_introduction.commit}",
             None,
         )
-    if first_introduction.author_datetime < second_introduction.author_datetime:
-        return (
-            first.adr.path,
-            f"author date {first_introduction.author_datetime.isoformat()} "
-            f"precedes {second_introduction.author_datetime.isoformat()}; "
-            "the histories are incomparable",
-            None,
-        )
-    if second_introduction.author_datetime < first_introduction.author_datetime:
-        return (
-            second.adr.path,
-            f"author date {second_introduction.author_datetime.isoformat()} "
-            f"precedes {first_introduction.author_datetime.isoformat()}; "
-            "the histories are incomparable",
-            None,
-        )
     return (
         None,
-        "the author dates are equal and neither introduction commit is an "
-        "ancestor of the other",
+        "the introduction commits are incomparable; the canonical precedence "
+        "rule requires introducing-PR or stack facts, which the sweep cannot "
+        "recover offline (author dates are reported as evidence only)",
         None,
     )

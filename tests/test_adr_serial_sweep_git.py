@@ -96,7 +96,7 @@ def test_a_genuine_collision_on_divergent_branches_is_reported(
     assert result.returncode == 1, (result.stdout, result.stderr)
     assert "docs/adrs/adr-0084-alpha.md" in result.stdout
     assert "docs/adrs/adr-0084-beta.md" in result.stdout
-    assert "tie-break: docs/adrs/adr-0084-alpha.md is earlier" in result.stdout
+    assert "tie-break: unresolved" in result.stdout
     assert "incomparable" in result.stdout
 
 

@@ -614,11 +614,11 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
   The losing document takes the next free number, before publication when it is
   unpublished and after publication when it is already published.
 
-  The [ADR serial namespace
-  sweep](#checking-the-adr-serial-namespace-before-publication) reports the
-  committed-ref evidence for the first two criteria and the facts used by the
-  remaining criteria where Git can determine them; apply the full rule below
-  when that evidence is incomplete.
+  The
+  [ADR serial namespace sweep](#checking-the-adr-serial-namespace-before-publication)
+  reports the committed-ref evidence for the first two criteria and the facts
+  used by the remaining criteria where Git can determine them; apply the full
+  rule below when that evidence is incomplete.
 
 ### Checking the ADR serial namespace before publication
 
@@ -684,15 +684,17 @@ the introduction commit, the author date where Git can determine it, and a
 `retrieve` command for each path. The canonical precedence rule is the one in
 the naming convention above. The sweep can decide its first two criteria from
 committed refs: whether one introduction commit is an ancestor of the other,
-and, when both appear in the same commit, which title sorts earlier. For
-incomparable introduction commits it cannot recover the introducing pull
-request or stack position offline, so it reports the pair as unresolved and
-prints the refs, commits, and author dates as evidence. Apply criteria 3-7 from
-the naming convention before publication. Author dates are evidence only:
-clock skew, `GIT_AUTHOR_DATE`, and history rewrites can make them unreliable,
-and the canonical rule does not use them to choose between incomparable
-commits.
-For a same-commit pair, if the titles are equal, the order is unresolved.
+and, when both appear in the same commit, which title sorts earlier. It sees
+the current history, so if a rebase or other rewrite changed ancestry after
+introduction, confirm the introduction-time relationship from the introducing
+pull requests. For incomparable introduction commits it cannot recover the
+introducing pull request or stack position offline, so it reports the pair as
+unresolved and prints the refs, commits, and author dates as evidence. Apply
+criteria 3-7 from the naming convention before publication. Author dates are
+evidence only: clock skew, `GIT_AUTHOR_DATE`, and history rewrites can make
+them unreliable, and the canonical rule does not use them to choose between
+incomparable commits. For a same-commit pair, if the titles are equal, the
+order is unresolved.
 
 If the evidence is incomplete, the report says the order is unresolved instead
 of guessing. In particular, run `git fetch --unshallow` before relying on
@@ -700,9 +702,9 @@ ancestry evidence in a shallow clone, and investigate a path whose history
 shows more than one addition. A path first added in a merge resolution may be
 reported as having no determinable introduction; inspect the merge before
 applying the precedence rule. The document that takes precedence keeps the
-serial; the other moves to the next serial, records the existing `Renumbered
-from NNNN on YYYY-MM-DD (duplicate number)` annotation, and updates every
-inbound link, including number-only references. An unpublished earlier
+serial; the other moves to the next serial, records the existing
+`Renumbered from NNNN on YYYY-MM-DD (duplicate number)` annotation, and updates
+every inbound link, including number-only references. An unpublished earlier
 claimant may yield voluntarily, but the historical record must say that the
 claimant yielded; it must not claim the yield reversed the rule. The sweep
 never renumbers files and never fills gaps.
