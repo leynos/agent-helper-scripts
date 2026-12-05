@@ -377,11 +377,45 @@ Name RFC files using the pattern `rfcs/rfc-nnnn-title-slug.md`, relative to the
 - Number RFCs sequentially in allocation order rather than by date.
 - Do not renumber existing RFCs after publication. Gaps are acceptable when
   numbers are reserved, drafted on another branch, or intentionally skipped.
-  Exception: where two RFCs share a number, renumber the later one (by first
-  appearance in history; if both first appear in the same commit, the one whose
-  title sorts later alphabetically) to the next free number, record "Renumbered
-  from NNNN on YYYY-MM-DD (duplicate number)" under its title, and update every
-  inbound link, including number-only references.
+  Exception: where two RFCs share a number, the document that takes precedence
+  keeps the number and the other moves to the next free number; record
+  "Renumbered from NNNN on YYYY-MM-DD (duplicate number)" under its title, and
+  update every inbound link, including number-only references. Determine
+  precedence with the first of these criteria that distinguishes the two
+  documents. The introducing pull request of a document is the pull request
+  that first introduced its first-appearance commit, and that commit is the one
+  on the pull request's branch that first adds the document, before any rebase,
+  squash merge or retarget. Later history rewriting does not create ancestry or
+  change stack position for this rule:
+
+  1. If one first-appearance commit was already an ancestor of the other when
+     both documents were introduced, the earlier document takes precedence.
+  2. If both documents first appear in the same commit, the title that sorts
+     earlier alphabetically takes precedence.
+  3. If the commits have no ancestry order and the introducing pull requests
+     share a stack, the document whose pull request is nearer the stack's base
+     branch, normally `main`, takes precedence. Judge stack position from the
+     base branches the pull requests targeted before any retarget caused by a
+     lower pull request merging, whether or not the pull requests have since
+     merged. If those base branches cannot be recovered, treat the pull
+     requests as unrelated.
+  4. If the commits have no ancestry order and the introducing pull requests
+     do not share a stack, the document with the lower pull request number
+     takes precedence.
+  5. If either document has no introducing pull request, the title that sorts
+     earlier alphabetically takes precedence.
+  6. If the introduction facts cannot be recovered, the document with the
+     lower pull request number takes precedence.
+  7. If the criteria above do not distinguish the two documents, the title
+     that sorts earlier alphabetically takes precedence.
+
+  This exception resolves a duplicate number claimed by exactly two documents.
+  Where three or more documents share a number, the maintainers choose the
+  document that keeps it, so the outcome does not depend on the order in which
+  pairs are compared. Where either document is still on an unmerged branch,
+  apply the criteria to the introducing pull requests, whether open or merged.
+  The losing document takes the next free number, before publication when it is
+  unpublished and after publication when it is already published.
 - Keep the slug stable once the RFC is published. If the title changes
   materially, rename the file, keep the number, and update every inbound link.
 
@@ -535,11 +569,44 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
   rules as RFC filenames.
 - Number ADRs sequentially in allocation order rather than by date, and do not
   renumber an ADR after publication. Exception: where two ADRs share a number,
-  renumber the later one (by first appearance in history; if both first appear
-  in the same commit, the one whose title sorts later alphabetically) to the
-  next free number, record "Renumbered from NNNN on YYYY-MM-DD (duplicate
+  the document that takes precedence keeps the number and the other moves to
+  the next free number; record "Renumbered from NNNN on YYYY-MM-DD (duplicate
   number)" under its title, and update every inbound link, including
-  number-only references.
+  number-only references. Determine precedence with the first of these criteria
+  that distinguishes the two documents. The introducing pull request of a
+  document is the pull request that first introduced its first-appearance
+  commit, and that commit is the one on the pull request's branch that first
+  adds the document, before any rebase, squash merge or retarget. Later history
+  rewriting does not create ancestry or change stack position for this rule:
+
+  1. If one first-appearance commit was already an ancestor of the other when
+     both documents were introduced, the earlier document takes precedence.
+  2. If both documents first appear in the same commit, the title that sorts
+     earlier alphabetically takes precedence.
+  3. If the commits have no ancestry order and the introducing pull requests
+     share a stack, the document whose pull request is nearer the stack's base
+     branch, normally `main`, takes precedence. Judge stack position from the
+     base branches the pull requests targeted before any retarget caused by a
+     lower pull request merging, whether or not the pull requests have since
+     merged. If those base branches cannot be recovered, treat the pull
+     requests as unrelated.
+  4. If the commits have no ancestry order and the introducing pull requests
+     do not share a stack, the document with the lower pull request number
+     takes precedence.
+  5. If either document has no introducing pull request, the title that sorts
+     earlier alphabetically takes precedence.
+  6. If the introduction facts cannot be recovered, the document with the
+     lower pull request number takes precedence.
+  7. If the criteria above do not distinguish the two documents, the title
+     that sorts earlier alphabetically takes precedence.
+
+  This exception resolves a duplicate number claimed by exactly two documents.
+  Where three or more documents share a number, the maintainers choose the
+  document that keeps it, so the outcome does not depend on the order in which
+  pairs are compared. Where either document is still on an unmerged branch,
+  apply the criteria to the introducing pull requests, whether open or merged.
+  The losing document takes the next free number, before publication when it is
+  unpublished and after publication when it is already published.
 
 ### Required sections
 
@@ -726,9 +793,18 @@ contents of the manual.
 - Place examples under `# Examples`. Let examples run as documentation tests
   when they can execute correctly, so the compiler verifies that they compile
   and behave as documented.
-- Import the documented item in each example. Rustdoc compiles a doctest as an
-  external crate that depends on the documented crate, so a bare call to the
-  item cannot resolve; use a hidden `# use crate_name::item;` line.
+- Refer to the documented item through an import or a qualified path in each
+  example. Rustdoc compiles a doctest as an external crate that depends on the
+  documented crate, so a bare reference cannot resolve without one. When the
+  example calls a free function by an unqualified name, import it directly with
+  a hidden line such as `# use crate_name::function;`; a qualified call such as
+  `crate_name::function()` needs no import. For a method such as
+  `Widget::render`, import the enclosing type, such as
+  `# use crate_name::Widget;`, and call the method through the type or on a
+  receiver. A trait method needs its trait in scope unless it is already in
+  scope, for example through the prelude. A bound such as
+  `T: crate_name::Trait` or a fully qualified call also makes the method
+  callable without a separate import. A method cannot be imported on its own.
 - Use `no_run` for complete examples that must compile but must not execute,
   such as examples that require external resources, environment-specific setup,
   or a long-running service.
