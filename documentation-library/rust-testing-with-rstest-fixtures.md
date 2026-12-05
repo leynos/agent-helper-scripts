@@ -841,11 +841,16 @@ away some of the explicit `async`/`.await` mechanics.
 ### D. Test timeouts for synchronous and asynchronous tests (`#[timeout]`)
 
 Long-running or stalled operations can cause tests to hang indefinitely.
-`rstest` provides a `#[timeout(…)]` attribute to set a maximum execution time
-for both synchronous and asynchronous tests. Async tests use the
-`async-timeout` feature of `rstest`, which is enabled by default. The examples
-below show asynchronous tests; the same timeout attribute also applies to
-synchronous tests.
+`rstest` provides a `#[timeout(…)]` attribute that sets a time limit for a
+synchronous or asynchronous test. When the limit expires, rstest normally
+panics to report the timeout. That panic normally fails the test, though a test
+annotated with `#[should_panic]` can still pass. A timeout does not bound how
+long the test body may run. A blocking test body can delay the report, and an
+asynchronous poll that blocks past the deadline can complete without any
+timeout report.
+
+The examples below show asynchronous tests; the same timeout attribute also
+applies to synchronous tests.
 
 ```rust,no_run
 use rstest::*;
@@ -883,10 +888,35 @@ without this feature.
 rstest = { version = "0.27.0", default-features = false, features = ["async-timeout"] }
 ```
 
+The two kinds of test behave differently after a timeout.
+
+In rstest 0.27.0, a synchronous test with `#[timeout(…)]` runs its body on a
+separate thread. If the timeout expires, the runner panics without stopping or
+joining that thread. The test body can continue running, or remain blocked,
+after the timeout is reported, and it can affect later tests through shared
+state or external resources. Reporting the timeout does not itself drop values
+still owned by the worker, so a fixture value such as a `TempDir` stays alive
+until the body drops it or returns. A synchronous timeout is not cancellation
+or termination. Avoid sharing mutable state between tests that use a timeout,
+give blocking operations their own deadlines or cancellation, and run tests
+that need isolation in a separate process.
+
+For an asynchronous test, rstest races the test future against a timer. When
+the timer wins, rstest panics and the test future is no longer polled. Dropping
+the future stops polling it but does not necessarily stop tasks the test
+spawned elsewhere or external work it started, and the timeout cannot pre-empt
+a poll that blocks its thread. If a poll blocks past the deadline and then
+returns a result, the test can complete without a timeout report. If the poll
+never returns, the timer is never polled again and no report is produced.
+
 A default timeout for `rstest` tests can also be set using the `RSTEST_TIMEOUT`
 environment variable. Its value is in seconds and is evaluated at test compile
-time. This built-in timeout support is a practical feature for ensuring test
-suite stability.
+time. This built-in timeout support reports a hang as a panic that normally
+fails the test, but only when the timer observes the deadline. A blocking
+asynchronous poll can keep the timer from being polled indefinitely, and a
+fixture constructor that hangs before the timed test call starts never reaches
+the timer. The support does not guarantee that a timed-out test body has
+stopped or that its resources have been released.
 
 Table: Environment variables for `rstest` fixture execution
 
