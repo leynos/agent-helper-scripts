@@ -64,13 +64,18 @@ def _evidence(
     )
 
 
-def _outcome(tie_break: sweep.TieBreak) -> tuple[bool, str | None, frozenset[str]]:
-    """Reduce a tie-break to the order-independent result shape."""
-    return (
-        tie_break.ambiguous,
-        tie_break.retain,
-        frozenset(tie_break.renumber),
-    )
+def _outcome(
+    tie_break: sweep.TieBreak,
+) -> tuple[bool, str | None, tuple[str, ...] | frozenset[str]]:
+    """Reduce a tie-break to its comparable result shape.
+
+    A resolved result keeps the complete renumber order, so an incorrect order
+    among the remaining claimants fails the comparison. An ambiguous result
+    compares the claimant set because its report is not ordered.
+    """
+    if tie_break.ambiguous:
+        return (True, None, frozenset(tie_break.renumber))
+    return (False, tie_break.retain, tuple(tie_break.renumber))
 
 
 def _transitive_closure(
@@ -95,7 +100,7 @@ def _transitive_closure(
 def _pairwise_outcome(
     evidence: tuple[sweep.PathEvidence, ...],
     ancestry: set[tuple[str, str]],
-) -> tuple[bool, str | None, frozenset[str]]:
+) -> tuple[bool, str | None, tuple[str, ...] | frozenset[str]]:
     """Return the expected tie-break from an independent pairwise oracle."""
     paths = [item.adr.path for item in evidence]
     wins = {path: 0 for path in paths}
@@ -119,12 +124,8 @@ def _pairwise_outcome(
     counts = sorted(wins.values(), reverse=True)
     if counts != list(range(len(evidence) - 1, -1, -1)):
         return (True, None, frozenset(paths))
-    retain = max(paths, key=lambda path: wins[path])
-    return (
-        False,
-        retain,
-        frozenset(path for path in paths if path != retain),
-    )
+    order = sorted(paths, key=lambda path: wins[path], reverse=True)
+    return (False, order[0], tuple(order[1:]))
 
 
 @SETTINGS
