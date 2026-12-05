@@ -160,6 +160,12 @@ def _execution_allowance(capture: dict[str, typ.Any], seconds: int) -> None:
     capture["execution_allowance_seconds"] = seconds
 
 
+@given("the checks are still pending")
+def _checks_pending(capture: dict[str, typ.Any]) -> None:
+    """Keep the observer loop waiting after its reconciliation."""
+    capture["options"]["pr_checks"] = "CI\tpending\t0\t\t\n"
+
+
 @when(
     parsers.parse(
         "the capture procedures run with {budget:d} seconds of budget remaining"
@@ -267,9 +273,10 @@ def _run_stream_procedure(capture: dict[str, typ.Any], budget: int) -> None:
         )
         capture["journal"] = list(mox.journal)
     fields = (bundle_dir / "event-stream.exit").read_text().split()
-    assert len(fields) == 2, f"expected exit status and budget, got {fields}"
-    capture["stream_status"] = int(fields[0])
-    capture["stream_budget"] = int(fields[1])
+    assert len(fields) == 3, f"expected stop reason, status, timestamp: {fields}"
+    capture["stop_reason"] = fields[0]
+    capture["stream_status"] = int(fields[1])
+    capture["stream_timestamp"] = int(fields[2])
     capture["double"] = double
 
     assert double.violations == [], double.violations
@@ -445,12 +452,16 @@ def _assert_stream_status(capture: dict[str, typ.Any], status: int) -> None:
     )
 
 
-@then("the remaining observation budget is recorded")
-def _assert_stream_budget(capture: dict[str, typ.Any]) -> None:
-    """The exit-time budget is recorded so a later call can bound itself."""
-    assert capture["stream_budget"] >= 0, (
-        f"expected a non-negative remaining budget, got {capture['stream_budget']}"
-    )
+@then("the stream stop reason is none")
+def _assert_stop_reason_none(capture: dict[str, typ.Any]) -> None:
+    """A timeout or an observed listener exit leaves no terminal stop reason."""
+    assert capture["stop_reason"] == "none", capture["stop_reason"]
+
+
+@then("the stream stop reason is deadline")
+def _assert_stop_reason_deadline(capture: dict[str, typ.Any]) -> None:
+    """An exhausted observation budget is recorded as the deadline."""
+    assert capture["stop_reason"] == "deadline", capture["stop_reason"]
 
 
 @then(parsers.parse('the listener timeout is recorded as "{timeout}"'))
@@ -476,6 +487,15 @@ def _assert_stream_notice(capture: dict[str, typ.Any]) -> None:
     assert "Listening for events." in notices, (
         "the attach notice must be preserved in event-stream.stderr"
     )
+
+
+@then("the stream listener attach notice is preserved twice")
+def _assert_stream_notice_twice(capture: dict[str, typ.Any]) -> None:
+    """A reconnect preserves both attachment notices in the bundle."""
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    notices = (bundle_dir / "event-stream.stderr").read_text()
+
+    assert notices.count("Listening for events.") == 2, notices
 
 
 @then("the suite event is preserved")

@@ -1,0 +1,163 @@
+"""Property tests for the documented CI-wait decision model.
+
+The scenario tests in `test_scrutineer_ci_wait` are worked examples. These
+properties check the invariants the model relies on across generated
+transcripts: ineligible streams fall back, terminal or rate-limited
+observations end the wait, supersession follows a candidate change, and a
+transport outcome cannot manufacture a check verdict.
+"""
+
+from __future__ import annotations
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from scrutineer_ci_wait_support import (
+    FALLBACK,
+    RATE_LIMITED,
+    STOP_TERMINAL,
+    SUPERSEDE,
+    TRANSPORT_ERROR,
+    Check,
+    Checkpoint,
+    LiveState,
+    Transcript,
+    decide,
+    eligible,
+)
+
+_STATUSES = st.sampled_from(["completed", "in_progress", "pending"])
+_CHECKS = st.lists(
+    st.builds(
+        Check,
+        name=st.text(max_size=8),
+        status=_STATUSES,
+        conclusion=st.sampled_from(["", "success", "failure"]),
+    ),
+    max_size=4,
+).map(tuple)
+_VERSIONS = st.tuples(
+    st.integers(min_value=0, max_value=3),
+    st.integers(min_value=0, max_value=200),
+    st.integers(min_value=0, max_value=20),
+)
+_LIVE_STATES = st.builds(
+    LiveState,
+    head=st.text(max_size=8),
+    base=st.text(max_size=8),
+    checks=_CHECKS,
+    github_com=st.booleans(),
+    gh_version=_VERSIONS,
+    preview_enabled=st.booleans(),
+    live_output=st.booleans(),
+    can_interrupt_listener=st.booleans(),
+    standalone_run=st.booleans(),
+    commit_status_pending=st.booleans(),
+    budget_remaining=st.integers(min_value=-5, max_value=600),
+    rate_limit_seconds=st.integers(min_value=0, max_value=600),
+)
+_CHECKPOINTS = st.builds(
+    Checkpoint,
+    kind=st.sampled_from(["attach", "event"]),
+    state=_LIVE_STATES,
+    at_seconds=st.integers(min_value=0, max_value=300),
+)
+_TRANSCRIPTS = st.builds(
+    Transcript,
+    checkpoints=st.lists(_CHECKPOINTS, max_size=4).map(tuple),
+    initial_head=st.text(max_size=8),
+    initial_base=st.text(max_size=8),
+    exit_status=st.sampled_from([0, 1, 8, 124]),
+    exit_budget_remaining=st.one_of(st.none(), st.integers(-5, 600)),
+    exit_state=st.one_of(st.none(), _LIVE_STATES),
+    error=st.one_of(
+        st.none(),
+        st.sampled_from(["preview-unavailable", "network"]),
+    ),
+)
+
+
+def _first_eligible(transcript: Transcript) -> bool:
+    """Return whether the first checkpoint is eligible for the stream path."""
+    return bool(transcript.checkpoints) and eligible(transcript.checkpoints[0].state)
+
+
+def _changed_before_stop(transcript: Transcript) -> bool:
+    """Return whether a candidate change precedes any terminal or rate stop."""
+    expected_head = transcript.initial_head
+    expected_base = transcript.initial_base
+    for checkpoint in transcript.checkpoints:
+        state = checkpoint.state
+        if state.head != expected_head or state.base != expected_base:
+            return True
+        if state.all_terminal or state.rate_limit_seconds > state.budget_remaining:
+            return False
+        expected_head = state.head
+        expected_base = state.base
+    if transcript.exit_status in (8, 124) and transcript.exit_state is not None:
+        return (
+            transcript.exit_state.head != expected_head
+            or transcript.exit_state.base != expected_base
+        )
+    return False
+
+
+@settings(max_examples=100, deadline=None)
+@given(transcript=_TRANSCRIPTS)
+def test_ineligible_streams_fall_back(transcript: Transcript) -> None:
+    """An ineligible first checkpoint selects only the polling fallback."""
+    if transcript.checkpoints and not eligible(transcript.checkpoints[0].state):
+        assert decide(transcript) == (FALLBACK,)
+
+
+@settings(max_examples=100, deadline=None)
+@given(transcript=_TRANSCRIPTS)
+def test_terminal_observation_ends_the_wait(transcript: Transcript) -> None:
+    """The first terminal checkpoint makes STOP_TERMINAL the final decision."""
+    if not _first_eligible(transcript):
+        return
+    for checkpoint in transcript.checkpoints:
+        state = checkpoint.state
+        if state.all_terminal:
+            assert decide(transcript)[-1] == STOP_TERMINAL
+            return
+        if state.rate_limit_seconds > state.budget_remaining:
+            return
+
+
+@settings(max_examples=100, deadline=None)
+@given(transcript=_TRANSCRIPTS)
+def test_rate_limit_ends_the_wait(transcript: Transcript) -> None:
+    """The first over-budget backoff makes RATE_LIMITED the final decision."""
+    if not _first_eligible(transcript):
+        return
+    for checkpoint in transcript.checkpoints:
+        state = checkpoint.state
+        if state.all_terminal:
+            return
+        if state.rate_limit_seconds > state.budget_remaining:
+            assert decide(transcript)[-1] == RATE_LIMITED
+            return
+
+
+@settings(max_examples=100, deadline=None)
+@given(transcript=_TRANSCRIPTS)
+def test_supersession_follows_a_candidate_change(transcript: Transcript) -> None:
+    """SUPERSEDE appears exactly when a live candidate change is observed."""
+    decisions = decide(transcript)
+    if not _first_eligible(transcript):
+        return
+    assert (SUPERSEDE in decisions) == _changed_before_stop(transcript)
+
+
+@settings(max_examples=100, deadline=None)
+@given(transcript=_TRANSCRIPTS)
+def test_transport_outcome_does_not_manufacture_a_verdict(
+    transcript: Transcript,
+) -> None:
+    """A normal or preview-limited outcome cannot be a transport error."""
+    decisions = decide(transcript)
+    if transcript.error == "preview-unavailable":
+        assert TRANSPORT_ERROR not in decisions
+    if transcript.error is None and transcript.exit_status in (0, 8, 124):
+        assert TRANSPORT_ERROR not in decisions

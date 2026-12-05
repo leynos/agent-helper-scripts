@@ -86,34 +86,39 @@ Feature: Scrutineer captures GitHub Actions evidence
       | 143            |
 
   Scenario: A stream listener records the attach notice and suite event
+    Given the checks are still pending
     When the stream wait procedure runs with 300 seconds of budget remaining
     Then the stream listener status is recorded as 0
-    And the remaining observation budget is recorded
+    And the stream stop reason is none
     And the stream listener attach notice is preserved
     And the suite event is preserved
 
   Scenario: A listener timeout is recorded as an observation checkpoint
-    Given the stream listener exits with status 8
+    Given the checks are still pending
+    And the stream listener exits with status 8
     When the stream wait procedure runs with 300 seconds of budget remaining
     Then the stream listener status is recorded as 8
-    And the remaining observation budget is recorded
+    And the stream stop reason is none
     And the stream listener attach notice is preserved
 
   Scenario: The execution allowance bounds the listener
-    Given the execution allowance is 60 seconds
+    Given the checks are still pending
+    And the execution allowance is 60 seconds
     When the stream wait procedure runs with 300 seconds of budget remaining
     Then the stream listener status is recorded as 0
     And the listener timeout is recorded as "55s"
-    And the remaining observation budget is recorded
+    And the stream stop reason is none
 
   Scenario: A reconnect is preserved as a second attach notice
-    Given the stream listener attaches 2 times
+    Given the checks are still pending
+    And the stream listener attaches 2 times
     When the stream wait procedure runs with 300 seconds of budget remaining
     Then the stream listener status is recorded as 0
-    And the remaining observation budget is recorded
-    And the stream listener attach notice is preserved
+    And the stream stop reason is none
+    And the stream listener attach notice is preserved twice
 
   Scenario: An exhausted budget starts no stream listener
     When the stream wait procedure runs with -5 seconds of budget remaining
     Then the stream listener status is recorded as 124
+    And the stream stop reason is deadline
     And no stream listener was started

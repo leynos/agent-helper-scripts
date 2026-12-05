@@ -1722,16 +1722,17 @@ pending checks and missing current-head reviews are reported as incomplete,
 never as clean.
 
 For a github.com pull request, `scrutineer` prefers GitHub Event Streams for a
-check-suite wait when `gh` is 2.105.0 or later, preview access is enabled, live
-listener output is available, and the runtime can interrupt the listener on an
-attach notice. It treats each suite completion as a prompt to refresh the live
-PR head and the complete applicable check set, not as a verdict that all CI
-passed, and treats a listener timeout as an observation checkpoint. When the
-stream is unavailable, a check or run is not represented in it, or the runtime
-cannot interrupt the listener, bounded `gh run watch` polling remains the
-fallback. Stream observations are retained as listener output and
-reconciliation snapshots in the private evidence bundle, separate from run and
-attempt evidence.
+check-suite wait when `gh` is 2.105.0 or later, preview access is enabled, and
+the runtime can run the joined foreground observer loop. It reconciles the live
+PR head and complete check set on attach, reconnect, event, and independent
+status checkpoints; a suite completion is a prompt to refresh, not a verdict
+that all CI passed. It treats a listener timeout as an observation checkpoint
+and an intentional terminal stop as a separate outcome. When the stream is
+unavailable, a check or run is not represented in it, or the runtime cannot run
+the joined observer loop, bounded `gh run watch` polling remains the fallback.
+Stream observations are retained as listener output and reconciliation
+snapshots in the private evidence bundle, separate from run and attempt
+evidence.
 
 The polling fallback correlates an explicit repository, expected commit SHA,
 run ID and attempt; PR-head, synthetic-merge and post-merge integration

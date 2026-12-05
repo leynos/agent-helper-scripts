@@ -48,14 +48,13 @@ through `repos/OWNER/REPO/commits/HEAD_SHA/status`, not a check run; see
 Use one transport-selection procedure for hosted pull-request checks. Prefer
 GitHub Event Streams when the pull request is on github.com, `gh` is 2.105.0 or
 later, Event Streams preview access is enabled for the authenticated account,
-and the runtime can show the listener's output live and stop it when an attach
-notice appears. Use the
+and the runtime can run the joined background observer loop below, read its
+local logs, and stop the listener during the call. Use the
 [bounded polling fallback](#bounded-ci-polling-fallback) for standalone Actions
 runs, exact-commit or post-merge jobs, older CLIs, non-github.com hosts,
-accounts without preview access, runtimes that cannot show live listener output
-or cannot interrupt the listener, and required commit statuses, which the
-stream does not carry. Check `gh --version` before selecting the stream; an
-older CLI uses the fallback.
+accounts without preview access, runtimes that cannot run the joined observer
+loop, and required commit statuses, which the stream does not carry. Check
+`gh --version` before selecting the stream; an older CLI uses the fallback.
 
 ### Prefer the event stream
 
@@ -72,14 +71,18 @@ gh pr checks PR_NUMBER --repo OWNER/REPO
 ```
 
 Record `execution_allowance_seconds` from the runtime's foreground limit,
-defaulting to 1800 when the runtime does not state one. Start one foreground
-listener under an outer `timeout`, bounded by the lesser of 30 minutes, the
-execution allowance, and the remaining observation budget. Keep stdout and
-stderr visible live, and preserve both in the evidence bundle:
+defaulting to 1800 when the runtime does not state one, and
+`status_checkpoint_seconds` from the assignment, defaulting to 60. Run the
+listener as a joined background child of one foreground observer call; the call
+does not return until that child is joined. The observer reads the child's
+local logs, reconciles after every attach or reconnect notice and every event,
+and performs an independent commit-status checkpoint at each interval. Keep
+stdout and stderr in the evidence bundle:
 
 ```bash
 remaining_seconds=$(( deadline_epoch - $(date +%s) ))
 execution_allowance_seconds=${execution_allowance_seconds:-1800}
+status_checkpoint_seconds=${status_checkpoint_seconds:-60}
 listen_seconds=$execution_allowance_seconds
 if [ "$remaining_seconds" -lt "$listen_seconds" ]; then
   listen_seconds=$remaining_seconds
@@ -92,67 +95,126 @@ if [ "$listen_seconds" -gt "$cleanup_margin" ]; then
 else
   listener_seconds=$listen_seconds
 fi
+
+checkpoint=0
+reconcile() {
+  gh pr view "$pr_number" --repo "$repo" \
+    --json state,isDraft,headRefOid,baseRefOid,url \
+    > "$bundle_dir/reconcile-$checkpoint.json" \
+    2> "$bundle_dir/reconcile-$checkpoint.stderr" || true
+  gh pr checks "$pr_number" --repo "$repo" \
+    > "$bundle_dir/reconcile-$checkpoint.tsv" \
+    2> "$bundle_dir/reconcile-$checkpoint-checks.stderr" || true
+  checkpoint=$(( checkpoint + 1 ))
+}
+
+all_terminal() {
+  latest=$(( checkpoint - 1 ))
+  [ -s "$bundle_dir/reconcile-$latest.tsv" ] || return 1
+  ! awk -F '\t' \
+    '$2 ~ /^(pending|queued|in_progress|waiting|requested)$/ { found = 1 }
+     END { exit found ? 0 : 1 }' \
+    "$bundle_dir/reconcile-$latest.tsv"
+}
+
 stream_status=0
+stop_reason=none
 if [ -z "$pr_url" ]; then
+  stop_reason=pr-url-unavailable
   stream_status=1
 elif [ "$remaining_seconds" -le 0 ]; then
+  stop_reason=deadline
   stream_status=124
 else
-  stdout_fifo="$bundle_dir/event-stream.stdout.fifo"
-  stderr_fifo="$bundle_dir/event-stream.stderr.fifo"
-  rm -f "$stdout_fifo" "$stderr_fifo"
-  mkfifo "$stdout_fifo" "$stderr_fifo"
-  tee -a "$bundle_dir/event-stream.jsonl" < "$stdout_fifo" &
-  stdout_capture=$!
-  tee -a "$bundle_dir/event-stream.stderr" < "$stderr_fifo" >&2 &
-  stderr_capture=$!
-  timeout "${listen_seconds}s" \
-    gh event listen --resource "$pr_url" \
-      --event com.github.pull_request.check_suite.status.changed.v1 \
-      --count 1 \
-      --timeout "${listener_seconds}s" \
-      > "$stdout_fifo" 2> "$stderr_fifo" \
-    || stream_status=$?
-  wait "$stdout_capture" "$stderr_capture"
-  rm -f "$stdout_fifo" "$stderr_fifo"
+  stdout_log="$bundle_dir/event-stream.jsonl"
+  stderr_log="$bundle_dir/event-stream.stderr"
+  : > "$stdout_log"
+  : > "$stderr_log"
+  gh event listen --resource "$pr_url" \
+    --event com.github.pull_request.check_suite.status.changed.v1 \
+    --follow --timeout "${listener_seconds}s" \
+    > "$stdout_log" 2> "$stderr_log" &
+  listen_pid=$!
+  seen_stdout=0
+  seen_stderr=0
+  last_status_check=$(date +%s)
+  while kill -0 "$listen_pid" 2>/dev/null; do
+    stderr_lines=$(wc -l < "$stderr_log")
+    if [ "$stderr_lines" -gt "$seen_stderr" ]; then
+      new_notices=$(sed -n "$(( seen_stderr + 1 )),$(( stderr_lines ))p" \
+        "$stderr_log")
+      seen_stderr=$stderr_lines
+      case "$new_notices" in
+        *"Listening for events"*)
+          reconcile
+          if all_terminal; then stop_reason=terminal; break; fi
+          last_status_check=$(date +%s)
+          ;;
+      esac
+    fi
+    stdout_lines=$(wc -l < "$stdout_log")
+    if [ "$stdout_lines" -gt "$seen_stdout" ]; then
+      seen_stdout=$stdout_lines
+      reconcile
+      if all_terminal; then stop_reason=terminal; break; fi
+      last_status_check=$(date +%s)
+    fi
+    now=$(date +%s)
+    if [ $(( now - last_status_check )) -ge "$status_checkpoint_seconds" ]; then
+      reconcile
+      if all_terminal; then stop_reason=terminal; break; fi
+      last_status_check=$now
+    fi
+    sleep 1
+  done
+  if [ "$stop_reason" = terminal ]; then
+    kill "$listen_pid" 2>/dev/null || true
+  fi
+  wait "$listen_pid"
+  stream_status=$?
 fi
-remaining_after=$(( deadline_epoch - $(date +%s) ))
-printf '%s %s\n' "$stream_status" "$remaining_after" \
+printf '%s %s %s\n' "$stop_reason" "$stream_status" "$(date +%s)" \
   >> "$bundle_dir/event-stream.exit"
 ```
 
 The listener's own timeout leaves a five-second cleanup margin inside the
-selected bound. Each capture is started as an explicit background process and
-the snippet waits for both capture process IDs before writing the exit record,
-so the evidence files are complete. `event-stream.exit` records the listener
-exit status and the remaining assignment budget, one pair per call. Let
+selected bound. The observer polls only local log files between GitHub reads;
+the independent status checkpoint is the only periodic API read. A terminal
+stop kills the listener intentionally and records `stop_reason=terminal`; a
+listener timeout records `stop_reason=none` and is a checkpoint. Treat any
+other listener or API error as a transport failure, not a conclusion. Let
 `gh event listen` handle its own reconnects and `Retry-After` backoff; do not
 replace them with a tight retry loop.
 
-The listener prints `Listening for events.` to stderr when the stream attaches,
-and again after an automatic reconnect. Events appear on stdout as one
-CloudEvent JSON object per line. GitHub does not replay events, so a single
-blocking call followed by one status read does not cover the attach race.
+The listener prints `Listening for events.` when it attaches, and
+`Listening for events on a new subscription.` when it recreates an expired or
+missing subscription. Treat both as attachment notices. Events appear on stdout
+as one CloudEvent JSON object per line. GitHub does not replay events. An
+intentional stop and a transport error are different outcomes: the former
+records `stop_reason=terminal`, while the latter preserves the listener's exit
+status for the hand-off.
 
 The foreground observer, not the listener, decides when to stop:
 
-1. On every attach or reconnect notice, immediately re-read the live base/head
-   and the complete applicable check set before waiting for another event.
-2. If every applicable check is terminal, stop waiting and report the observed
-   results. Do not wait for a suite event that may never arrive.
+1. On every attach or reconnect notice, reconcile the live base/head and the
+   complete check set before waiting for another event.
+2. If every applicable check is terminal, stop the listener and report the
+   observed results. Do not wait for a suite event that may never arrive.
 3. If the head or base changed, retain the earlier evidence as superseded and
    reassess the new candidate from its own live state.
 4. On every event, repeat the same live reconciliation. An event is a prompt to
    refresh, never a verdict: one suite completion says nothing about the other
    suites or checks on the PR.
-5. Treat listener exit status `8` as an observation checkpoint, not a failed
+5. The independent status checkpoint covers commit statuses that produce no
+   suite event; it is the bounded wake-up when only such a status remains.
+6. Treat listener exit status `8` as an observation checkpoint, not a failed
    check or a reason to abandon the assignment. Re-read live state and start
    another bounded call while work remains pending and budget remains.
-6. Treat an outer `timeout` status `124` as the observation deadline only when
+7. Treat an outer `timeout` status `124` as the observation deadline only when
    the chosen bound was the remaining assignment budget. If the execution
    allowance or the 30-minute cap expired first, record a bounded-call
    checkpoint, re-read live state, and continue while assignment budget remains.
-7. Treat any other listener or API error as a transport failure, not a check
+8. Treat any other listener or API error as a transport failure, not a check
    conclusion, and preserve it separately. A `403` naming Event Streams
    enablement means preview access is unavailable: record that and use the
    fallback. Do not retry it.
