@@ -672,16 +672,14 @@ making the system easier to test, extend, and evolve.
 The **Dispatcher pattern** often works in conjunction with the Command pattern.
 A dispatcher is a central component that receives requests (which could be
 command objects or simple identifiers) and routes them to the appropriate
-handler. For instance, a
-
-`switch` statement where each `case` calls a different method can be refactored
-by creating an interface for handlers, a concrete handler class for each
-original `case`, and a dispatcher (perhaps a map from case identifiers to
-handler instances) that looks up and invokes the correct handler. This
-transforms the control flow from a monolithic conditional block into a more
-manageable registration and lookup mechanism. The cognitive load is reduced
-because developers can focus on individual, self-contained handlers while
-trusting the dispatcher's routing logic.
+handler. For instance, a `switch` statement where each `case` calls a different
+method can be refactored by creating an interface for handlers, a concrete
+handler class for each original `case`, and a dispatcher (perhaps a map from
+case identifiers to handler instances) that looks up and invokes the correct
+handler. This transforms the control flow from a monolithic conditional block
+into a more manageable registration and lookup mechanism. The cognitive load is
+reduced because developers can focus on individual, self-contained handlers
+while trusting the dispatcher's routing logic.
 
 For example, a `switch` statement handling different message types:
 
