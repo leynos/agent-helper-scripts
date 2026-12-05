@@ -70,6 +70,13 @@ def test_a_title_strips_edge_markdown_emphasis() -> None:
     )
 
 
+def test_an_adr_prefix_with_an_empty_title_has_no_title() -> None:
+    """A recognized ADR prefix with nothing after it is not a title."""
+    assert (
+        sweep.extract_adr_title("# ADR 0084:\n", fallback="slug") == "slug"
+    )
+
+
 @pytest.mark.parametrize(
     ("heading", "expected"),
     (
@@ -306,6 +313,33 @@ def test_same_introduction_commit_uses_alphabetical_title_order(
     assert collision.tie_break.retain == second_path
     assert collision.tie_break.renumber == (first_path,)
     assert "sorts before" in " ".join(collision.tie_break.reasons)
+
+
+def test_same_commit_empty_title_is_ambiguous(tmp_path: Path) -> None:
+    """An ADR prefix with an empty title cannot win a same-commit tie-break."""
+    first_path = "docs/adrs/adr-0084-alpha.md"
+    second_path = "docs/adrs/adr-0084-beta.md"
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: (first_path, second_path)},
+        introductions={
+            (commit, first_path): (intro,),
+            (commit, second_path): (intro,),
+        },
+        files={
+            (commit, first_path): "# ADR 0084:\n",
+            (commit, second_path): "# ADR 0084: Beta\n",
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    assert report.exit_code == sweep.EXIT_COLLISION
 
 
 def test_same_commit_missing_heading_is_ambiguous(tmp_path: Path) -> None:

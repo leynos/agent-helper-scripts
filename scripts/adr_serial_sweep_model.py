@@ -25,7 +25,7 @@ ADR_PATH_PATTERN = re.compile(
 #: Prefix removed from a level-one ADR heading before comparing titles.
 _ADR_TITLE_PREFIX_PATTERN = re.compile(
     r"^(?:Architectural decision record \(ADR\)\s+)?"
-    r"(?:ADR[-\s]+)?[0-9]{4}\s*[—–:.\-]\s*(?P<title>.+)$",
+    r"(?:ADR[-\s]+)?[0-9]{4}\s*[—–:.\-]\s*(?P<title>.*)$",
     re.IGNORECASE,
 )
 
@@ -247,7 +247,12 @@ def extract_adr_title_or_none(text: str) -> str | None:
             return None
         heading = stripped[2:].strip()
         match = _ADR_TITLE_PREFIX_PATTERN.match(heading)
-        title = match.group("title").strip() if match else heading
+        if match is not None:
+            title = match.group("title").strip()
+            if not title:
+                return None
+        else:
+            title = heading
         title = _MARKDOWN_EDGE_EMPHASIS.sub("", title).strip()
         return title or None
     return None
