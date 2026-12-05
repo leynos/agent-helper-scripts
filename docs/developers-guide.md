@@ -2516,9 +2516,55 @@ absent; in CI, where `CI` is set, it fails with a prerequisite message so the
 required gate cannot silently lose the coverage. The workflow installs a stable
 toolchain before `make ci` for this reason.
 
-The style guide is not yet covered by the document-wide tested-example marker
-contract described above, so this focused section contract is the only
-automated check on the guide's Rust example.
+The style guide is now covered by the document-wide tested-example marker
+contract described above: `tests/test_tested_example_contract.py` loads its
+seven marked fences. The focused section contract remains because it checks the
+Rust example's resolvable shape rather than only its marker.
+
+## ADR serial namespace sweep
+
+`adr-serial-sweep` reports the ADR serial namespace visible from every fetched
+ref. It is delivered by three files:
+
+- `adr-serial-sweep` is the launcher installed at
+  `${HOME}/.local/bin/adr-serial-sweep`.
+- `scripts/adr_serial_sweep_cli.py` is the Cyclopts front end with the PEP 723
+  runtime metadata.
+- `scripts/adr_serial_sweep.py` holds the scan, ordering, and formatting rules
+  plus the cuprum Git adapter.
+
+`bootstrap-common` adds the launcher and both modules to
+`HELPER_TOOLS_SPARSE_PATHS`, and `get-python-tooling` installs the launcher with
+`install_helper_script adr-serial-sweep`. The launcher runs the CLI from the
+managed checkout with `uv run --script`, so a consumer repository never needs a
+copy of the implementation.
+
+The module follows the scripting standards: Python 3.14, Cyclopts parameters,
+cuprum for every Git process, and `pathlib` for filesystem paths. `sweep()`
+depends only on the `GitReader` protocol; `CuprumGitReader` implements it with
+read-only Git commands (`for-each-ref`, `symbolic-ref`, `rev-parse`, `ls-tree`,
+`log`, `show`, and `merge-base`). `GIT_OPTIONAL_LOCKS=0` keeps the scan
+read-only.
+
+The exit statuses are `0` for a clean visible scan, `1` for a collision, and
+`2` for an incomplete scan. Evidence failures are recorded in the report and
+force status `2`, so a clean result is never reported after a Git command
+fails. A shallow clone still inventories committed trees, but introduction
+evidence is reported as unresolved rather than guessed.
+
+The tests are:
+
+- `tests/test_adr_serial_sweep.py` exercises parsing, numeric ordering, and the
+  tie-break with an in-memory `GitReader`.
+- `tests/test_adr_serial_sweep_git.py` builds isolated temporary repositories
+  and local bare remotes; it needs no network or live estate checkout.
+- `tests/test_adr_serial_sweep_example.py` executes the marked `sh` example
+  from the shipped style guide through the installed launcher.
+- `tests/test_bootstrap_common.py` covers the sparse-checkout paths and the
+  `get-python-tooling` installation.
+
+Do not add mandatory CI enforcement for the sweep. An ordinary CI checkout
+cannot establish estate-wide visibility of open branches and forks.
 
 ## Validation expectations
 

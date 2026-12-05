@@ -22,8 +22,11 @@ known local tree.
   `HELPER_TOOLS_REPO_DIR`.
 - Home helper scripts are executed from the managed checkout.
 - Helper binaries that live in this repository, such as `markdownlint`,
-  `mdformat-all`, and `notdeadyet`, are installed from the managed checkout
-  instead of `raw.githubusercontent.com`.
+  `mdformat-all`, `notdeadyet`, and `adr-serial-sweep`, are installed from the
+  managed checkout instead of `raw.githubusercontent.com`.
+- The `adr-serial-sweep` launcher runs `scripts/adr_serial_sweep_cli.py` and
+  its sibling module from the managed checkout, so the sparse-checkout path
+  list carries both files.
 - Before the home helper loop runs, the system phase scans the selected
   `get-*` and `install-*` scripts for `# requires-apt-packages: ...` metadata
   and installs the union of those packages in a single APT transaction.
