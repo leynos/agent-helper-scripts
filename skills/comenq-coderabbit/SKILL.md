@@ -237,6 +237,15 @@ inline comment's `original_commit_id` identifies its original anchor, not proof
 of what a later follow-up inspected. Recheck older findings against the new
 tree rather than assuming that an old anchor makes them false.
 
+Use the shared
+[review index and scratch ledger](../pr-babysitting/references/review-index.md)
+to record checked paths, omissions, and conclusions for the actual candidate.
+Begin standalone responses with their source permalinks. Ask CodeRabbit to link
+the sources and evidence in return, name the reviewed candidate, and state the
+disposition and reassessment limits for each item. If the reply lacks these
+details, record what remains pending and reconcile through the existing
+[comment routes](../pr-babysitting/references/comments.md).
+
 ## Dispositions and convergence
 
 Treat both warning and error rows as requiring an explicit disposition;
