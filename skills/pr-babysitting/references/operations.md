@@ -86,33 +86,48 @@ if [ "$remaining_seconds" -lt "$listen_seconds" ]; then
 fi
 if [ "$listen_seconds" -gt 1800 ]; then listen_seconds=1800; fi
 if [ "$listen_seconds" -lt 1 ]; then listen_seconds=1; fi
+cleanup_margin=5
+if [ "$listen_seconds" -gt "$cleanup_margin" ]; then
+  listener_seconds=$(( listen_seconds - cleanup_margin ))
+else
+  listener_seconds=$listen_seconds
+fi
 stream_status=0
 if [ -z "$pr_url" ]; then
   stream_status=1
 elif [ "$remaining_seconds" -le 0 ]; then
   stream_status=124
 else
-  timeout "$(( listen_seconds + 5 ))s" \
+  stdout_fifo="$bundle_dir/event-stream.stdout.fifo"
+  stderr_fifo="$bundle_dir/event-stream.stderr.fifo"
+  rm -f "$stdout_fifo" "$stderr_fifo"
+  mkfifo "$stdout_fifo" "$stderr_fifo"
+  tee -a "$bundle_dir/event-stream.jsonl" < "$stdout_fifo" &
+  stdout_capture=$!
+  tee -a "$bundle_dir/event-stream.stderr" < "$stderr_fifo" >&2 &
+  stderr_capture=$!
+  timeout "${listen_seconds}s" \
     gh event listen --resource "$pr_url" \
       --event com.github.pull_request.check_suite.status.changed.v1 \
       --count 1 \
-      --timeout "${listen_seconds}s" \
-      > >(tee -a "$bundle_dir/event-stream.jsonl") \
-      2> >(tee -a "$bundle_dir/event-stream.stderr" >&2) \
+      --timeout "${listener_seconds}s" \
+      > "$stdout_fifo" 2> "$stderr_fifo" \
     || stream_status=$?
-  wait
+  wait "$stdout_capture" "$stderr_capture"
+  rm -f "$stdout_fifo" "$stderr_fifo"
 fi
 remaining_after=$(( deadline_epoch - $(date +%s) ))
 printf '%s %s\n' "$stream_status" "$remaining_after" \
   >> "$bundle_dir/event-stream.exit"
 ```
 
-Each call runs in a non-interactive foreground shell with no other background
-jobs, so the bare `wait` covers both capture substitutions before the exit
-status is written. `event-stream.exit` records the listener exit status and the
-remaining assignment budget, one pair per call. Let `gh event listen` handle
-its own reconnects and `Retry-After` backoff; do not replace them with a tight
-retry loop.
+The listener's own timeout leaves a five-second cleanup margin inside the
+selected bound. Each capture is started as an explicit background process and
+the snippet waits for both capture process IDs before writing the exit record,
+so the evidence files are complete. `event-stream.exit` records the listener
+exit status and the remaining assignment budget, one pair per call. Let
+`gh event listen` handle its own reconnects and `Retry-After` backoff; do not
+replace them with a tight retry loop.
 
 The listener prints `Listening for events.` to stderr when the stream attaches,
 and again after an automatic reconnect. Events appear on stdout as one

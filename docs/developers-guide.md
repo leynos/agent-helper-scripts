@@ -1346,15 +1346,17 @@ gh event listen --resource PR_URL \
 ```
 
 The call is bounded by the lesser of 30 minutes, the execution allowance, and
-the observation deadline; the same bound applies to the outer `timeout`. A
-runtime that cannot stop the listener when an attach notice appears does not
-qualify for the stream path. `gh run watch` is the bounded fallback for
-standalone Actions runs, exact-commit or post-merge jobs, older CLIs,
-non-github.com hosts, accounts without preview access, runtimes without live
-listener output, and required commit statuses, which check-suite events do not
-cover. `gh run watch` does not support fine-grained PAT authentication, and the
-agent must never broaden permissions or change authentication to make watching
-work. A missing `gh` or `jq` is classified `infrastructure-error` rather than
+the observation deadline; the same bound applies to the outer `timeout`, with
+the listener's own timeout leaving a five-second cleanup margin inside it. The
+procedure joins both capture processes before recording the exit. A runtime
+that cannot stop the listener when an attach notice appears does not qualify
+for the stream path. `gh run watch` is the bounded fallback for standalone
+Actions runs, exact-commit or post-merge jobs, older CLIs, non-github.com
+hosts, accounts without preview access, runtimes without live listener output,
+and required commit statuses, which check-suite events do not cover.
+`gh run watch` does not support fine-grained PAT authentication, and the agent
+must never broaden permissions or change authentication to make watching work.
+A missing `gh` or `jq` is classified `infrastructure-error` rather than
 reported as a successful observation.
 
 The stream reports that one check suite completed; it does not report that

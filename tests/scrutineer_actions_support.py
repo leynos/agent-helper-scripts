@@ -54,6 +54,7 @@ BASH = shutil.which("bash")
 TIMEOUT = shutil.which("timeout")
 JQ = shutil.which("jq")
 TEE = shutil.which("tee")
+MKFIFO = shutil.which("mkfifo")
 
 MISSING_PREREQUISITES = [
     name
@@ -62,6 +63,7 @@ MISSING_PREREQUISITES = [
         ("timeout", TIMEOUT),
         ("jq", JQ),
         ("tee", TEE),
+        ("mkfifo", MKFIFO),
     )
     if path is None
 ]

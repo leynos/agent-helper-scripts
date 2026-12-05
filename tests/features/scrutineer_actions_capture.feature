@@ -95,7 +95,7 @@ Feature: Scrutineer captures GitHub Actions evidence
     Given the execution allowance is 60 seconds
     When the stream wait procedure runs with 300 seconds of budget remaining
     Then the stream listener status is recorded as 0
-    And the listener timeout is recorded as "60s"
+    And the listener timeout is recorded as "55s"
     And the remaining observation budget is recorded
 
   Scenario: A reconnect is preserved as a second attach notice

@@ -581,6 +581,8 @@ def test_scrutineer_description_puts_event_streams_before_polling() -> None:
         "assignment deadline",
         "remaining assignment budget",
         "execution_allowance_seconds",
+        "five-second cleanup margin",
+        "waits for both capture process IDs",
         "event-stream.jsonl",
         "event-stream.stderr",
         "event-stream.exit",

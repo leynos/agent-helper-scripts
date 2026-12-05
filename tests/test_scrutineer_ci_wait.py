@@ -127,14 +127,14 @@ def _state(
     )
 
 
-def _attach(state: LiveState) -> Checkpoint:
+def _attach(state: LiveState, *, at_seconds: int = 0) -> Checkpoint:
     """Return an attach-notice checkpoint for one live state."""
-    return Checkpoint(kind="attach", state=state)
+    return Checkpoint(kind="attach", state=state, at_seconds=at_seconds)
 
 
-def _event(state: LiveState) -> Checkpoint:
+def _event(state: LiveState, *, at_seconds: int = 0) -> Checkpoint:
     """Return a stream-event checkpoint for one live state."""
-    return Checkpoint(kind="event", state=state)
+    return Checkpoint(kind="event", state=state, at_seconds=at_seconds)
 
 
 def test_every_decision_cites_a_manifest_sentence() -> None:
@@ -328,6 +328,45 @@ def test_commit_status_not_in_the_stream_gets_a_bounded_refresh() -> None:
     )
 
     assert decide(transcript) == (RECONCILE, STATUS_REFRESH, CONTINUE)
+
+
+def test_commit_status_refresh_is_rate_limited_to_each_minute() -> None:
+    """Two pending reads one second apart produce only one status refresh."""
+    status = Check(name="legacy-status", status="in_progress")
+    state = _state(checks=(_check(), status), commit_status_pending=True)
+    transcript = Transcript(
+        checkpoints=(
+            _event(state, at_seconds=0),
+            _event(state, at_seconds=1),
+        ),
+    )
+
+    assert decide(transcript) == (
+        RECONCILE,
+        STATUS_REFRESH,
+        RECONCILE,
+        CONTINUE,
+    )
+
+
+def test_commit_status_refresh_resumes_after_sixty_seconds() -> None:
+    """A pending status is refreshed again once the interval has elapsed."""
+    status = Check(name="legacy-status", status="in_progress")
+    state = _state(checks=(_check(), status), commit_status_pending=True)
+    transcript = Transcript(
+        checkpoints=(
+            _event(state, at_seconds=0),
+            _event(state, at_seconds=60),
+        ),
+    )
+
+    assert decide(transcript) == (
+        RECONCILE,
+        STATUS_REFRESH,
+        RECONCILE,
+        STATUS_REFRESH,
+        CONTINUE,
+    )
 
 
 def test_rate_limit_longer_than_the_budget_is_incomplete() -> None:

@@ -118,6 +118,7 @@ class Checkpoint:
 
     kind: str
     state: LiveState
+    at_seconds: int = 0
 
 
 @dataclass(frozen=True)
@@ -169,11 +170,16 @@ def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
     decisions: list[str] = []
     expected_head = transcript.initial_head
     expected_base = transcript.initial_base
+    last_status_refresh: int | None = None
     for checkpoint in transcript.checkpoints:
         state = checkpoint.state
         decisions.append(RECONCILE)
-        if state.commit_status_pending:
+        if state.commit_status_pending and (
+            last_status_refresh is None
+            or checkpoint.at_seconds - last_status_refresh >= 60
+        ):
             decisions.append(STATUS_REFRESH)
+            last_status_refresh = checkpoint.at_seconds
         if state.head != expected_head or state.base != expected_base:
             decisions.append(SUPERSEDE)
             expected_head = state.head
