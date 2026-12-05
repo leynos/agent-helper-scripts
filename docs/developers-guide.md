@@ -1442,14 +1442,16 @@ reviewed with particular scrutiny for non-code content and for constants and
 literals, using the procedure in "Scrutinize non-code content and constants".
 The ordering is operational: merges and cherry-picks run with `--no-commit` so
 the staged result is reviewed and gated before it is recorded, a rebase replays
-on a detached `HEAD` with the full gate as its `--exec` step and moves the
-branch with a compare-and-swap `git update-ref` only after every replayed
-commit has passed (the skill's "Gate a rebase before the branch moves"
-procedure, executed by `tests/test_weave_review_commands.py`), and executable
-gate steps for untrusted changes run in an isolated, credential-free checkout.
-The review helper `changed_lines` is extracted from `SKILL.md` and executed by
-`tests/test_weave_review_commands.py`. The skill tests assert these
-requirements, so reword them only with the tests.
+on a detached `HEAD` with the full gate and a per-replay review stop as its
+`--exec` step (untrusted changes run the same procedure in an isolated,
+credential-free checkout, and unattended work needs an exclusively owned linked
+worktree) and moves the branch with a compare-and-swap `git update-ref` only
+after every replayed commit has passed (the skill's "Gate a rebase before the
+branch moves" procedure, executed by `tests/test_weave_review_commands.py`),
+and executable gate steps for untrusted changes run in an isolated,
+credential-free checkout. The review helper `changed_lines` is extracted from
+`SKILL.md` and executed by `tests/test_weave_review_commands.py`. The skill
+tests assert these requirements, so reword them only with the tests.
 
 ### Read-only primary checkout
 

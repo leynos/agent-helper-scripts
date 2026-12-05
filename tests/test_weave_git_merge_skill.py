@@ -156,14 +156,17 @@ def test_skill_guards_each_commit_in_a_multi_commit_rebase() -> None:
         "Do not rely solely on the full test suite after the final commit" in skill
     ), "the workflow must reject end-of-rebase-only validation"
     assert (
-        "Run a per-replay guard only on commits trusted to execute as the local user"
-        in _prose(skill)
+        "Run a per-replay guard directly only on commits trusted to execute as the "
+        "local user" in _prose(skill)
     ), (
         "`--exec` runs a replayed commit's build scripts as the local user, so "
-        "the guard must be limited to trusted commits"
+        "direct execution must be limited to trusted commits"
     )
-    assert "for an untrusted branch, omit `--exec`" in _prose(skill), (
-        "an untrusted replay must drop the guard rather than execute its code"
+    assert "keep the same per-replay gate and review stop" in _prose(skill), (
+        "an untrusted replay must keep its gate and run isolated, not drop it"
+    )
+    assert "for an untrusted branch, omit `--exec`" not in _prose(skill), (
+        "omitting the gate lets an unchecked replay feed the next one"
     )
 
 
@@ -507,7 +510,8 @@ def test_skill_gates_a_rebase_before_the_branch_moves() -> None:
     section = section.partition("\n## ")[0].partition("\nRun a per-replay guard")[0]
     for command in (
         "git switch --detach",
-        'git rebase --exec "$GATE" "$TARGET" || exit 1',
+        'git rebase --exec "$GATE && bash $REVIEW" "$TARGET" || exit 1',
+        "review stop: replay $n applied a change that differs",
         'git update-ref -m',
         '"refs/heads/$BRANCH" "$CANDIDATE" "$OLD_HEAD"',
         "git push --force-with-lease",
@@ -518,6 +522,20 @@ def test_skill_gates_a_rebase_before_the_branch_moves() -> None:
     assert "no commit that failed the gate is reachable from the real branch" in (
         section_prose
     ), "the guaranteed invariant must be stated"
+
+
+def test_skill_requires_exclusive_worktree_ownership_and_location_checks() -> None:
+    """Ownership is exclusive, and a matching comparison never proves placement."""
+    _, skill = _skill_frontmatter()
+    prose = _prose(skill)
+
+    assert "exclusively owned linked worktree" in prose
+    assert "not serialization" in prose, "fingerprinting must not be oversold"
+    assert "A match therefore never proves placement" in prose
+    assert "whether or not the comparison matched" in prose, (
+        "the location-aware read is required even when the helper matches"
+    )
+    assert "review stop" in prose, "each replay needs a review stop"
 
 
 def test_skill_scrutinizes_non_code_content_and_constants() -> None:
@@ -635,10 +653,11 @@ def test_skill_keeps_operation_specific_global_fallbacks() -> None:
         "an --onto replay must keep its recorded boundary and its per-commit guard"
     )
     assert (
-        "Carry an original `--exec` guard forward only when the replayed "
-        "commits are trusted to execute as the local user" in _prose(skill)
-    ), "a retry must reapply the same trust condition as the first attempt"
-    assert "its guard only for" in skill, (
+        "Carry an original `--exec` guard forward unchanged; for replayed commits "
+        "that are not trusted to execute as the local user, run the retry, guard "
+        "included, in an isolated checkout" in _prose(skill)
+    ), "a retry must keep the guard and apply the same trust condition"
+    assert "keeps its recorded boundaries and its guard" in skill, (
         "the --onto example must qualify its guard in place"
     )
     assert "every continuation starts a new merge" in _prose(skill), (

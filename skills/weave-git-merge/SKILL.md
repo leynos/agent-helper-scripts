@@ -119,9 +119,10 @@ the baseline.
 
 ## Establish the operation and evidence boundary
 
-Perform unattended merge and rebase work in a linked worktree. Treat the
-primary checkout as a read-only coordination anchor: do not use it as a
-scratch, formatting, conflict-repair, or rebase surface.
+Perform unattended merge and rebase work in an exclusively owned linked
+worktree: no other actor may edit, stage, or run Git operations in it while the
+operation runs. Treat the primary checkout as a read-only coordination anchor:
+do not use it as a scratch, formatting, conflict-repair, or rebase surface.
 
 Before a rebase or merge, record the candidate and target identities before any
 history rewrite:
@@ -214,13 +215,16 @@ does not edit the repository's attribute files:
 git -c merge.conflictStyle=zdiff3 \
     -c merge.weave.driver='git merge-file --zdiff3 --marker-size=%L %A %O %B' \
     -c merge.weave.recursive=text \
-    rebase --exec 'cargo check --workspace' "$TARGET"
+        rebase --exec "$GATE" "$TARGET"
 ```
 
-Run `--exec` only on commits trusted to execute as the local user. The guard
-compiles the replayed tree, so a contributor's `build.rs` or test harness runs
-with the operator's credentials; for an untrusted branch, omit `--exec` and run
-the same checks after review in an isolated checkout.
+Run it on the detached candidate described in
+[Gate a rebase before the branch moves](#gate-a-rebase-before-the-branch-moves),
+not on the real branch. The per-replay gate executes the replayed tree, so a
+contributor's `build.rs` or test harness runs with the operator's credentials.
+For an untrusted branch, run the same per-replay gate, but inside an isolated
+checkout with no operator credentials; never drop the gate or run it in the
+operator's checkout.
 
 `-c merge.weave.recursive=text` names the driver Git uses to build virtual
 ancestors in a criss-cross merge, and that name resolves like any other. A host
@@ -388,9 +392,13 @@ pre-existing conflicted stage exactly.
 
 ## Merge or rebase with observable driver output
 
-Run the ordinary Git operation. During a rebase, remember that Git's labels and
-the human meaning of “ours” and “theirs” are easy to misread. Reason from the
-desired rebased result and inspect the stage blobs when provenance matters.
+Run the ordinary Git operation, arranged as the top of this skill requires: a
+merge or cherry-pick with `--no-commit`, and a rebase through
+[the gated procedure](#gate-a-rebase-before-the-branch-moves), so the examples
+below that name `$GATE` run on its detached candidate. During a rebase,
+remember that Git's labels and the human meaning of “ours” and “theirs” are
+easy to misread. Reason from the desired rebased result and inspect the stage
+blobs when provenance matters.
 
 Never discard driver stderr. A line such as
 `weave: 5 entities auto-resolved (conflict confidence)` identifies a file or
@@ -405,7 +413,7 @@ override command-scoped rather than exporting it across an agent session:
 
 ```bash
 WEAVE_STDERR=$(mktemp -t weave-rebase.stderr.XXXXXX) || exit 1
-env WEAVE_EVENT=1 git rebase origin/main 2>"$WEAVE_STDERR"
+env WEAVE_EVENT=1 git rebase --exec "$GATE" "$TARGET" 2>"$WEAVE_STDERR"
 REBASE_STATUS=$?
 cat -- "$WEAVE_STDERR" >&2
 
@@ -530,28 +538,58 @@ untouched, and move the branch only once every commit has passed:
 ```bash
 BRANCH=$(git symbolic-ref --short HEAD) || exit 1
 OLD_HEAD=$(git rev-parse HEAD)
+# BRANCH_BASE is the accepted replay boundary; export the helper from the scrutiny
+# section so the review step can use it.
+export BRANCH_BASE OLD_HEAD TARGET
+export -f changed_lines
+REVIEW=$(mktemp -t weave-replay-review.XXXXXX) || exit 1
+cat > "$REVIEW" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+n=$(git rev-list --count "$TARGET"..HEAD)
+original=$(git rev-list --reverse "$BRANCH_BASE..$OLD_HEAD" | sed -n "${n}p")
+[ -n "$original" ] || { echo 'review: cannot map the replayed commit' >&2; exit 1; }
+intent=$(changed_lines "$original^" "$original")
+applied=$(changed_lines HEAD^ HEAD)
+if [ "$intent" != "$applied" ]; then
+  echo "review stop: replay $n applied a change that differs from $original" >&2
+    diff <(printf '%s\n' "$intent") <(printf '%s\n' "$applied") >&2
+  exit 1
+fi
+SH
 git switch --detach "$OLD_HEAD"
 # GATE is the repository's full commit gate, for example 'make check-fmt lint test'.
-git rebase --exec "$GATE" "$TARGET" || exit 1
+git rebase --exec "$GATE && bash $REVIEW" "$TARGET" || exit 1
 CANDIDATE=$(git rev-parse HEAD)
-git update-ref -m 'weave rebase: every commit gated' \
+git update-ref -m 'weave rebase: every commit gated and reviewed' \
   "refs/heads/$BRANCH" "$CANDIDATE" "$OLD_HEAD" && git switch "$BRANCH"
 ```
 
-A failing `--exec` step stops the rebase, so the next replay never builds on an
-unchecked commit, and `git update-ref` with the old value fails if the branch
-moved meanwhile, which is a lease on the local ref. At a conflict stop, resolve,
-`git add`, run the gate by hand over the staged result, and then continue with
-the same `-c` overrides; the following `--exec` step gates the recorded commit
-again. Publish the result with `git push --force-with-lease`, naming the
-expected remote value. Review the semantic audit below against the final
-`HEAD`. For untrusted changes, run this whole procedure, gate included, in an
-isolated checkout with no operator credentials.
+Each replayed commit gets two checks before the next replay starts. The full
+gate runs over it, and the review step compares the change the replay applied
+with the change its source commit made, using the same `changed_lines` helper
+as the scrutiny section. A difference is expected only where the target edited
+nearby, so it stops the rebase as a review stop: read the replayed commit's
+diff, the paths Weave reported as auto-resolved or settled by rule, and the
+non-code and literal hunks in it, write the explanation into the operation
+receipt, and only then run `git rebase --continue`. A replay that applied
+exactly its source commit's own change composed nothing new, so its remaining
+review is the one its author already did. A failing step stops the rebase, so
+the next replay never builds on an unchecked or unreviewed commit, and
+`git update-ref` with the old value fails if the branch moved meanwhile, which
+is a lease on the local ref. At a conflict stop, resolve, `git add`, run the
+gate and the review by hand over the staged result, and then continue with the
+same `-c` overrides. Publish the result with `git push --force-with-lease`,
+naming the expected remote value, and run the semantic audit below against the
+final `HEAD`. For untrusted changes, run this whole procedure, gate and review
+included, in an isolated checkout with no operator credentials.
 
-Run a per-replay guard only on commits trusted to execute as the local user.
-`--exec` runs in the replayed tree, so a contributor's `build.rs` or test
-harness executes with the operator's credentials; for an untrusted branch, omit
-`--exec` and run the same gate on the reviewed result in an isolated checkout.
+Run a per-replay guard directly only on commits trusted to execute as the local
+user. `--exec` runs in the replayed tree, so a contributor's `build.rs` or test
+harness executes with the operator's credentials. For an untrusted branch, keep
+the same per-replay gate and review stop, and run the whole procedure in an
+isolated checkout with no operator credentials; omitting the gate would let an
+unchecked replay feed the next one.
 
 For Python, for example:
 
@@ -580,8 +618,8 @@ event capture:
 ```bash
 WEAVE_STDERR=$(mktemp -t weave-rebase.stderr.XXXXXX) || exit 1
 env WEAVE_EVENT=1 git rebase \
-  --exec 'cargo check --workspace' \
-  origin/main 2>"$WEAVE_STDERR"
+  --exec "$GATE" \
+  "$TARGET" 2>"$WEAVE_STDERR"
 REBASE_STATUS=$?
 cat -- "$WEAVE_STDERR" >&2
 if [ ! -s "$WEAVE_STDERR" ] && [ "$REBASE_STATUS" -ne 0 ]; then
@@ -682,12 +720,18 @@ full:
 Record the operation inputs first (`BRANCH_BASE`, `OLD_HEAD`, `TARGET`, and,
 for a merge, `MERGE_BASE`), then compare what each side intended against what
 the result applied. The helper keeps file and hunk order and three lines of
-context around each change, so a change to one of two identical lines is
+context around each change, so a change to one of two nearby identical lines is
 distinguishable from a change to the other, and drops only the line numbers, so
 a pure shift compares equal. Context that differs is expected where the other
-side edited nearby. It runs no text-conversion command on repository content,
-and fails when Git does, so an invalid revision cannot read as an empty,
-identical diff:
+side edited nearby. It cannot place a change inside a run of identical lines
+longer than its context: edits at two positions in a run of sixteen identical
+lines produce the same output. A match therefore never proves placement. Read
+each changed hunk of the result with its line numbers
+(`git diff -U0 "$TARGET" HEAD -- <path>`, or `git diff --cached -U0` before
+commit) and confirm it lands where its side intended, whether or not the
+comparison matched. The helper runs no text-conversion command on repository
+content, and fails when Git does, so an invalid revision cannot read as an
+empty, identical diff:
 
 ```bash
 changed_lines() {
@@ -799,13 +843,16 @@ over whatever commit the ref names: usually zero files and
 verdict about an obsolete operation. The wrapper therefore stops on a
 `REBASE_HEAD` with no rebase state directory, and it fingerprints the `HEAD`,
 operation refs, index, and working tree around the checker so a verdict is
-discarded if anything moved. The unchecked sentences are explicit states, never
-a pass. Even a verdict of `OK` answers only its four questions: it cannot tell
-that a literal value, a version pin, a prose sentence, or a configuration entry
-came out wrong, and a file type with no Weave grammar receives no verdict
-beyond Git's own. Its closing sentence that re-reading the files "will not find
-anything this did not" is true of those four questions only. Confirm the scope
-before running it and fail closed on the sentence:
+discarded if anything moved. That is a tripwire, not serialization: it cannot
+see a change that was made and then reversed between its two snapshots, so
+exclusive ownership of the worktree remains the control. The unchecked
+sentences are explicit states, never a pass. Even a verdict of `OK` answers
+only its four questions: it cannot tell that a literal value, a version pin, a
+prose sentence, or a configuration entry came out wrong, and a file type with
+no Weave grammar receives no verdict beyond Git's own. Its closing sentence
+that re-reading the files "will not find anything this did not" is true of
+those four questions only. Confirm the scope before running it and fail closed
+on the sentence:
 
 ```bash
 GIT_DIR_REBASE=$(git rev-parse --git-path rebase-merge) || exit 1
@@ -997,11 +1044,11 @@ introduces, so it does not depend on inspecting a representative path. Repeat
 the original operation's arguments, including any `--onto` boundary, and add
 only the `-c` overrides: aborting an `--onto` replay and retrying with a plain
 `rebase "$TARGET"` can replay inherited parent commits. Carry an original
-`--exec` guard forward only when the replayed commits are trusted to execute as
-the local user, on the same condition as the first attempt; otherwise omit it
-and run the checks on the reviewed result. Confirm
-`git config --get-regexp '^merge\.text\.'` prints nothing before using the
-`merge.weave.recursive=text` override.
+`--exec` guard forward unchanged; for replayed commits that are not trusted to
+execute as the local user, run the retry, guard included, in an isolated
+checkout with no operator credentials, on the same condition as the first
+attempt. Confirm `git config --get-regexp '^merge\.text\.'` prints nothing
+before using the `merge.weave.recursive=text` override.
 
 ```bash
 # Only after recovery evidence is verified. Use the abort for an interrupted
@@ -1015,8 +1062,8 @@ git -c merge.conflictStyle=zdiff3 \
     -c merge.weave.recursive=text \
     rebase "$TARGET"
 
-# An --onto replay keeps its recorded boundaries, and its guard only for
-# commits trusted to execute as the local user:
+# An --onto replay keeps its recorded boundaries and its guard; untrusted
+# commits run the whole retry in an isolated checkout:
 git -c merge.conflictStyle=zdiff3 \
     -c merge.weave.driver='git merge-file --zdiff3 --marker-size=%L %A %O %B' \
     -c merge.weave.recursive=text \

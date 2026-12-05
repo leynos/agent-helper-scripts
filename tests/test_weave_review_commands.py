@@ -191,28 +191,33 @@ def _documented_rebase_gate() -> str:
     return blocks[0]
 
 
-def _gated_rebase_fixture(repository: Path) -> tuple[str, str]:
-    """Add a two-commit feature branch and a diverged main; return OLD_HEAD, TARGET."""
+def _gated_rebase_fixture(repository: Path, *, collide: bool = False) -> dict[str, str]:
+    """Add a two-commit feature branch and a diverged main; return the inputs."""
+    branch_base = _git(repository, "rev-parse", "HEAD")
     _git(repository, "checkout", "-q", "-b", "feat")
-    for name in ("g1", "g2"):
-        (repository / name).write_text(f"{name}\n", encoding="utf-8")
-        _commit(repository, name)
+    (repository / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+    _commit(repository, "edit a")
+    (repository / "g2").write_text("g2\n", encoding="utf-8")
+    _commit(repository, "add g2")
     old_head = _git(repository, "rev-parse", "HEAD")
     _git(repository, "checkout", "-q", "main")
+    if collide:
+        (repository / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
     (repository / "m").write_text("m\n", encoding="utf-8")
     target = _commit(repository, "main moves")
     _git(repository, "checkout", "-q", "feat")
-    return old_head, target
+    return {"BRANCH_BASE": branch_base, "OLD_HEAD": old_head, "TARGET": target}
 
 
 def _run_gated_rebase(
-    repository: Path, gate: str, target: str
+    repository: Path, gate: str, inputs: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
     """Run the documented procedure with `gate` as the repository's full gate."""
+    script = f"{_documented_helper()}\n{_documented_rebase_gate()}"
     return subprocess.run(  # noqa: S603 - fixed interpreter, documented script.
-        [BASH, "-c", _documented_rebase_gate()],
+        [BASH, "-c", script],
         cwd=repository,
-        env=_env() | {"GATE": gate, "TARGET": target},
+        env=_env() | {"GATE": gate} | inputs,
         text=True,
         capture_output=True,
         check=False,
@@ -225,12 +230,12 @@ def test_gated_rebase_leaves_the_branch_alone_when_a_commit_fails(
     repository: Path,
 ) -> None:
     """A failing gate on any replayed commit stops the rebase and keeps the branch."""
-    old_head, target = _gated_rebase_fixture(repository)
+    inputs = _gated_rebase_fixture(repository)
 
-    result = _run_gated_rebase(repository, "test ! -e g2", target)
+    result = _run_gated_rebase(repository, "test ! -e g2", inputs)
 
     assert result.returncode != 0, "the failing commit must stop the procedure"
-    assert _git(repository, "rev-parse", "feat") == old_head, (
+    assert _git(repository, "rev-parse", "feat") == inputs["OLD_HEAD"], (
         "the real branch must not move while any replayed commit is ungated"
     )
 
@@ -238,17 +243,32 @@ def test_gated_rebase_leaves_the_branch_alone_when_a_commit_fails(
 def test_gated_rebase_moves_the_branch_after_every_commit_passes(
     repository: Path,
 ) -> None:
-    """Every replayed commit is gated, then the branch moves to the result."""
-    old_head, target = _gated_rebase_fixture(repository)
+    """Every replayed commit is gated and reviewed, then the branch moves."""
+    inputs = _gated_rebase_fixture(repository)
     log = repository.parent / "gate.log"
 
-    result = _run_gated_rebase(repository, f"ls >> {log}", target)
+    result = _run_gated_rebase(repository, f"echo gated >> {log}", inputs)
 
     assert result.returncode == 0, result.stderr
-    assert _git(repository, "rev-parse", "feat") != old_head
-    _git(repository, "merge-base", "--is-ancestor", target, "feat")
-    assert log.read_text(encoding="utf-8").count("g1") >= 2, (
+    assert _git(repository, "rev-parse", "feat") != inputs["OLD_HEAD"]
+    _git(repository, "merge-base", "--is-ancestor", inputs["TARGET"], "feat")
+    assert log.read_text(encoding="utf-8").count("gated") == 2, (
         "the gate must have run once per replayed commit"
+    )
+
+
+def test_gated_rebase_stops_for_review_when_a_replay_differs_from_its_commit(
+    repository: Path,
+) -> None:
+    """A replay whose applied change differs from its source commit is reviewed."""
+    inputs = _gated_rebase_fixture(repository, collide=True)
+
+    result = _run_gated_rebase(repository, "true", inputs)
+
+    assert result.returncode != 0, "a differing replay must stop for review"
+    assert "review stop" in result.stderr, "the stop must say it is a review stop"
+    assert _git(repository, "rev-parse", "feat") == inputs["OLD_HEAD"], (
+        "the real branch must not move past an unreviewed replay"
     )
 
 
@@ -271,3 +291,23 @@ def test_changed_lines_never_runs_a_textconv_command(
 
     assert result.returncode == 0
     assert not marker.exists(), "textconv must be disabled for the audit"
+
+
+def test_changed_lines_cannot_place_an_edit_in_a_long_identical_run(
+    repository: Path,
+) -> None:
+    """Document the limit: a match never proves placement."""
+    run = ["x"] * 16
+    (repository / "a.txt").write_text("\n".join(run) + "\n", encoding="utf-8")
+    base = _commit(repository, "run of sixteen")
+    outputs = []
+    for index in (6, 9):
+        edited = run.copy()
+        edited[index] = "y"
+        _git(repository, "checkout", "-q", "-B", f"run{index}", base)
+        (repository / "a.txt").write_text("\n".join(edited) + "\n", encoding="utf-8")
+        outputs.append(_changed_lines(repository, base, _commit(repository, "edit")))
+
+    assert outputs[0].stdout == outputs[1].stdout, (
+        "the skill documents that matching output does not prove placement"
+    )
