@@ -167,55 +167,75 @@ def load_tested_examples(
     seen_at: dict[str, int] = {}
 
     index = 0
-    total = len(lines)
-    while index < total:
-        fence_match = _FENCE_OPEN_RE.match(lines[index])
-        if fence_match is None:
-            index += 1
+    while index < len(lines):
+        example, index = _read_example(lines, index, path)
+        if example is None:
             continue
 
-        fence_line = index + 1
-        fence = fence_match.group("fence")
-        language = fence_match.group("language")
-        marker = _marker_before(lines, index, path, fence_line)
-
-        body_lines, body_end_index = _read_fence_body(
-            lines, index, fence, path, fence_line
-        )
-
-        if language in NON_EXECUTABLE_LANGUAGES:
-            index = body_end_index + 1
-            continue
-
-        if marker is None:
-            raise TestedExampleError(
-                f"{path}:{fence_line}: executable fence (language "
-                f"{language!r}) is missing a `tested-example` marker "
-                "or an `illustrative-example` marker immediately before it"
-            )
-
-        marker_identifier, reason = marker
-        first_seen = seen_at.get(marker_identifier)
+        first_seen = seen_at.get(example.identifier)
         if first_seen is not None:
             raise TestedExampleError(
-                f"{path}:{fence_line}: duplicate tested-example identifier "
-                f"{marker_identifier!r} (first used at line {first_seen})"
+                f"{path}:{example.line}: duplicate tested-example identifier "
+                f"{example.identifier!r} (first used at line {first_seen})"
             )
-        seen_at[marker_identifier] = fence_line
+        seen_at[example.identifier] = example.line
 
-        if reason is None or include_illustrative:
-            examples.append(
-                TestedExample(
-                    identifier=marker_identifier,
-                    language=language,
-                    body="\n".join(body_lines),
-                    line=fence_line,
-                    reason=reason,
-                )
-            )
-        index = body_end_index + 1
+        if example.reason is None or include_illustrative:
+            examples.append(example)
 
     return examples
+
+
+def _read_example(
+    lines: list[str], index: int, path: Path
+) -> tuple[TestedExample | None, int]:
+    """Read the line at ``index`` and return its example, if any, and the next index.
+
+    Plain prose advances one line. A fence advances past its body, and is
+    returned only when it is executable and carries a marker.
+    """
+    fence_match = _FENCE_OPEN_RE.match(lines[index])
+    if fence_match is None:
+        return None, index + 1
+
+    fence_line = index + 1
+    fence = fence_match.group("fence")
+    language = fence_match.group("language")
+    marker = _marker_before(lines, index, path, fence_line)
+
+    body_lines, body_end_index = _read_fence_body(lines, index, fence, path)
+    next_index = body_end_index + 1
+
+    if language in NON_EXECUTABLE_LANGUAGES:
+        return None, next_index
+
+    identifier, reason = _require_marker(marker, path, fence_line, language)
+    return (
+        TestedExample(
+            identifier=identifier,
+            language=language,
+            body="\n".join(body_lines),
+            line=fence_line,
+            reason=reason,
+        ),
+        next_index,
+    )
+
+
+def _require_marker(
+    marker: tuple[str, str | None] | None,
+    path: Path,
+    fence_line: int,
+    language: str,
+) -> tuple[str, str | None]:
+    """Return an executable fence's marker, or raise naming the fence."""
+    if marker is not None:
+        return marker
+    raise TestedExampleError(
+        f"{path}:{fence_line}: executable fence (language "
+        f"{language!r}) is missing a `tested-example` marker "
+        "or an `illustrative-example` marker immediately before it"
+    )
 
 
 def _marker_before(
@@ -227,18 +247,34 @@ def _marker_before(
     line = lines[fence_index - 1]
     illustrative = _ILLUSTRATIVE_MARKER_RE.match(line)
     if illustrative is not None:
-        identifier, _, reason = illustrative.group("content").partition("|")
-        if not identifier.strip() or not reason.strip():
-            raise TestedExampleError(
-                f"{path}:{fence_line}: `illustrative-example` marker "
-                "requires an identifier and a reason"
-            )
-        return identifier.strip(), reason.strip()
+        return _parse_illustrative_marker(illustrative, path, fence_line)
 
     tested = _MARKER_RE.match(line)
     if tested is None:
         return None
-    identifier = tested.group("identifier")
+    return _parse_tested_marker(tested, path, fence_line)
+
+
+def _parse_illustrative_marker(
+    match: re.Match[str], path: Path, fence_line: int
+) -> tuple[str, str]:
+    """Return an illustrative marker's identifier and required reason."""
+    identifier, _, reason = match.group("content").partition("|")
+    identifier = identifier.strip()
+    reason = reason.strip()
+    if not identifier or not reason:
+        raise TestedExampleError(
+            f"{path}:{fence_line}: `illustrative-example` marker "
+            "requires an identifier and a reason"
+        )
+    return identifier, reason
+
+
+def _parse_tested_marker(
+    match: re.Match[str], path: Path, fence_line: int
+) -> tuple[str, None]:
+    """Return a tested marker's identifier when it is nonempty."""
+    identifier = match.group("identifier")
     if not identifier:
         raise TestedExampleError(
             f"{path}:{fence_line}: `tested-example` marker has no identifier"
@@ -247,7 +283,7 @@ def _marker_before(
 
 
 def _read_fence_body(
-    lines: list[str], fence_index: int, fence: str, path: Path, fence_line: int
+    lines: list[str], fence_index: int, fence: str, path: Path
 ) -> tuple[list[str], int]:
     """Return a fence's body lines and the index of its closing line.
 
@@ -258,8 +294,9 @@ def _read_fence_body(
 
     Raises when the fence is never closed before the document ends.
     """
+    fence_line = fence_index + 1
     close_re = _fence_close_pattern(fence)
-    cursor = fence_index + 1
+    cursor = fence_line
     total = len(lines)
     while cursor < total:
         if close_re.match(lines[cursor]):
