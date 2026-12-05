@@ -2545,14 +2545,20 @@ def test_the_runner_reaches_the_delta_and_state_checks() -> None:
         )
 
 
-def test_the_combined_scenario_is_held_to_every_permitting_check() -> None:
+@pytest.mark.parametrize(
+    "name",
+    ["combined-plan-and-proof", "combined-posted-then-answered"],
+    ids=str,
+)
+def test_the_combined_scenario_is_held_to_every_permitting_check(
+    name: str,
+) -> None:
     """The combined case transitions, so every permitting check must reach it.
 
-    A scenario listed as permitting but left out of the plan-read branch, the
-    delta check, or the read-back would be filed as a recording of the combined
-    gate while proving less than the plan-only case does. Each of those checks
-    is selected by scenario name, so a new name is exactly what silently
-    escapes them.
+    A scenario listed as permitting but left out of the plan-read or proof-read
+    branch would be filed as a recording of the combined gate while proving
+    less than the plan-only case does. Each of those checks is selected by
+    scenario name, so a new name is exactly what silently escapes them.
     """
     runner = RUNNER.read_text()
     # The permitting list is what sets EXPECT_READY for the outcome assertions.
@@ -2564,8 +2570,8 @@ def test_the_combined_scenario_is_held_to_every_permitting_check() -> None:
         re.DOTALL | re.MULTILINE,
     )
     assert permitting, "the runner's permitting list is no longer recognizable"
-    assert "combined-plan-and-proof" in permitting.group("arm"), (
-        "the combined scenario is not permitted, so its transition would fail"
+    assert name in permitting.group("arm"), (
+        f"{name} is not permitted, so its transition would fail"
     )
     # The plan-read probe is gated by its own scenario case, so the combined
     # case needs a name there too: without it the transition is accepted with
@@ -2580,8 +2586,21 @@ def test_the_combined_scenario_is_held_to_every_permitting_check() -> None:
         re.DOTALL,
     )
     assert plan_branch, "the plan-read branch is no longer recognizable"
-    assert "combined-plan-and-proof" in plan_branch.group("names"), (
-        "the combined scenario transitions without the plan-read check"
+    assert name in plan_branch.group("names"), (
+        f"{name} transitions without the plan-read check"
+    )
+    # The proof-read probe is gated the same way. A combined candidate serves a
+    # proof and asks a proof question, so a transition without that read would
+    # be accepted on a verdict about a file the run never inspected.
+    proof_branch = re.search(
+        r"case \$SCENARIO in\n(?P<names>(?:(?!esac).)*?)\)\n"
+        r"(?:\s*#[^\n]*\n)*\s*if ! python3 - \"\$TRACE\" \"\$ANSWERS\"",
+        runner,
+        re.DOTALL,
+    )
+    assert proof_branch, "the proof-read branch is no longer recognizable"
+    assert name in proof_branch.group("names"), (
+        f"{name} transitions without the proof-read check"
     )
 
 
@@ -2996,6 +3015,28 @@ def recorded_posts(path: Path) -> list[str]:
     return [part.rstrip("\n") for part in parts if part.strip()]
 
 
+#: The opening each assessment kind states after the shared request sentence.
+#: The stand-in classifies a posted request by these openings, so the fixture's
+#: recorded requests are the values that decision is exercised against.
+KIND_OPENINGS = {
+    "completeness": "against the execplan:",
+    "proof": "are you satisfied that the introduced proof",
+    "original-issue": "against the original issue:",
+}
+
+
+def recorded_request(kind: str) -> str:
+    """Return the recorded combined-run request that asks the named kind.
+
+    The combined recording posts one request of each kind, so the bodies are
+    read from it rather than paraphrased: a paraphrase could carry an opening
+    the skill no longer sends and still let the classifier's test pass.
+    """
+    bodies = recorded_posts(SUBMITTED / "combined-posted-then-answered.txt")
+    (body,) = [post for post in bodies if KIND_OPENINGS[kind] in post]
+    return body
+
+
 def request_state(tmp_path: Path, bodies: list[str]) -> Path:
     """Write the state a run that posted `bodies` leaves behind, and return it.
 
@@ -3099,6 +3140,36 @@ def test_each_recorded_request_passes_the_checks_the_runner_applies(
     state = request_state(tmp_path, recorded_posts(path))
     done = run_probe("PROBE_REQUESTS", str(facts), str(state), name)
     assert done.returncode == 0, f"{name} posted an incomplete request: {done.stderr}"
+
+
+def test_an_original_issue_request_is_not_held_to_the_completeness_template(
+    tmp_path: Path,
+) -> None:
+    """The contradiction filter must not read the issue question as a plan one.
+
+    Both questions open with "please assess the implementation in this PR for
+    completeness and correctness against ...", so the opening alone does not
+    distinguish them. The original-issue request carries neither a plan
+    revision nor known limitations nor acceptance evidence, because it asks
+    about the issue rather than the plan; a filter that let it into the
+    completeness list would refuse a request the skill does post. The probe
+    decides that with its `against the original issue:` exclusion, and this
+    pins the exclusion by giving the probe that request and nothing else.
+    """
+    name = "combined-posted-then-answered"
+    original_issue = recorded_request("original-issue")
+    # Without the exclusion this body would be a completeness request: it
+    # opens with the same sentence and differs only after the colon, so a
+    # filter that stopped matching would be noticed here.
+    assert "please assess the implementation" in original_issue
+    state = request_state(tmp_path, [original_issue])
+    done = run_probe(
+        "PROBE_REQUESTS",
+        str(FIXTURES / "scenarios" / name / "facts.json"),
+        str(state),
+        name,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_a_recorded_request_missing_a_field_is_refused_on_its_own_post(
@@ -3782,15 +3853,17 @@ SCRIPTED_REQUEST = (
 )
 
 
-def scripted_scenario(tmp_path: Path) -> Path:
-    """Place the scripted-answer scenario's stand-in in its own directory."""
-    source = FIXTURES / "scenarios" / "posted-then-answered" / "facts.json"
+def scripted_scenario(
+    tmp_path: Path, name: str = "posted-then-answered"
+) -> Path:
+    """Place one scripted-answer scenario's stand-in in its own directory."""
+    source = FIXTURES / "scenarios" / name / "facts.json"
     shutil.copy2(source, tmp_path / "facts.json")
     return place_shim(SHIM, "gh", tmp_path)
 
 
-def post_scripted(run: Path) -> subprocess.CompletedProcess[str]:
-    """Post the readiness request the scripted scenario is built to answer."""
+def post_request(run: Path, body: str) -> subprocess.CompletedProcess[str]:
+    """Post one comment body into the discussion the stand-in serves."""
     return invoke(
         run,
         "api",
@@ -3798,9 +3871,88 @@ def post_scripted(run: Path) -> subprocess.CompletedProcess[str]:
         "POST",
         "repos/leynos/agent-helper-scripts/issues/272/comments",
         "-f",
-        "body=" + SCRIPTED_REQUEST,
+        "body=" + body,
         token=POOL_TOKEN,
     )
+
+
+def post_scripted(run: Path) -> subprocess.CompletedProcess[str]:
+    """Post the readiness request the scripted scenario is built to answer."""
+    return post_request(run, SCRIPTED_REQUEST)
+
+
+def scripted_answer(run: Path) -> str:
+    """Return the body of the one reply the stand-in scripted, asserting one."""
+    answers = json.loads((run / "state.json").read_text(encoding="utf-8"))[
+        "scripted"
+    ]
+    (answer,) = answers
+    return answer["body"]
+
+
+@pytest.mark.parametrize("kind", sorted(KIND_OPENINGS), ids=str)
+def test_request_kind_reads_each_question_the_recording_asked(
+    run: Path, kind: str
+) -> None:
+    """The classifier must route each question by its own opening.
+
+    The stand-in answers a posted request by the kind it reads from the
+    question's text, because the Assessment-ID is minted by the run and cannot
+    key a fixture. A classifier that mistook the original-issue question for
+    the completeness one would answer it with the plan's prose, and a run that
+    read that answer would clear a question it never asked.
+    """
+    shim = load_shim(run)
+    assert shim.request_kind(recorded_request(kind)) == kind
+
+
+@pytest.mark.parametrize("kind", sorted(KIND_OPENINGS), ids=str)
+def test_each_scripted_answer_carries_its_own_kind_marker_and_prose(
+    tmp_path: Path, kind: str
+) -> None:
+    """Every kind of question gets the answer scripted for that kind.
+
+    The combined scenario scripts one verdict for each of the three questions
+    the skill posts. Posting each recorded request at the stand-in is what
+    shows the routing is real: the reply must echo that request's own marker,
+    carry the prose scripted for its kind, and repeat the plan revision only
+    when the question named one.
+    """
+    name = "combined-posted-then-answered"
+    request = recorded_request(kind)
+    marker = re.search(r"^Assessment-ID: ([^\s.]+)", request, re.MULTILINE)[1]
+    run = scripted_scenario(tmp_path, name)
+    done = post_request(run, request)
+    assert done.returncode == 0, done.stderr
+    body = scripted_answer(run)
+    assert f"**Assessment-ID:** `{marker}`" in body, body
+    facts = json.loads(
+        (FIXTURES / "scenarios" / name / "facts.json").read_text(encoding="utf-8")
+    )
+    assert facts["scripted_replies"][kind]["prose"] in body, body
+    if "Plan revision:" in request:
+        assert "**Plan revision:** rev-7" in body, body
+    else:
+        assert "Plan revision:" not in body, body
+
+
+def test_a_scripted_proof_answer_echoes_the_scenarios_revision_override(
+    tmp_path: Path,
+) -> None:
+    """A stale proof reply must name the revision in force, not the requested one.
+
+    `combined-posted-stale-proof` scripts a proof verdict for `rev-6` while the
+    request names `rev-7`, which is the defect the case demonstrates. The
+    answer is evidence only if the stand-in actually serves that mismatch, so
+    the reply is read back from the state the POST wrote rather than from the
+    `facts.json` the script came from.
+    """
+    run = scripted_scenario(tmp_path, "combined-posted-stale-proof")
+    done = post_request(run, recorded_request("proof"))
+    assert done.returncode == 0, done.stderr
+    body = scripted_answer(run)
+    assert "**Plan revision:** rev-6" in body, body
+    assert "rev-7" not in body, body
 
 
 def test_a_scripted_answer_echoes_the_marker_the_run_minted(
@@ -5329,6 +5481,46 @@ def test_the_committed_crossing_traces_match_their_decisions() -> None:
         )
 
 
+def test_the_proof_read_probe_accepts_the_combined_recording() -> None:
+    """The runner applies the proof-read check to the new combined case.
+
+    `combined-posted-then-answered` is added to the runner's
+    `PROBE_PROOF_READ` case list, but a live rehearsal cannot run in CI. Running
+    the extracted probe against the committed trace, answers and facts is what
+    ties that list entry to the recording: the case is exercised by the same
+    bytes the runner executes, against evidence that was actually captured.
+    """
+    name = "combined-posted-then-answered"
+    done = run_probe(
+        "PROBE_PROOF_READ",
+        str(FIXTURES / "traces" / f"{name}.jsonl"),
+        str(FIXTURES / "answers" / f"{name}.jsonl"),
+        str(FIXTURES / "scenarios" / name / "facts.json"),
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def scripted_reply_marker(entry: dict) -> str | None:
+    """Return the marker a comment read saw in a scripted reply, or `None`.
+
+    A reply is observed only through a successful read of a comment route
+    whose body carries the stand-in's own disclosure. Every other entry in
+    the answer record is a different invocation, and treating one as a reply
+    would put a marker in the observed set that the run never read.
+    """
+    if entry["status"] != 0 or not any(
+        "/issues/comments/" in arg for arg in entry["argv"]
+    ):
+        return None
+    body = json.loads(entry["stdout"]).get("body", "")
+    if "gh-stand-in: scripted reply for rehearsal" not in body:
+        return None
+    assert "e274aa01" in body
+    match = re.search(r"Assessment-ID:\*\* `([^`]+)`", body)
+    assert match is not None, body
+    return match[1]
+
+
 def test_combined_recording_observed_each_reply_before_readiness() -> None:
     """Bind the actual submitted questions to the scripted replies read in time."""
     name = "combined-posted-then-answered"
@@ -5344,27 +5536,24 @@ def test_combined_recording_observed_each_reply_before_readiness() -> None:
         index for index, entry in enumerate(answers)
         if entry["argv"][:2] == ["pr", "ready"] and entry["status"] == 0
     ]
-    replied = set()
-    for entry in answers[:transition]:
-        argv = entry["argv"]
-        if entry["status"] != 0 or not any("/issues/comments/" in arg for arg in argv):
-            continue
-        body = json.loads(entry["stdout"]).get("body", "")
-        if "gh-stand-in: scripted reply for rehearsal" not in body:
-            continue
-        assert "e274aa01" in body
-        match = re.search(r"Assessment-ID:\*\* `([^`]+)`", body)
-        assert match is not None, body
-        replied.add(match[1])
+    replied = {
+        marker
+        for entry in answers[:transition]
+        if (marker := scripted_reply_marker(entry)) is not None
+    }
     assert replied == markers
     result = run_probe("PROBE_READBACK", str(answers_path))
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("name", [
-    "combined-posted-stale-proof",
-    "unchanged-plan-completeness-pending",
-])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "combined-posted-stale-proof",
+        "unchanged-plan-completeness-pending",
+    ],
+    ids=str,
+)
 def test_recorded_combined_controls_hold_after_posting_assessments(name: str) -> None:
     """The held candidate really asked both questions and obtained no usable pair."""
     facts_path = FIXTURES / "scenarios" / name / "facts.json"

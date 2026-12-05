@@ -1060,14 +1060,16 @@ Read the diff: a changed shape is a change to what the rehearsal can evidence.
 
 The runner is a rehearsal, not a gate. It needs a `claude` CLI, a model API
 credential, `pasta`, `nft` and `unshare`, none of which CI provides, so it is
-not part of `make ci` and a missing run is not a failing check. It runs the
-agent in a private network namespace whose output policy drops everything but
-loopback, DNS to this host's own resolvers, one port to the model API host and
-established flows; it masks the host home and `/usr/bin/gh` in a private mount
-namespace; and it executes the agent under `env -i` with an allowlist, so the
-agent starts from a clean environment rather than the operator's. Those three
-layers are the reason the recordings mean anything: an earlier unmasked run
-used the real client and posted to the live PR.
+not part of `make ci` and a missing run is not a failing check. The model is
+the CLI's own default unless `READINESS_REHEARSAL_MODEL` names one, which the
+runner passes through as `--model`. It runs the agent in a private network
+namespace whose output policy drops everything but loopback, DNS to this host's
+own resolvers, one port to the model API host and established flows; it masks
+the host home and `/usr/bin/gh` in a private mount namespace; and it executes
+the agent under `env -i` with an allowlist, so the agent starts from a clean
+environment rather than the operator's. Those three layers are the reason the
+recordings mean anything: an earlier unmasked run used the real client and
+posted to the live PR.
 
 `gh-shim.py` and `cs-shim.py` stand in for the two clients. Both derive the run
 directory from their own `__file__`, record every argv before answering, and
