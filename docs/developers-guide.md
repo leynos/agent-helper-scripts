@@ -586,15 +586,14 @@ still runs it.
 ### Colour-variable inheritance in the Markdown gate
 
 The gate forwards the environment it inherits. It does not add, remove or
-rewrite `NO_COLOR` or `FORCE_COLOR`, the two variables Node-based tools such
-as `markdownlint-cli2` consult before colouring their output; a gate that
-filtered either one would replace the execution host's evidence with its own
-policy. `tests/test_markdown_gate.py` pins that contract with a stub that
-records only the presence and value of those two names. The test covers
-`NO_COLOR=1` with `FORCE_COLOR` absent, both set to `1`, and neither set. It
-also checks that each stub marker reaches only its own stream, and that a
-linter status of `3` still fails `make` while its standard-error line remains
-visible.
+rewrite `NO_COLOR` or `FORCE_COLOR`, the two variables Node-based tools such as
+`markdownlint-cli2` consult before colouring their output; a gate that filtered
+either one would replace the execution host's evidence with its own policy.
+`tests/test_markdown_gate.py` pins that contract with a stub that records only
+the presence and value of those two names. The test covers `NO_COLOR=1` with
+`FORCE_COLOR` absent, both set to `1`, and neither set. It also checks that
+each stub marker reaches only its own stream, and that a linter status of `3`
+still fails `make` while its standard-error line remains visible.
 
 A host that exports both variables with value `1` produces the warning
 `The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.` on

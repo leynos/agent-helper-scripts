@@ -613,7 +613,7 @@ def test_make_gate_fails_when_its_tool_is_absent() -> None:
         pytest.param(
             {"NO_COLOR": "1"},
             {"NO_COLOR": "1", "FORCE_COLOR": UNSET},
-            id="no-color-only",
+            id="no-colour-only",
         ),
         pytest.param(
             {"NO_COLOR": "1", "FORCE_COLOR": "1"},
