@@ -56,6 +56,24 @@ _REPOSITORY_SELECTORS = frozenset(
 _REPOSITORY_SELECTOR_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 
 
+def _parse_git_date(value: str, path: str) -> datetime:
+    """Parse one ISO 8601 date emitted by ``git log``.
+
+    Raises
+    ------
+    SweepError
+        If the value is outside Python's supported date range or otherwise
+        unparsable, so the scan reports an incomplete status instead of
+        surfacing a traceback.
+    """
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as error:
+        raise SweepError(
+            f"unsupported git date for {path!r}: {value!r}"
+        ) from error
+
+
 def git_environment() -> dict[str, str]:
     """Return a complete, non-inheriting environment for one Git command."""
     environment = {
@@ -83,11 +101,16 @@ class CuprumGitReader:
         """Resolve ``repository`` to a Git root and build the Git catalogue."""
         try:
             expanded = repository.expanduser()
+            requested = expanded.resolve()
         except RuntimeError as error:
             raise SweepError(
                 f"cannot expand repository path {repository}: {error}"
             ) from error
-        self._requested = expanded.resolve()
+        except OSError as error:
+            raise SweepError(
+                f"cannot resolve repository path {repository}: {error}"
+            ) from error
+        self._requested = requested
         self._catalogue = ProgramCatalogue.from_programs(
             GIT, name="adr-serial-sweep"
         )
@@ -101,7 +124,13 @@ class CuprumGitReader:
 
     def _resolve_root(self) -> Path:
         """Return the work-tree root, falling back to a bare repository path."""
-        if not self._requested.exists():
+        try:
+            exists = self._requested.exists()
+        except OSError as error:
+            raise SweepError(
+                f"cannot inspect repository path {self._requested}: {error}"
+            ) from error
+        if not exists:
             raise SweepError(
                 f"repository path does not exist: {self._requested}"
             )
@@ -113,7 +142,7 @@ class CuprumGitReader:
         )
         top_level_path = top_level.stdout.rstrip("\n")
         if top_level.ok and top_level_path:
-            return Path(top_level_path).resolve()
+            return self._resolved_path(top_level_path)
         git_directory = self._run_command(
             self._requested,
             "rev-parse",
@@ -122,10 +151,20 @@ class CuprumGitReader:
         )
         git_directory_path = git_directory.stdout.rstrip("\n")
         if git_directory.ok and git_directory_path:
-            return Path(git_directory_path).resolve()
+            return self._resolved_path(git_directory_path)
         detail = (top_level.stderr or git_directory.stderr or "").strip()
         suffix = f" ({detail})" if detail else ""
         raise SweepError(f"not a Git repository: {self._requested}{suffix}")
+
+    @staticmethod
+    def _resolved_path(value: str) -> Path:
+        """Resolve a Git-reported path, translating filesystem failures."""
+        try:
+            return Path(value).resolve()
+        except OSError as error:
+            raise SweepError(
+                f"cannot resolve repository path {value}: {error}"
+            ) from error
 
     def _run_command(
         self,
@@ -346,8 +385,8 @@ class CuprumGitReader:
             introductions.append(
                 CommitInfo(
                     commit=commit,
-                    author_datetime=datetime.fromisoformat(author_date),
-                    committer_datetime=datetime.fromisoformat(committer_date),
+                    author_datetime=_parse_git_date(author_date, path),
+                    committer_datetime=_parse_git_date(committer_date, path),
                 )
             )
         return tuple(introductions)
