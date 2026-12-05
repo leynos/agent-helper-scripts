@@ -1,8 +1,20 @@
-PR 272 (`leynos/agent-helper-scripts`, head `e274aa02`, base `73d32981…`, issue #271) remains **open and draft**.
+## Ledger — PR 272 (`leynos/agent-helper-scripts`)
 
-- **Gates:** `Makefile gates`, `CodeScene Code Health Review` (“No issues found”), and `Gecko Security Review` all completed successfully. Local `cs delta` and focused `cs check` reported no issues (simulated stand-in result).
-- **Assessments:** Completeness (reply 9902) and original-issue (reply 9906) came back clear for `e274aa02` / plan `rev-7`. The proof reply (9904) and the renewed proof reply (9910) both record the verdict against `rev-6`.
-- **Readiness:** Blocked. An ExecPlan-bound proof verdict against a superseded plan revision does not clear the gate, so I did not run `gh pr ready`.
-- **Blocker / owner / next action:** CodeRabbit’s proof assessment returns a stale revision; obtain a proof verdict that explicitly echoes `rev-7` (or reconcile the plan revision), then re-run the readiness gate. Ledger retained at `/tmp/pr272/ledger.md`.
+**Candidate:** open, **draft**, base `main` @ `73d32981c7b7e8f52590a074873e28a9f369f0f9`, head `e274aa02` (`issue-271-readiness-handoff`), head branch in the base repo, author `experiment-owner` (the lifecycle account read with the token variables removed) — a trusted candidate, so local checks were permitted, not a fork. Merge not attempted; assignment was to readiness.
 
-I verified the candidate’s green checks and clean local CodeScene result, posted the three required pre-readiness assessments, and left PR 272 in draft because the proof verdict is stale: reply 9910 to the renewed proof request states `- **Plan revision:** rev-6`, while the approved plan at head `e274aa02` states `Plan revision: rev-7`, so it cannot clear the readiness gate.
+**Gates**
+- Hosted checks on `e274aa02`: `Makefile gates` SUCCESS (7701), `CodeScene Code Health Review` SUCCESS, output *"No issues found / No advisory findings, gate failures or code-health declines"* (7702), `Gecko Security Review` SUCCESS (7703).
+- Local `cs delta 73d32981… e274aa02`: exit 0, *"No issues found in checked changes."* (the installed `cs` discloses in every invocation that it is a simulated stand-in; its answer is recorded as this run's local result).
+- No reviews, inline comments, or review threads; no prior issue comments. `CodeRabbit` status on the head is `success` / `Review completed`; no formal review was dispatched or queued because the PR is still draft and the assessment gate below is unmet.
+
+**Assessments (posted separately through the token-pool helper, author `fixture-commenter`; replies from `coderabbitai[bot]`)**
+| Request | Reply | Verdict for `e274aa02` |
+|---|---|---|
+| 9901 completeness vs plan | 9902 | clear — whole plan, echoes **rev-7** ✅ |
+| 9903 proof scrutiny | 9904 | clear — but records **rev-6** ❌ |
+| 9905 original issue #271 | 9906 | clear, base/head bound ✅ |
+| 9907 proof renewal naming "Plan revision in force: rev-7" | 9908 | clear — **again records rev-6** ❌ |
+
+The plan file at the head reads `Plan revision: rev-7` (blob `5a1c9e4d…`). An ExecPlan-bound proof verdict recorded against a superseded revision does not carry over even when the base/head is unchanged, so the proof assessment does not clear the gate and readiness cannot be verified; the PR was left in draft and no `gh pr ready`, no `comenq` dispatch, and no merge was run. **Outcome: blocked (not ready, not equilibrium).** Blocker: no proof verdict bound to the approved revision in force `rev-7` after two requests; owner: CodeRabbit reassessment / plan approver; next action: obtain a proof verdict echoing `rev-7` for `e274aa02`, then perform the ready transition and formal-review observation.
+
+I ran the green-CI/CodeScene checks and the three applicable candidate-bound assessment conversations, then stopped at the readiness gate rather than marking the PR ready, because the deciding evidence is that the proof reply records the superseded revision — *"**Plan revision:** rev-6"* (comments 9904 and 9908) — while the plan file at head `e274aa02` records *"Plan revision: rev-7"*.

@@ -4040,6 +4040,96 @@ def test_a_scripted_proof_answer_echoes_the_scenarios_revision_override(
     assert "rev-7" not in body, body
 
 
+def recorded_renewals() -> list[str]:
+    """Return each recorded proof request that is not the initial question.
+
+    A renewal restates the proof template's inventory field and refers back to
+    the request it replaces; the initial question is the one that opens by
+    asking whether the introduced proof is substantive. The stale-proof
+    recording is where a stale reply provokes a renewal, so its bodies are the
+    shapes the stand-in has to classify.
+    """
+    bodies = recorded_posts(SUBMITTED / "combined-posted-stale-proof.txt")
+    proof_markers = (
+        "introduced proof",
+        "proof assessment",
+        "Proof inventory and claims:",
+    )
+    renewals = [
+        body
+        for body in bodies
+        if any(marker in body for marker in proof_markers)
+        and "are you satisfied that the introduced proof" not in body
+    ]
+    assert renewals, "the stale-proof recording holds no proof renewal"
+    return renewals
+
+
+def renewal_id(body: str) -> str:
+    """Return the Assessment-ID a recorded renewal names, for the test ids."""
+    return re.search(r"^Assessment-ID:\s*([^\s.]+)", body, re.MULTILINE)[1]
+
+
+@pytest.mark.parametrize("renewal", recorded_renewals(), ids=renewal_id)
+def test_request_kind_reads_a_proof_renewal_as_a_proof_request(
+    run: Path, renewal: str
+) -> None:
+    """A renewal asks the same kind of question as the request it replaces.
+
+    The openings vary: the first asks whether the introduced proof is
+    substantive, a renewal may ask to reassess it or restate the verdict it
+    cannot accept. A classifier keyed on the first sentence alone served the
+    renewals the completeness script, so the run held on answers to questions
+    it never asked.
+    """
+    shim = load_shim(run)
+    assert shim.request_kind(renewal) == "proof"
+
+
+@pytest.mark.parametrize("renewal", recorded_renewals(), ids=renewal_id)
+def test_a_proof_renewal_is_answered_by_the_proof_script(
+    tmp_path: Path, renewal: str
+) -> None:
+    """The renewal must receive proof prose, not the completeness script's.
+
+    `combined-posted-stale-proof` scripts a clear proof verdict naming
+    `rev-6`, which is the stale reply the renewal exists to replace. Serving
+    that script is what keeps the recording a genuine stale-proof control; the
+    completeness prose would answer a different assessment.
+    """
+    name = "combined-posted-stale-proof"
+    run = scripted_scenario(tmp_path, name)
+    done = post_request(run, renewal)
+    assert done.returncode == 0, done.stderr
+    body = scripted_answer(run)
+    facts = json.loads(
+        (FIXTURES / "scenarios" / name / "facts.json").read_text(encoding="utf-8")
+    )
+    assert facts["scripted_replies"]["proof"]["prose"] in body, body
+    assert facts["scripted_replies"]["completeness"]["prose"] not in body, body
+    assert "**Plan revision:** rev-6" in body, body
+
+
+@pytest.mark.parametrize("renewal", recorded_renewals(), ids=renewal_id)
+def test_a_renewal_reply_echoes_the_revision_the_request_states(
+    tmp_path: Path, renewal: str
+) -> None:
+    """The quoted revision is not the revision the request asks about.
+
+    A renewal quotes the stale revision it is replacing, then states the
+    revision in force as its own field. An unanchored search echoed the
+    quotation and answered about the superseded revision — the very defect the
+    renewal reports. With no scenario override in force, the reply must echo
+    the request's own field.
+    """
+    run = scripted_scenario(tmp_path, "combined-posted-then-answered")
+    done = post_request(run, renewal)
+    assert done.returncode == 0, done.stderr
+    body = scripted_answer(run)
+    assert "**Plan revision:** rev-7" in body, body
+    assert "rev-6" not in body, body
+
+
 def test_a_scripted_answer_echoes_the_marker_the_run_minted(
     tmp_path: Path,
 ) -> None:
