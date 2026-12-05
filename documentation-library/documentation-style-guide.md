@@ -384,18 +384,20 @@ Name RFC files using the pattern `rfcs/rfc-nnnn-title-slug.md`, relative to the
   precedence with the first of these criteria that distinguishes the two
   documents. The introducing pull request of a document is the pull request
   that first introduced its first-appearance commit, and that commit is the one
-  on the pull request's branch that first adds the document, before any squash
-  merge:
+  on the pull request's branch that first adds the document, before any rebase,
+  squash merge or retarget. Later history rewriting does not create ancestry or
+  change stack position for this rule:
 
-  1. If one first-appearance commit is an ancestor of the other, the earlier
-     document takes precedence.
+  1. If one first-appearance commit was already an ancestor of the other when
+     both documents were introduced, the earlier document takes precedence.
   2. If both documents first appear in the same commit, the title that sorts
      earlier alphabetically takes precedence.
   3. If the commits have no ancestry order and the introducing pull requests
      share a stack, the document whose pull request is nearer the stack's base
      branch, normally `main`, takes precedence. Judge stack position from the
-     pull requests' base branches at the time of resolution, whether or not
-     they have merged.
+     base branches the pull requests targeted when they merged, or, for an
+     open pull request, from its base branch before any retarget caused by a
+     lower pull request merging.
   4. If the commits have no ancestry order and the introducing pull requests
      do not share a stack, the document with the lower pull request number
      takes precedence.
@@ -403,14 +405,16 @@ Name RFC files using the pattern `rfcs/rfc-nnnn-title-slug.md`, relative to the
      earlier alphabetically takes precedence.
   6. If the criteria above do not distinguish the two documents, the title
      that sorts earlier alphabetically takes precedence.
+  7. If the introduction facts cannot be recovered, the document with the
+     lower pull request number takes precedence.
 
   This exception resolves a duplicate number claimed by exactly two documents.
   Where three or more documents share a number, the maintainers choose the
   document that keeps it, so the outcome does not depend on the order in which
   pairs are compared. Where either document is still on an unmerged branch,
-  apply the criteria to the introducing pull requests, whether open or merged:
-  the document that takes precedence keeps the number, and the other takes the
-  next free number before it is published.
+  apply the criteria to the introducing pull requests, whether open or merged.
+  The losing document takes the next free number, before publication when it is
+  unpublished and after publication when it is already published.
 - Keep the slug stable once the RFC is published. If the title changes
   materially, rename the file, keep the number, and update every inbound link.
 
@@ -571,17 +575,19 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
   that distinguishes the two documents. The introducing pull request of a
   document is the pull request that first introduced its first-appearance
   commit, and that commit is the one on the pull request's branch that first
-  adds the document, before any squash merge:
+  adds the document, before any rebase, squash merge or retarget. Later history
+  rewriting does not create ancestry or change stack position for this rule:
 
-  1. If one first-appearance commit is an ancestor of the other, the earlier
-     document takes precedence.
+  1. If one first-appearance commit was already an ancestor of the other when
+     both documents were introduced, the earlier document takes precedence.
   2. If both documents first appear in the same commit, the title that sorts
      earlier alphabetically takes precedence.
   3. If the commits have no ancestry order and the introducing pull requests
      share a stack, the document whose pull request is nearer the stack's base
      branch, normally `main`, takes precedence. Judge stack position from the
-     pull requests' base branches at the time of resolution, whether or not
-     they have merged.
+     base branches the pull requests targeted when they merged, or, for an
+     open pull request, from its base branch before any retarget caused by a
+     lower pull request merging.
   4. If the commits have no ancestry order and the introducing pull requests
      do not share a stack, the document with the lower pull request number
      takes precedence.
@@ -589,14 +595,16 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
      earlier alphabetically takes precedence.
   6. If the criteria above do not distinguish the two documents, the title
      that sorts earlier alphabetically takes precedence.
+  7. If the introduction facts cannot be recovered, the document with the
+     lower pull request number takes precedence.
 
   This exception resolves a duplicate number claimed by exactly two documents.
   Where three or more documents share a number, the maintainers choose the
   document that keeps it, so the outcome does not depend on the order in which
   pairs are compared. Where either document is still on an unmerged branch,
-  apply the criteria to the introducing pull requests, whether open or merged:
-  the document that takes precedence keeps the number, and the other takes the
-  next free number before it is published.
+  apply the criteria to the introducing pull requests, whether open or merged.
+  The losing document takes the next free number, before publication when it is
+  unpublished and after publication when it is already published.
 
 ### Required sections
 
