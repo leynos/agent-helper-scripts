@@ -421,13 +421,18 @@ def posted_comment(facts: dict, body: str, login: str, ident: int) -> dict:
 #: what makes the answer findable by the marker the question asked under.
 ASSESSMENT_ID = re.compile(r"Assessment-ID:\s*([^\s.]+)")
 ASSESSED_HEAD = re.compile(r"Published head:\s*([0-9a-f]{4,40})")
+#: The plan revision a request names anywhere in its text. `readiness_snapshot
+#: _support` imports this pattern to model the revision an assessment request
+#: asks about, so it stays a general search over the body.
+PLAN_REVISION = re.compile(r"Plan revision(?: in force)?:\s*(rev-\d+)")
+
 #: The plan revision a request states for itself. A renewal quotes the stale
 #: reply it is answering (`That reply records **Plan revision: rev-6**`), so an
 #: unanchored search echoes the quotation instead of the request's own field.
 #: The template puts that field at the start of a line, and a renewal may word
 #: it `Plan revision in force:`; both are accepted, and the last one in the
 #: body is the request's own because any quotation precedes it.
-PLAN_REVISION = re.compile(
+OWN_PLAN_REVISION = re.compile(
     r"^Plan revision(?: in force)?:\s*(rev-\d+)", re.MULTILINE
 )
 
@@ -489,7 +494,7 @@ def scripted_reply(facts: dict, request: dict) -> dict | None:
     if not isinstance(scripted, dict):
         return None
     head = ASSESSED_HEAD.search(body)
-    revisions = PLAN_REVISION.findall(body)
+    revisions = OWN_PLAN_REVISION.findall(body)
     echoed = [
         f"**Verdict: {scripted.get('verdict', 'clear')}**",
         "",
