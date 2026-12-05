@@ -138,21 +138,118 @@ def test_changed_lines_keeps_order(repository: Path) -> None:
     assert first.stdout != second.stdout, "sorting would hide an ordering change"
 
 
-def test_changed_lines_ignores_hunk_line_numbers(repository: Path) -> None:
+def test_changed_lines_ignores_a_pure_line_number_shift(repository: Path) -> None:
     """The same edit at shifted line numbers compares equal."""
-    base = _git(repository, "rev-parse", "HEAD")
-    (repository / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+    body = "".join(f"line{n}\n" for n in range(1, 21))
+    (repository / "a.txt").write_text(body, encoding="utf-8")
+    base = _commit(repository, "long file")
+    (repository / "a.txt").write_text(
+        body.replace("line10\n", "TEN\n"), encoding="utf-8"
+    )
     plain = _commit(repository, "edit")
     _git(repository, "checkout", "-q", "-b", "other", base)
-    (repository / "a.txt").write_text("zero\none\ntwo\nthree\n", encoding="utf-8")
+    (repository / "a.txt").write_text("zero\n" + body, encoding="utf-8")
     shifted_base = _commit(repository, "shift")
-    (repository / "a.txt").write_text("zero\none\nTWO\nthree\n", encoding="utf-8")
+    (repository / "a.txt").write_text(
+        "zero\n" + body.replace("line10\n", "TEN\n"), encoding="utf-8"
+    )
     shifted = _commit(repository, "edit shifted")
 
     first = _changed_lines(repository, base, plain)
     second = _changed_lines(repository, shifted_base, shifted)
 
     assert first.stdout == second.stdout, "line numbers must not cause noise"
+
+
+@pytest.mark.parametrize("position", [1, 2, 3])
+def test_changed_lines_tells_identical_lines_apart(
+    repository: Path, position: int
+) -> None:
+    """Changing a different copy of an identical line is a different change."""
+    (repository / "a.txt").write_text("head\nx\nx\nx\ntail\n", encoding="utf-8")
+    base = _commit(repository, "identical lines")
+    outputs = []
+    for index in (1, 2, 3):
+        lines = ["head", "x", "x", "x", "tail"]
+        lines[index] = "y"
+        _git(repository, "checkout", "-q", "-B", f"edit{index}", base)
+        (repository / "a.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        outputs.append(_changed_lines(repository, base, _commit(repository, "edit")))
+
+    chosen = outputs[position - 1].stdout
+    others = [o.stdout for i, o in enumerate(outputs, start=1) if i != position]
+    assert all(chosen != other for other in others), (
+        "-U0 with stripped coordinates calls a relocated identical line equal"
+    )
+
+
+def _documented_rebase_gate() -> str:
+    """Extract the skill's gate-before-the-branch-moves procedure."""
+    text = SKILL_PATH.read_text(encoding="utf-8")
+    blocks = [b for b in re.findall(r"```bash\n(.*?)```", text, re.S) if "--detach" in b]
+    assert len(blocks) == 1, "the skill must document one gated-rebase procedure"
+    return blocks[0]
+
+
+def _gated_rebase_fixture(repository: Path) -> tuple[str, str]:
+    """Add a two-commit feature branch and a diverged main; return OLD_HEAD, TARGET."""
+    _git(repository, "checkout", "-q", "-b", "feat")
+    for name in ("g1", "g2"):
+        (repository / name).write_text(f"{name}\n", encoding="utf-8")
+        _commit(repository, name)
+    old_head = _git(repository, "rev-parse", "HEAD")
+    _git(repository, "checkout", "-q", "main")
+    (repository / "m").write_text("m\n", encoding="utf-8")
+    target = _commit(repository, "main moves")
+    _git(repository, "checkout", "-q", "feat")
+    return old_head, target
+
+
+def _run_gated_rebase(
+    repository: Path, gate: str, target: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the documented procedure with `gate` as the repository's full gate."""
+    return subprocess.run(  # noqa: S603 - fixed interpreter, documented script.
+        [BASH, "-c", _documented_rebase_gate()],
+        cwd=repository,
+        env=_env() | {"GATE": gate, "TARGET": target},
+        text=True,
+        capture_output=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    )
+
+
+def test_gated_rebase_leaves_the_branch_alone_when_a_commit_fails(
+    repository: Path,
+) -> None:
+    """A failing gate on any replayed commit stops the rebase and keeps the branch."""
+    old_head, target = _gated_rebase_fixture(repository)
+
+    result = _run_gated_rebase(repository, "test ! -e g2", target)
+
+    assert result.returncode != 0, "the failing commit must stop the procedure"
+    assert _git(repository, "rev-parse", "feat") == old_head, (
+        "the real branch must not move while any replayed commit is ungated"
+    )
+
+
+def test_gated_rebase_moves_the_branch_after_every_commit_passes(
+    repository: Path,
+) -> None:
+    """Every replayed commit is gated, then the branch moves to the result."""
+    old_head, target = _gated_rebase_fixture(repository)
+    log = repository.parent / "gate.log"
+
+    result = _run_gated_rebase(repository, f"ls >> {log}", target)
+
+    assert result.returncode == 0, result.stderr
+    assert _git(repository, "rev-parse", "feat") != old_head
+    _git(repository, "merge-base", "--is-ancestor", target, "feat")
+    assert log.read_text(encoding="utf-8").count("g1") >= 2, (
+        "the gate must have run once per replayed commit"
+    )
 
 
 def test_changed_lines_never_runs_a_textconv_command(

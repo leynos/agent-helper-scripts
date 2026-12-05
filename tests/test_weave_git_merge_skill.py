@@ -497,6 +497,29 @@ def test_skill_states_that_weave_is_a_tool_not_an_autopilot() -> None:
     )
 
 
+def test_skill_gates_a_rebase_before_the_branch_moves() -> None:
+    """Every replayed commit passes the gate before the real branch advances."""
+    _, skill = _skill_frontmatter()
+    prose = _prose(skill)
+
+    assert "### Gate a rebase before the branch moves" in prose
+    section = skill.partition("### Gate a rebase before the branch moves")[2]
+    section = section.partition("\n## ")[0].partition("\nRun a per-replay guard")[0]
+    for command in (
+        "git switch --detach",
+        'git rebase --exec "$GATE" "$TARGET" || exit 1',
+        'git update-ref -m',
+        '"refs/heads/$BRANCH" "$CANDIDATE" "$OLD_HEAD"',
+        "git push --force-with-lease",
+    ):
+        assert command in section, f"the procedure must show {command!r}"
+    section_prose = _prose(section)
+    assert "`--exec` runs after Git has recorded the replayed commit" in section_prose
+    assert "no commit that failed the gate is reachable from the real branch" in (
+        section_prose
+    ), "the guaranteed invariant must be stated"
+
+
 def test_skill_scrutinizes_non_code_content_and_constants() -> None:
     """The mandatory review names its categories and gives runnable commands."""
     _, skill = _skill_frontmatter()
@@ -517,7 +540,7 @@ def test_skill_scrutinizes_non_code_content_and_constants() -> None:
     ):
         assert category in section_prose, f"the review must name {category!r}"
     for command in (
-        "git diff -U0 --no-color --no-ext-diff --no-textconv",
+        "git diff -U3 --no-color --no-ext-diff --no-textconv",
         "git range-diff --creation-factor=999",
         'changed_lines "$BRANCH_BASE" "$OLD_HEAD" > "$INTENT" || exit 1',
         'changed_lines --cached "$OLD_HEAD" > "$APPLIED" || exit 1',

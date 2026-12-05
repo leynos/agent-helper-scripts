@@ -1726,6 +1726,47 @@ def test_check_guard_discards_a_verdict_when_the_state_moves(
     )
 
 
+def test_check_guard_captures_the_fingerprint_before_any_scope_decision() -> None:
+    """The baseline must precede the stale-ref and scope checks it protects."""
+    baseline = CHECK_GUARD_SCRIPT.index("STATE_BEFORE=$(weave_state)")
+    assert baseline < CHECK_GUARD_SCRIPT.index("stale REBASE_HEAD"), (
+        "a rebase finishing before the baseline would make a stale scope the baseline"
+    )
+    assert baseline < CHECK_GUARD_SCRIPT.index("no operation ref"), (
+        "the scope decision must be part of what the fingerprint covers"
+    )
+    assert "echo rebase-merge" in CHECK_GUARD_SCRIPT, (
+        "the fingerprint must include rebase state directory presence"
+    )
+
+
+def test_check_guard_discards_a_verdict_when_a_rebase_finishes_mid_run(
+    diverged: tuple[Path, Path, Path], tmp_path: Path
+) -> None:
+    """A rebase completing during the checker cannot leave a clean verdict."""
+    repository, source, attributes = diverged
+    del attributes
+    _diverge_competing(repository, source)
+    _git(repository, "switch", "--quiet", "topic")
+    _git(repository, *UNATTENDED_PREFIX, "rebase", "main", check=False)
+    source.write_text(BASE_SOURCE.replace(_ALPHA_BASE, _ALPHA_TOPIC), encoding="utf-8")
+    _git(repository, "add", "example.py")
+    fake_bin = tmp_path / "finishing"
+    fake_bin.mkdir()
+    script = fake_bin / "weave"
+    script.write_text(
+        "#!/bin/sh\n"
+        f"git -c core.editor=true rebase --continue >/dev/null 2>&1\n"
+        f"printf '%s\\n' {shlex.quote(CLEAN_CHECK_TRANSCRIPT)}\n"
+    )
+    script.chmod(0o755)
+
+    discarded = _run_check_guard(repository, fake_bin)
+
+    assert discarded.returncode == 1, "a rebase ending mid-check must not yield a verdict"
+    assert "operation changed while weave check ran" in discarded.stderr
+
+
 @pytest.mark.parametrize(
     ("transcript", "exit_code"),
     [

@@ -25,10 +25,12 @@ verdict.
   pushed. "No conflict markers" never substitutes for the gate.
 - Git records a clean result without stopping, so arrange the stop up front:
   run a merge or cherry-pick with `--no-commit`, review and gate the staged
-  result, then commit. A rebase has no such flag and replays on a detached
-  `HEAD`; the branch moves only when the replay finishes. Run the full gate as
-  the `--exec` step, or on the finished tree before the branch is used or
-  pushed, and at every conflict stop before `git rebase --continue`.
+  result, then commit. A rebase has no such flag and Git records each replayed
+  commit before any `--exec` step runs, so replay on a detached `HEAD` with the
+  full gate as the `--exec` step. A failure stops the rebase before the next
+  replay, the real branch does not move until every replayed commit has passed,
+  and a conflict stop is gated before `git rebase --continue`. See
+  [Gate a rebase before the branch moves](#gate-a-rebase-before-the-branch-moves).
 - The gate executes repository code. For changes from an untrusted contributor,
   run its executable steps in an isolated checkout with no operator
   credentials, never in the operator's own checkout.
@@ -511,9 +513,40 @@ is therefore strict: even when the next replay's own output parses, never
 accept a structurally invalid result as a safe stage 2 for the next replay.
 
 For agents, a per-replay guard is the default whenever Weave participates in a
-multi-commit rebase. Use `git rebase --exec` with the repository's cheapest
-credible structural gate, rather than reserving this only for import-relocation
-branches.
+multi-commit rebase, rather than being reserved for import-relocation branches.
+The guard is the repository's full commit gate, run as below. The structural
+examples that follow are the parser-level floor within it, and the only part
+that may be reduced, with the reduction recorded, when the full gate cannot run
+per commit for a reason the repository itself documents.
+
+### Gate a rebase before the branch moves
+
+`--exec` runs after Git has recorded the replayed commit, so it cannot prevent
+that commit from existing. What it can guarantee is the invariant below: no
+commit that failed the gate is reachable from the real branch, becomes input to
+a later replay, or is pushed. Replay on a detached `HEAD`, leave the branch
+untouched, and move the branch only once every commit has passed:
+
+```bash
+BRANCH=$(git symbolic-ref --short HEAD) || exit 1
+OLD_HEAD=$(git rev-parse HEAD)
+git switch --detach "$OLD_HEAD"
+# GATE is the repository's full commit gate, for example 'make check-fmt lint test'.
+git rebase --exec "$GATE" "$TARGET" || exit 1
+CANDIDATE=$(git rev-parse HEAD)
+git update-ref -m 'weave rebase: every commit gated' \
+  "refs/heads/$BRANCH" "$CANDIDATE" "$OLD_HEAD" && git switch "$BRANCH"
+```
+
+A failing `--exec` step stops the rebase, so the next replay never builds on an
+unchecked commit, and `git update-ref` with the old value fails if the branch
+moved meanwhile, which is a lease on the local ref. At a conflict stop, resolve,
+`git add`, run the gate by hand over the staged result, and then continue with
+the same `-c` overrides; the following `--exec` step gates the recorded commit
+again. Publish the result with `git push --force-with-lease`, naming the
+expected remote value. Review the semantic audit below against the final
+`HEAD`. For untrusted changes, run this whole procedure, gate included, in an
+isolated checkout with no operator credentials.
 
 Run a per-replay guard only on commits trusted to execute as the local user.
 `--exec` runs in the replayed tree, so a contributor's `build.rs` or test
@@ -648,15 +681,19 @@ full:
 
 Record the operation inputs first (`BRANCH_BASE`, `OLD_HEAD`, `TARGET`, and,
 for a merge, `MERGE_BASE`), then compare what each side intended against what
-the result applied. The helper keeps file and hunk order, drops only the line
-numbers, runs no text-conversion command on repository content, and fails when
-Git does, so an invalid revision cannot read as an empty, identical diff:
+the result applied. The helper keeps file and hunk order and three lines of
+context around each change, so a change to one of two identical lines is
+distinguishable from a change to the other, and drops only the line numbers, so
+a pure shift compares equal. Context that differs is expected where the other
+side edited nearby. It runs no text-conversion command on repository content,
+and fails when Git does, so an invalid revision cannot read as an empty,
+identical diff:
 
 ```bash
 changed_lines() {
   local diff_output
-  diff_output=$(git diff -U0 --no-color --no-ext-diff --no-textconv --no-renames "$@") || return 1
-  printf '%s\n' "$diff_output" | sed -nE '/^(diff |@@|[-+])/{s/^@@ [^@]* @@/@@/;p;}'
+  diff_output=$(git diff -U3 --no-color --no-ext-diff --no-textconv --no-renames "$@") || return 1
+  printf '%s\n' "$diff_output" | sed -nE '/^(diff |@@|[-+ ])/{s/^@@ [^@]* @@/@@/;p;}'
 }
 INTENT=$(mktemp -t weave-intent.XXXXXX) || exit 1
 APPLIED=$(mktemp -t weave-applied.XXXXXX) || exit 1
@@ -773,6 +810,22 @@ before running it and fail closed on the sentence:
 ```bash
 GIT_DIR_REBASE=$(git rev-parse --git-path rebase-merge) || exit 1
 GIT_DIR_APPLY=$(git rev-parse --git-path rebase-apply) || exit 1
+# Fingerprint the operation so a concurrent actor cannot swap the state under us.
+weave_state() (
+  set -o pipefail
+  {
+    git rev-parse HEAD
+    for ref in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+      git rev-parse -q --verify "$ref" || echo none
+    done
+    [ -e "$GIT_DIR_REBASE" ] && echo rebase-merge
+    [ -e "$GIT_DIR_APPLY" ] && echo rebase-apply
+    git diff --cached --binary --no-ext-diff --no-textconv
+    git diff --binary --no-ext-diff --no-textconv
+  } | git hash-object --stdin
+)
+# Capture before any scope decision, so the decision is part of what is compared.
+STATE_BEFORE=$(weave_state) || exit 1
 if git rev-parse -q --verify REBASE_HEAD >/dev/null &&
    [ ! -e "$GIT_DIR_REBASE" ] && [ ! -e "$GIT_DIR_APPLY" ]; then
   echo 'andon: stale REBASE_HEAD with no rebase in progress; scope is obsolete' >&2
@@ -784,19 +837,6 @@ if ! { git rev-parse -q --verify MERGE_HEAD ||
        git rev-parse -q --verify REVERT_HEAD; } >/dev/null; then
   echo 'weave check: no operation ref; scope exists only for a merge commit' >&2
 fi
-# Fingerprint the operation so a concurrent actor cannot swap the state under us.
-weave_state() (
-  set -o pipefail
-  {
-    git rev-parse HEAD
-    for ref in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
-      git rev-parse -q --verify "$ref" || echo none
-    done
-    git diff --cached --binary --no-ext-diff --no-textconv
-    git diff --binary --no-ext-diff --no-textconv
-  } | git hash-object --stdin
-)
-STATE_BEFORE=$(weave_state) || exit 1
 WEAVE_CHECK_OUT=$(mktemp -t weave-check.XXXXXX) || exit 1
 weave check | tee -- "$WEAVE_CHECK_OUT"
 # Copy the array in one step: any later command, even an assignment, resets it.
