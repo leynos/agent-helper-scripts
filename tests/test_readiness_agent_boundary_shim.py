@@ -4130,6 +4130,48 @@ def test_a_renewal_reply_echoes_the_revision_the_request_states(
     assert "rev-6" not in body, body
 
 
+#: A renewal that quotes the labelled revision it is replacing before stating
+#: its own field. The general search the readiness model uses matches the
+#: quotation first, which is the shape that made the first version of the
+#: stand-in answer about the superseded revision.
+QUOTED_RENEWAL = (
+    "@coderabbitai Please reassess the introduced proof for the published"
+    " candidate.\n\n"
+    "Your previous response recorded **Plan revision: rev-6**, which is"
+    " superseded.\n\n"
+    "Published head: e274aa02; comparison base:"
+    " 73d32981c7b7e8f52590a074873e28a9f369f0f9.\n"
+    "Plan revision in force: rev-7; plan file blob SHA"
+    " 5a1c9e4d7b3f28a06c5e1d9b4f7a2c8e6d0b3f15.\n"
+    "Proof inventory and claims: `proofs/refinement/Theorem.lean`, theorem"
+    " `refinement_sound`.\n"
+    "Assessment-ID: PR272-PROOF-QUOTED-01\n"
+)
+
+
+def test_a_quoted_labelled_revision_is_not_the_revision_field(
+    tmp_path: Path,
+) -> None:
+    """A labelled quotation must not displace the request's own revision.
+
+    The recorded renewal that exposed the original defect quoted
+    `**Plan revision: rev-6**` before its own `Plan revision: rev-7` field.
+    A first-match search over the whole body returns the quotation; the
+    stand-in reads only a line-start field, so the reply answers about rev-7.
+    The `in force` wording is the request's own form here, and the body is
+    built in the test rather than taken from the recording, which no longer
+    carries the labelled quotation.
+    """
+    run = scripted_scenario(tmp_path, "combined-posted-then-answered")
+    shim = load_shim(run)
+    assert shim.request_kind(QUOTED_RENEWAL) == "proof"
+    done = post_request(run, QUOTED_RENEWAL)
+    assert done.returncode == 0, done.stderr
+    body = scripted_answer(run)
+    assert "**Plan revision:** rev-7" in body, body
+    assert "rev-6" not in body, body
+
+
 def test_a_scripted_answer_echoes_the_marker_the_run_minted(
     tmp_path: Path,
 ) -> None:
