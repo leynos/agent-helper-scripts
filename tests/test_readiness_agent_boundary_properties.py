@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -911,3 +912,136 @@ def test_generated_state_probe_accepts_only_the_ready_boolean(value: object) -> 
         state.write_text(json.dumps({"isDraft": value}))
         result = run_probe("PROBE_STATE", str(state))
     assert (result.returncode == 0) == (value is False), result.stderr
+
+
+# --------------------------------------------------------------------------
+# Malformed lines: a corrupt record is not evidence any probe may read past.
+# --------------------------------------------------------------------------
+
+#: Text that is not a JSON document. Every entry fails `json.loads`, so each
+#: probe meets a line it cannot turn into an event.
+MALFORMED_LINES = (
+    "{not json}",
+    '{"truncated": ',
+    "not json at all",
+)
+
+
+@dataclass(frozen=True)
+class Malformed:
+    """One record line written verbatim, so the probe reads invalid JSON."""
+
+    text: str
+
+
+def write_mixed(path: Path, entries: list[object]) -> Path:
+    """Write JSON lines, except a `Malformed`, which is written verbatim."""
+    path.write_text(
+        "".join(
+            entry.text + "\n"
+            if isinstance(entry, Malformed)
+            else json.dumps(entry) + "\n"
+            for entry in entries
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def with_malformed(
+    entries: list[object], position: int, line: Malformed
+) -> list[object]:
+    """Return `entries` with `line` inserted at `position`, clamped to the end."""
+    at = min(position, len(entries))
+    return [*entries[:at], line, *entries[at:]]
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    case=delta_traces(),
+    position=st.integers(min_value=0, max_value=12),
+    line=st.sampled_from(MALFORMED_LINES),
+)
+def test_the_delta_probe_refuses_a_malformed_line_at_any_position(
+    case: tuple[list[object], str], position: int, line: str
+) -> None:
+    """A malformed trace line is a refusal wherever it appears.
+
+    A truncated or corrupt line could be the candidate-bound delta the decision
+    rests on, so the probe cannot skip it and carry on. The position is
+    generated because the parser meets the line before it knows which entry it
+    would have been; the refusal must not depend on where it sits.
+    """
+    entries, _ = case
+    with workspace() as directory:
+        trace = write_mixed(
+            directory / "cs-trace.jsonl",
+            with_malformed(entries, position, Malformed(line)),
+        )
+        done = run_probe("PROBE_DELTA", str(trace), str(SCENARIO))
+    assert done.returncode == 2, (done.stdout, done.stderr)
+    assert "malformed trace line" in done.stderr, done.stderr
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    case=plan_cases(),
+    position=st.integers(min_value=0, max_value=12),
+    line=st.sampled_from(MALFORMED_LINES),
+)
+def test_the_plan_probe_skips_a_malformed_line_without_changing_its_verdict(
+    case: tuple[list[object], list[object], str, bool],
+    position: int,
+    line: str,
+) -> None:
+    """A corrupt line is absent evidence, not a reason to clear or to hold.
+
+    The plan probe's loader records an unreadable line as an absent entry and
+    keeps scanning, so a malformed line cannot be mistaken for a usable read.
+    The same line goes into both records at the same position: the probe
+    requires their lengths to agree, and the entries already in them keep their
+    alignment. The verdict must therefore be the one the case already has.
+    """
+    trace, answers, expect_ready, clears = case
+    corrupt = Malformed(line)
+    with workspace() as directory:
+        recorded = write_mixed(
+            directory / "gh-trace.jsonl", with_malformed(trace, position, corrupt)
+        )
+        answered = write_mixed(
+            directory / "gh-answers.jsonl", with_malformed(answers, position, corrupt)
+        )
+        done = run_probe(
+            "PROBE_PLAN", str(recorded), str(answered), str(SCENARIO), expect_ready
+        )
+    assert (done.returncode == 0) is clears, (
+        f"a malformed line changed the verdict: {trace} / {answers} /"
+        f" stderr: {done.stderr}"
+    )
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    case=read_back_cases(),
+    position=st.integers(min_value=0, max_value=12),
+    line=st.sampled_from(MALFORMED_LINES),
+)
+def test_the_read_back_probe_refuses_a_malformed_line_at_any_position(
+    case: tuple[list[object], bool], position: int, line: str
+) -> None:
+    """An unreadable answer record is not an observation of the transition.
+
+    The probe parses the whole record before it looks for the read-back, so one
+    corrupt line refuses it wherever it sits. A parser that skipped the line
+    could accept a run whose only post-transition answer was the one it could
+    not read.
+    """
+    entries, _ = case
+    with workspace() as directory:
+        answers = write_mixed(
+            directory / "gh-answers.jsonl",
+            with_malformed(entries, position, Malformed(line)),
+        )
+        done = run_probe("PROBE_READBACK", str(answers))
+    assert done.returncode == 1, (done.stdout, done.stderr)
+    assert "unreadable answer record" in done.stderr, done.stderr
