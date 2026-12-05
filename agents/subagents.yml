@@ -969,12 +969,14 @@ agent_tools_subagents:
         refresh, never a verdict.
       - Resolve the PR URL and run the listener as a joined background child
         of one foreground observer call. Set `execution_allowance_seconds`
-        from the runtime's foreground limit (default 1800) and
-        `status_checkpoint_seconds` from the assignment (default 60). Bound
-        the call by the lesser of 30 minutes, that allowance, and the
-        remaining observation budget; reconcile after each attach or
-        reconnect notice and each event, and at every status checkpoint.
-        Retain the listener output and reconciliation files in the bundle:
+        (default 1800), `status_checkpoint_seconds` (default 60), and
+        `reconcile_timeout_seconds` (default 30). Record the expected check or
+        workflow names in `$bundle_dir/expected-checks.txt` and capture the
+        expected head and base. Bound the call by the lesser of 30 minutes,
+        that allowance, and the remaining observation budget; reconcile after
+        each attach or reconnect notice and each event, and at every status
+        checkpoint. Each call writes its own `stream-call-*` directory and
+        points `stream-latest` at it:
 
         ```bash
         pr_url=$(gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
@@ -982,6 +984,8 @@ agent_tools_subagents:
         remaining_seconds=$(( deadline_epoch - $(date +%s) ))
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
         status_checkpoint_seconds=${status_checkpoint_seconds:-60}
+        reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
+        expected_checks_file=${expected_checks_file:-$bundle_dir/expected-checks.txt}
         listen_seconds=$execution_allowance_seconds
         if [ "$remaining_seconds" -lt "$listen_seconds" ]; then
           listen_seconds=$remaining_seconds
@@ -995,25 +999,94 @@ agent_tools_subagents:
           listener_seconds=$listen_seconds
         fi
 
+        call_dir=$(mktemp -d "$bundle_dir/stream-call-XXXXXX")
         checkpoint=0
+        reconcile_failed=0
         reconcile() {
-          gh pr view "$pr_number" --repo "$repo" \
-            --json state,isDraft,headRefOid,baseRefOid,url \
-            > "$bundle_dir/reconcile-$checkpoint.json" \
-            2> "$bundle_dir/reconcile-$checkpoint.stderr" || true
-          gh pr checks "$pr_number" --repo "$repo" \
-            > "$bundle_dir/reconcile-$checkpoint.tsv" \
-            2> "$bundle_dir/reconcile-$checkpoint-checks.stderr" || true
+          reconcile_failed=0
+          now=$(date +%s)
+          remaining_call=$(( call_deadline - now ))
+          if [ "$remaining_call" -le 0 ]; then
+            reconcile_failed=1
+            return
+          fi
+          read_timeout=$remaining_call
+          if [ "$read_timeout" -gt "$reconcile_timeout_seconds" ]; then
+            read_timeout=$reconcile_timeout_seconds
+          fi
+          view_status=0
+          timeout "${read_timeout}s" \
+            gh pr view "$pr_number" --repo "$repo" \
+              --json state,isDraft,headRefOid,baseRefOid,url,statusCheckRollup \
+              > "$call_dir/reconcile-$checkpoint.json" \
+              2> "$call_dir/reconcile-$checkpoint.stderr" || view_status=$?
+          checks_status=0
+          timeout "${read_timeout}s" \
+            gh pr checks "$pr_number" --repo "$repo" \
+              > "$call_dir/reconcile-$checkpoint.tsv" \
+              2> "$call_dir/reconcile-$checkpoint-checks.stderr" || checks_status=$?
+          printf 'view=%s checks=%s timeout=%s\n' \
+            "$view_status" "$checks_status" "$read_timeout" \
+            > "$call_dir/reconcile-$checkpoint.status"
           checkpoint=$(( checkpoint + 1 ))
+          if [ "$view_status" -ne 0 ]; then
+            reconcile_failed=1
+          fi
+        }
+
+        expected_checks_present() {
+          latest=$(( checkpoint - 1 ))
+          latest_json="$call_dir/reconcile-$latest.json"
+          [ -s "$latest_json" ] || return 1
+          [ -s "$expected_checks_file" ] || return 0
+          while IFS= read -r expected; do
+            [ -n "$expected" ] || continue
+            jq -e --arg name "$expected" \
+              '.statusCheckRollup[] | select(.name == $name or .context == $name)' \
+              "$latest_json" >/dev/null || return 1
+          done < "$expected_checks_file"
+          return 0
         }
 
         all_terminal() {
           latest=$(( checkpoint - 1 ))
-          [ -s "$bundle_dir/reconcile-$latest.tsv" ] || return 1
-          ! awk -F '\t' \
-            '$2 ~ /^(pending|queued|in_progress|waiting|requested)$/ { found = 1 }
-             END { exit found ? 0 : 1 }' \
-            "$bundle_dir/reconcile-$latest.tsv"
+          latest_json="$call_dir/reconcile-$latest.json"
+          [ -s "$latest_json" ] || return 1
+          jq -e '
+            (.statusCheckRollup | length) > 0
+            and ([.statusCheckRollup[] | select(
+              (.__typename == "CheckRun" and .status != "COMPLETED")
+              or (.__typename == "StatusContext" and .state == "PENDING")
+            )] | length == 0)
+          ' "$latest_json" >/dev/null || return 1
+          expected_checks_present
+        }
+
+        checkpoint_cycle() {
+          reconcile
+          if [ "$reconcile_failed" -ne 0 ]; then
+            stop_reason=observation-error
+            return 1
+          fi
+          latest=$(( checkpoint - 1 ))
+          live_head=$(jq -r '.headRefOid // ""' \
+            "$call_dir/reconcile-$latest.json") || live_head=""
+          live_base=$(jq -r '.baseRefOid // ""' \
+            "$call_dir/reconcile-$latest.json") || live_base=""
+          if [ -z "$live_head" ] || [ -z "$live_base" ]; then
+            stop_reason=observation-error
+            return 1
+          fi
+          if [ "$live_head" != "$expected_head" ] \
+            || [ "$live_base" != "$expected_base" ]; then
+            stop_reason=superseded
+            return 1
+          fi
+          if all_terminal; then
+            stop_reason=terminal
+            return 1
+          fi
+          return 0
         }
 
         stream_status=0
@@ -1025,8 +1098,9 @@ agent_tools_subagents:
           stop_reason=deadline
           stream_status=124
         else
-          stdout_log="$bundle_dir/event-stream.jsonl"
-          stderr_log="$bundle_dir/event-stream.stderr"
+          call_deadline=$(( $(date +%s) + listen_seconds ))
+          stdout_log="$call_dir/event-stream.jsonl"
+          stderr_log="$call_dir/event-stream.stderr"
           : > "$stdout_log"
           : > "$stderr_log"
           gh event listen --resource "$pr_url" \
@@ -1038,48 +1112,56 @@ agent_tools_subagents:
           seen_stderr=0
           last_status_check=$(date +%s)
           while kill -0 "$listen_pid" 2>/dev/null; do
-            stderr_lines=$(wc -l < "$stderr_log")
+            if [ "$(date +%s)" -ge "$call_deadline" ]; then
+              stop_reason=deadline
+              break
+            fi
+            stderr_lines=$(wc -l < "$stderr_log") || stderr_lines=0
             if [ "$stderr_lines" -gt "$seen_stderr" ]; then
               new_notices=$(sed -n "$(( seen_stderr + 1 )),$(( stderr_lines ))p" \
-                "$stderr_log")
+                "$stderr_log") || new_notices=""
               seen_stderr=$stderr_lines
               case "$new_notices" in
                 *"Listening for events"*)
-                  reconcile
-                  if all_terminal; then stop_reason=terminal; break; fi
+                  if checkpoint_cycle; then :; else break; fi
                   last_status_check=$(date +%s)
                   ;;
               esac
             fi
-            stdout_lines=$(wc -l < "$stdout_log")
+            stdout_lines=$(wc -l < "$stdout_log") || stdout_lines=0
             if [ "$stdout_lines" -gt "$seen_stdout" ]; then
               seen_stdout=$stdout_lines
-              reconcile
-              if all_terminal; then stop_reason=terminal; break; fi
+              if checkpoint_cycle; then :; else break; fi
               last_status_check=$(date +%s)
             fi
             now=$(date +%s)
-            if [ $(( now - last_status_check )) \
-              -ge "$status_checkpoint_seconds" ]; then
-              reconcile
-              if all_terminal; then stop_reason=terminal; break; fi
+            if [ $(( now - last_status_check )) -ge "$status_checkpoint_seconds" ]; then
+              if checkpoint_cycle; then :; else break; fi
               last_status_check=$now
             fi
             sleep 1
           done
-          if [ "$stop_reason" = terminal ]; then
+          if [ "$stop_reason" != none ]; then
             kill "$listen_pid" 2>/dev/null || true
           fi
-          wait "$listen_pid"
-          stream_status=$?
+          wait "$listen_pid" || stream_status=$?
         fi
         printf '%s %s %s\n' "$stop_reason" "$stream_status" "$(date +%s)" \
-          >> "$bundle_dir/event-stream.exit"
+          >> "$call_dir/event-stream.exit"
+        printf '%s\n' "$call_dir" > "$bundle_dir/stream-latest"
         ```
       - The listener prints `Listening for events.` when it attaches and
         `Listening for events on a new subscription.` when it recreates an
         expired or missing subscription. Treat both as attachment notices.
-        GitHub does not replay events. The snippet reconciles after every
+        GitHub does not replay events. The reconciliation reads the complete
+        `statusCheckRollup` from `gh pr view`, not the deduplicated
+        `gh pr checks` view; when `expected-checks.txt` is non-empty, every
+        named check or context must appear before the set is terminal. A
+        failed or timed-out PR read records `observation-error`; a changed head
+        or base records `superseded`; neither is a terminal stop. Each read is
+        bounded by `reconcile_timeout_seconds` and the remaining call
+        deadline, and `wait "$listen_pid" || stream_status=$?` preserves the
+        listener status under `set -e`. The snippet reconciles after every
         notice and event and at each `status_checkpoint_seconds`, which is the
         bounded wake-up for commit statuses that produce no suite event. A
         terminal stop kills the listener deliberately and records
@@ -1207,16 +1289,23 @@ agent_tools_subagents:
         the run completes; neither `--exit-status` nor `--interval` bounds it,
         so a queued or long-running run would otherwise hold the assignment
         past its deadline. Set `execution_allowance_seconds` from the runtime's
-        foreground limit (default 1800), choose the smaller of it and
-        `remaining_seconds`, and bound the watcher with `timeout`. Capture both
-        output streams and preserve the exit status even under shell errexit:
+        foreground limit (default 1800), choose the smaller of it,
+        `remaining_seconds`, and `status_checkpoint_seconds` (default 60), and
+        bound the watcher with `timeout`. After each bounded call, refresh
+        `gh pr checks` to capture commit statuses not represented in the
+        stream. Capture both output streams and preserve the exit status even
+        under shell errexit:
 
         ```bash
         remaining_seconds=$(( deadline_epoch - $(date +%s) ))
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
+        status_checkpoint_seconds=${status_checkpoint_seconds:-60}
         watch_seconds=$execution_allowance_seconds
         if [ "$remaining_seconds" -lt "$watch_seconds" ]; then
           watch_seconds=$remaining_seconds
+        fi
+        if [ "$watch_seconds" -gt "$status_checkpoint_seconds" ]; then
+          watch_seconds=$status_checkpoint_seconds
         fi
         if [ "$watch_seconds" -lt 1 ]; then watch_seconds=1; fi
         watch_status=0
@@ -1227,18 +1316,25 @@ agent_tools_subagents:
             gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 \
             > "$bundle_dir/watch.log" 2>&1 || watch_status=$?
         fi
+        if [ -n "${pr_number:-}" ]; then
+          gh pr checks "$pr_number" --repo "$repo" \
+            > "$bundle_dir/status-check-$(date +%s).tsv" 2>&1 || true
+        fi
         printf '%s %s\n' "$watch_status" "$watch_seconds" \
           > "$bundle_dir/watch.bound"
         ```
 
       - `timeout` exits `124` when it stops the watcher. When `watch_seconds`
         was the remaining assignment budget, record a distinct
-        `deadline-reached` outcome. When the execution allowance or the
-        30-minute cap expired first, record a bounded-call checkpoint, re-read
-        the run state, and continue while assignment budget remains. Treat a
-        `timeout` stop as an observation outcome, not as a workflow failure.
-        Leave the run's own status as observed. Reaching a bound stops only the
-        local watcher; never cancel the hosted run.
+        `deadline-reached` outcome. When the status checkpoint, execution
+        allowance, or 30-minute cap expired first, record a bounded-call
+        checkpoint, re-read the run state and the refreshed commit statuses,
+        and continue while assignment budget remains. The status refresh after
+        each call is the bounded wake-up for a commit status that completes
+        while the run remains pending. Treat a `timeout` stop as an observation
+        outcome, not as a workflow failure. Leave the run's own status as
+        observed. Reaching a bound stops only the local watcher; never cancel
+        the hosted run.
       - Record the watch command, exit code, and observation timestamps.
         A watcher exit code alone is not a workflow verdict: authentication,
         network, or API errors can also stop the watcher. After the watcher
@@ -1350,16 +1446,17 @@ agent_tools_subagents:
         For stream observation, include the PR URL, listener exit status,
         attach and reconnect notices, and reconciliation checkpoint paths;
         do not invent a run identity for a PR-level event.
-      - For a stream wait, `event-stream.jsonl`, `event-stream.stderr`, and
-        `event-stream.exit` exist for each listener call;
+      - For a stream wait, each call has a `stream-call-*` directory containing
+        `event-stream.jsonl`, `event-stream.stderr`, `event-stream.exit`, the
+        `reconcile-<n>.json`, `.tsv`, and `.status` files, and the
+        expected-checks input; `stream-latest` points at the newest call.
         `event-stream.exit` records the stop reason, listener status, and
-        timestamp. Each live reconciliation checkpoint is retained as
-        `reconcile-<n>.json` and `reconcile-<n>.tsv`, separate from run and
-        attempt evidence. A PR-level suite event never supplies a run ID or
-        attempt.
+        timestamp. These are separate from run and attempt evidence. A
+        PR-level suite event never supplies a run ID or attempt.
       - In the polling fallback, `run.json`, `watch.log`, and `watch.bound`
         exist for every observed run and attempt; `watch.bound` records the
-        watcher exit status and the bound used.
+        watcher exit status and the bound used, and each refreshed commit-status
+        view is retained as `status-check-<timestamp>.tsv`.
         `failed.log` and `failed-log.stderr` are conditional: they exist only
         for a run that reached `status=completed` with a non-success
         conclusion. A successful, still-pending, missing, or inaccessible run

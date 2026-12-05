@@ -286,7 +286,9 @@ foreground observer loop, the scrutineer runs `gh event listen` for
 reconciles the live head and complete check set on every attach or reconnect
 notice, every event, and each status checkpoint, treats exit 8 as an
 observation checkpoint, and stops when every applicable check is terminal. It
-never treats one suite event as proof that all CI passed.
+reads the complete `statusCheckRollup`, not the deduplicated `gh pr checks`
+view, and each bounded call writes its own `stream-call-*` evidence directory.
+It never treats one suite event as proof that all CI passed.
 
 `comenq-coderabbit` links to the same procedure but keeps the CodeRabbit commit
 status, substantive replies, and queue delivery as separate evidence. A suite

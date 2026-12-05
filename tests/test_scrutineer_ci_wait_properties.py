@@ -82,22 +82,26 @@ def _first_eligible(transcript: Transcript) -> bool:
     return bool(transcript.checkpoints) and eligible(transcript.checkpoints[0].state)
 
 
+def _stopped_here(state: LiveState) -> bool:
+    """Return whether this checkpoint ends the wait."""
+    return state.all_terminal or state.rate_limit_seconds > state.budget_remaining
+
+
 def _changed_before_stop(transcript: Transcript) -> bool:
     """Return whether a candidate change precedes any terminal or rate stop."""
     expected_head = transcript.initial_head
     expected_base = transcript.initial_base
     for checkpoint in transcript.checkpoints:
         state = checkpoint.state
-        if state.head != expected_head or state.base != expected_base:
+        if (state.head, state.base) != (expected_head, expected_base):
             return True
-        if state.all_terminal or state.rate_limit_seconds > state.budget_remaining:
+        if _stopped_here(state):
             return False
-        expected_head = state.head
-        expected_base = state.base
+        expected_head, expected_base = state.head, state.base
     if transcript.exit_status in (8, 124) and transcript.exit_state is not None:
-        return (
-            transcript.exit_state.head != expected_head
-            or transcript.exit_state.base != expected_base
+        return (transcript.exit_state.head, transcript.exit_state.base) != (
+            expected_head,
+            expected_base,
         )
     return False
 

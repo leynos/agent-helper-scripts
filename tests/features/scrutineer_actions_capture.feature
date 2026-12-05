@@ -46,6 +46,15 @@ Feature: Scrutineer captures GitHub Actions evidence
     And the watcher bound is recorded as 60
     And the attempt snapshot is captured
 
+  Scenario: The fallback status checkpoint wakes the watcher
+    Given a run that completed with conclusion "failure"
+    And the status checkpoint is 1 seconds
+    And the watcher hangs for 5 seconds
+    When the capture procedures run with 300 seconds of budget remaining
+    Then the watcher status is recorded as 124
+    And the watcher bound is recorded as 1
+    And the commit-status checkpoint is refreshed
+
   Scenario: A log retrieval failure stays separate from the run's conclusion
     Given a run that completed with conclusion "failure"
     And the watcher exits with status 1

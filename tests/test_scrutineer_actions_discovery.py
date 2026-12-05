@@ -48,7 +48,7 @@ PUBLISHED_SNIPPET_COUNT = 8
 
 # Each procedure is selected by a fragment unique to it, so reordering the
 # manifest cannot silently swap one procedure for another.
-PR_RESOLUTION = "gh pr checks"
+PR_RESOLUTION = "pr-checks.tsv"
 COMMIT_RESOLUTION = "gh run list"
 VERIFICATION = "candidate_state="
 RECHECK = "attempt.superseded"

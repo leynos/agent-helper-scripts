@@ -4,13 +4,15 @@ The scrutineer manifest publishes the stream wait as one foreground shell
 procedure. These tests extract that procedure verbatim and run it against a
 fake `gh` that streams an attach notice before sleeping, so reconciliation must
 happen while the listener is still attached. The fake also exercises the
-independent commit-status checkpoint and a transport failure.
+complete check rollup, expected-check validation, candidate changes, read
+failures, bounded reconciliation, per-call evidence, and a transport failure.
 
 No real GitHub request or preview stream is involved.
 """
 
 from __future__ import annotations
 
+import dataclasses as dc
 import os
 import shutil
 import subprocess
@@ -31,17 +33,60 @@ case "$1 $2" in
   "pr view")
     if printf '%s\\n' "$*" | grep -q -- '--jq .url'; then
       printf '%s\\n' 'https://github.com/octo/example/pull/124'
-    else
-      printf '%s\\n' '{"state":"OPEN","isDraft":false,"headRefOid":"head1",\
-"baseRefOid":"base1","url":"https://github.com/octo/example/pull/124"}'
+      exit 0
     fi
-    ;;
-  "pr checks")
-    count_file="$FAKE_DIR/checks-count"
+    if [ "${FAKE_VIEW_FAIL:-0}" = 1 ]; then
+      printf 'pr view failed\\n' >&2
+      exit 1
+    fi
+    if [ "${FAKE_VIEW_STALL:-0}" = 1 ]; then
+      sleep 30 &
+      sleeper=$!
+      trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
+      wait "$sleeper"
+    fi
+    count_file="$FAKE_DIR/view-count"
     count=$(cat "$count_file" 2>/dev/null || echo 0)
     count=$(( count + 1 ))
     printf '%s' "$count" > "$count_file"
+    head="head1"
+    if [ "${FAKE_HEAD_CHANGE:-0}" = 1 ]; then
+      head="head2"
+    fi
+    pending=0
     if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
+      rollup='[{"__typename":"CheckRun","name":"CI","status":"COMPLETED",\
+"conclusion":"SUCCESS","workflowName":"CI"},{"__typename":"CheckRun",\
+"name":"CI","status":"IN_PROGRESS","conclusion":"","workflowName":"Other"}]'
+    elif [ "$pending" -eq 1 ]; then
+      rollup='[{"__typename":"CheckRun","name":"CI","status":"IN_PROGRESS",\
+"conclusion":"","workflowName":"CI"}]'
+    else
+      rollup='[{"__typename":"CheckRun","name":"CI","status":"COMPLETED",\
+"conclusion":"SUCCESS","workflowName":"CI"}]'
+    fi
+    printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s",\
+"baseRefOid":"base1","url":"https://github.com/octo/example/pull/124",\
+"statusCheckRollup":%s}\\n' "$head" "$rollup"
+    ;;
+  "pr checks")
+    count=$(cat "$FAKE_DIR/view-count" 2>/dev/null || echo 0)
+    pending=0
+    if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
+      printf 'CI\\tpass\\t1s\\t\\t\\nCI\\tpending\\t0\\t\\t\\n'
+    elif [ "$pending" -eq 1 ]; then
       printf 'CI\\tpending\\t0\\t\\t\\n'
     else
       printf 'CI\\tpass\\t1s\\t\\t\\n'
@@ -51,6 +96,10 @@ case "$1 $2" in
     if [ "${FAKE_FAIL:-0}" = 1 ]; then
       printf 'event stream failed\\n' >&2
       exit 1
+    fi
+    if [ "${FAKE_LISTEN_EXIT:-0}" -ne 0 ]; then
+      printf '%s\\n' "${FAKE_NOTICE:-}" >&2
+      exit "$FAKE_LISTEN_EXIT"
     fi
     printf '%s\\n' "${FAKE_NOTICE:-}" >&2
     sleep 30 &
@@ -66,41 +115,52 @@ esac
 """
 
 
-def _run_observer(
-    tmp_path: Path,
-    *,
-    notice: str,
-    pending_first: bool = False,
-    status_checkpoint: int = 60,
-    fail: bool = False,
-) -> tuple[subprocess.CompletedProcess[str], float, Path]:
-    """Run the published observer against a streaming fake `gh`.
+@dc.dataclass(frozen=True)
+class ObserverOptions:
+    """Options for one observer rehearsal."""
 
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for the fake `gh`, bundle, and listener marker.
-    notice : str
-        Stderr notice the fake listener prints before sleeping.
-    pending_first : bool, optional
-        Whether the first `gh pr checks` call reports a pending check.
-    status_checkpoint : int, optional
-        Independent status-check interval for the published procedure.
-    fail : bool, optional
-        Make the fake listener exit with a transport error instead.
+    notice: str = ""
+    pending_first: bool = False
+    always_pending: bool = False
+    duplicate_pending: bool = False
+    head_change: bool = False
+    view_fail: bool = False
+    view_stall: bool = False
+    fail: bool = False
+    listen_exit: int = 0
+    status_checkpoint: int = 60
+    allowance: int = 60
+    reconcile_timeout: int = 30
+    expected_checks: str | None = None
+    bundle: Path | None = None
 
-    Returns
-    -------
-    tuple
-        The completed Bash process, its elapsed seconds, and the bundle path.
-    """
-    bundle = tmp_path / "bundle"
-    bundle.mkdir()
+
+@dc.dataclass(frozen=True)
+class Outcome:
+    """A completed observer rehearsal."""
+
+    completed: subprocess.CompletedProcess[str]
+    elapsed: float
+    bundle: Path
+
+
+def _write_fake_gh(tmp_path: Path) -> Path:
+    """Write the streaming fake `gh` and return its directory."""
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     fake_gh = bin_dir / "gh"
     fake_gh.write_text(FAKE_GH, encoding="utf-8")
     fake_gh.chmod(0o755)
+    return bin_dir
+
+
+def _environment(
+    tmp_path: Path,
+    bundle: Path,
+    options: ObserverOptions,
+) -> dict[str, str]:
+    """Return the child environment for the fake and the observer."""
+    bin_dir = _write_fake_gh(tmp_path)
     environment = os.environ.copy()
     environment.pop("BASH_ENV", None)
     environment.update(
@@ -108,100 +168,228 @@ def _run_observer(
             "PATH": f"{bin_dir}:{environment.get('PATH', '')}",
             "BUNDLE_DIR": str(bundle),
             "FAKE_DIR": str(tmp_path),
-            "FAKE_NOTICE": notice,
-            "FAKE_PENDING_FIRST": "1" if pending_first else "0",
-            "FAKE_FAIL": "1" if fail else "0",
-            "STATUS_CHECKPOINT": str(status_checkpoint),
+            "FAKE_NOTICE": options.notice,
+            "FAKE_PENDING_FIRST": "1" if options.pending_first else "0",
+            "FAKE_ALWAYS_PENDING": "1" if options.always_pending else "0",
+            "FAKE_DUPLICATE_PENDING": "1" if options.duplicate_pending else "0",
+            "FAKE_HEAD_CHANGE": "1" if options.head_change else "0",
+            "FAKE_VIEW_FAIL": "1" if options.view_fail else "0",
+            "FAKE_VIEW_STALL": "1" if options.view_stall else "0",
+            "FAKE_FAIL": "1" if options.fail else "0",
+            "FAKE_LISTEN_EXIT": str(options.listen_exit),
+            "STATUS_CHECKPOINT": str(options.status_checkpoint),
         },
     )
-    preamble = textwrap.dedent(
-        """\
-        set -u
+    return environment
+
+
+def _preamble(options: ObserverOptions) -> str:
+    """Return the observer's bound variable prelude."""
+    return textwrap.dedent(
+        f"""\
+        set -eu
         repo="octo/example"
         pr_number="124"
         pr_url="https://github.com/octo/example/pull/124"
         bundle_dir="$BUNDLE_DIR"
         deadline_epoch=$(( $(date +%s) + 120 ))
-        execution_allowance_seconds=60
+        execution_allowance_seconds={options.allowance}
         status_checkpoint_seconds="$STATUS_CHECKPOINT"
+        reconcile_timeout_seconds={options.reconcile_timeout}
+        expected_head="head1"
+        expected_base="base1"
         """,
     )
+
+
+def _run_observer(
+    tmp_path: Path,
+    options: ObserverOptions | None = None,
+) -> Outcome:
+    """Run the published observer against the streaming fake `gh`."""
+    settings = options or ObserverOptions()
+    bundle = settings.bundle or (tmp_path / "bundle")
+    bundle.mkdir(parents=True, exist_ok=True)
+    if settings.expected_checks is not None:
+        (bundle / "expected-checks.txt").write_text(
+            settings.expected_checks + "\n", encoding="utf-8"
+        )
     started = time.monotonic()
     completed = subprocess.run(  # noqa: S603 - fixed arguments.
-        [BASH, "-c", preamble + snippet_containing("gh event listen")],
-        env=environment,
+        [BASH, "-c", _preamble(settings) + snippet_containing("gh event listen")],
+        env=_environment(tmp_path, bundle, settings),
         text=True,
         capture_output=True,
         check=False,
         timeout=60,
         stdin=subprocess.DEVNULL,
     )
-    return completed, time.monotonic() - started, bundle
+    return Outcome(
+        completed=completed,
+        elapsed=time.monotonic() - started,
+        bundle=bundle,
+    )
+
+
+def _latest_call(bundle: Path) -> Path:
+    """Return the call directory named by the bundle's `stream-latest`."""
+    return Path((bundle / "stream-latest").read_text(encoding="utf-8").strip())
 
 
 def _exit_fields(bundle: Path) -> list[str]:
     """Return the stop reason, listener status, and timestamp fields."""
-    return (bundle / "event-stream.exit").read_text(encoding="utf-8").split()
+    return (_latest_call(bundle) / "event-stream.exit").read_text().split()
+
+
+def _assert_stop(
+    tmp_path: Path,
+    outcome: Outcome,
+    *,
+    reason: str,
+    terminated: bool = True,
+) -> None:
+    """Assert the observer completed with the expected stop outcome."""
+    assert outcome.completed.returncode == 0, outcome.completed.stderr
+    assert outcome.elapsed < 15
+    assert _exit_fields(outcome.bundle)[0] == reason, _exit_fields(outcome.bundle)
+    assert (tmp_path / "listener-terminated").is_file() is terminated
 
 
 def test_attach_notice_reconciles_before_listener_exit(tmp_path: Path) -> None:
     """The observer reads live checks while the listener is still attached."""
-    completed, elapsed, bundle = _run_observer(
+    outcome = _run_observer(
         tmp_path,
-        notice="Listening for events.",
+        ObserverOptions(notice="Listening for events."),
     )
 
-    assert completed.returncode == 0, completed.stderr
-    assert elapsed < 15, "the observer must stop the listener, not await its sleep"
-    assert _exit_fields(bundle)[0] == "terminal", _exit_fields(bundle)
-    assert (tmp_path / "listener-terminated").is_file()
-    assert "pass" in (bundle / "reconcile-0.tsv").read_text(encoding="utf-8")
-    assert "Listening for events." in (
-        bundle / "event-stream.stderr"
-    ).read_text(encoding="utf-8")
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "pass" in (call / "reconcile-0.tsv").read_text()
+    assert "Listening for events." in (call / "event-stream.stderr").read_text()
 
 
 def test_resubscription_notice_reconciles(tmp_path: Path) -> None:
     """The resubscription notice is an attachment notice too."""
-    completed, elapsed, bundle = _run_observer(
+    outcome = _run_observer(
         tmp_path,
-        notice="Listening for events on a new subscription.",
+        ObserverOptions(notice="Listening for events on a new subscription."),
     )
 
-    assert completed.returncode == 0, completed.stderr
-    assert elapsed < 15
-    assert _exit_fields(bundle)[0] == "terminal", _exit_fields(bundle)
+    _assert_stop(tmp_path, outcome, reason="terminal")
     assert "Listening for events on a new subscription." in (
-        bundle / "event-stream.stderr"
-    ).read_text(encoding="utf-8")
+        _latest_call(outcome.bundle) / "event-stream.stderr"
+    ).read_text()
 
 
 def test_status_checkpoint_wakes_without_a_suite_event(tmp_path: Path) -> None:
     """A commit status that completes without an event still ends the wait."""
-    completed, elapsed, bundle = _run_observer(
+    outcome = _run_observer(
         tmp_path,
-        notice="",
-        pending_first=True,
-        status_checkpoint=1,
+        ObserverOptions(pending_first=True, status_checkpoint=1),
     )
 
-    assert completed.returncode == 0, completed.stderr
-    assert elapsed < 15
-    assert _exit_fields(bundle)[0] == "terminal", _exit_fields(bundle)
-    assert "pending" in (bundle / "reconcile-0.tsv").read_text(encoding="utf-8")
-    assert "pass" in (bundle / "reconcile-1.tsv").read_text(encoding="utf-8")
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "pending" in (call / "reconcile-0.tsv").read_text()
+    assert "pass" in (call / "reconcile-1.tsv").read_text()
+
+
+def test_duplicate_provider_names_do_not_hide_pending_checks(
+    tmp_path: Path,
+) -> None:
+    """The complete rollup keeps a same-name pending check visible."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            duplicate_pending=True,
+            allowance=3,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_missing_expected_check_prevents_terminal_stop(tmp_path: Path) -> None:
+    """A named expected check must appear before the set is terminal."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            expected_checks="Missing check",
+            allowance=3,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_candidate_head_change_records_superseded(tmp_path: Path) -> None:
+    """A moved head stops the observer before it can call the checks terminal."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(notice="Listening for events.", head_change=True),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="superseded")
+
+
+def test_failed_pr_read_records_observation_error(tmp_path: Path) -> None:
+    """A failed PR read is not a terminal or a check verdict."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(notice="Listening for events.", view_fail=True),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="observation-error")
+
+
+def test_stalled_reconciliation_is_bounded(tmp_path: Path) -> None:
+    """A stalled PR read is bounded and still cleans up the listener."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            view_stall=True,
+            reconcile_timeout=2,
+            allowance=10,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="observation-error")
 
 
 def test_transport_error_is_recorded_separately(tmp_path: Path) -> None:
     """A listener error is not reported as a terminal or a check verdict."""
-    completed, _elapsed, bundle = _run_observer(
+    outcome = _run_observer(
         tmp_path,
-        notice="",
-        fail=True,
+        ObserverOptions(fail=True),
     )
 
-    assert completed.returncode == 0, completed.stderr
-    fields = _exit_fields(bundle)
-    assert fields[0] == "none", fields
-    assert fields[1] == "1", fields
-    assert not (tmp_path / "listener-terminated").exists()
+    _assert_stop(tmp_path, outcome, reason="none", terminated=False)
+    assert _exit_fields(outcome.bundle)[1] == "1"
+
+
+def test_bounded_calls_preserve_evidence(tmp_path: Path) -> None:
+    """Two exit-8 calls keep separate evidence directories."""
+    first = _run_observer(
+        tmp_path,
+        ObserverOptions(notice="Listening for events.", listen_exit=8),
+    )
+    assert first.completed.returncode == 0, first.completed.stderr
+
+    second = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            listen_exit=8,
+            bundle=first.bundle,
+        ),
+    )
+    assert second.completed.returncode == 0, second.completed.stderr
+
+    calls = sorted(second.bundle.glob("stream-call-*"))
+    assert len(calls) == 2, calls
+    for call in calls:
+        assert (call / "event-stream.stderr").read_text()
+        assert (call / "event-stream.exit").read_text().split()[1] == "8"

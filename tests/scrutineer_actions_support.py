@@ -99,6 +99,24 @@ STREAM_EVENT = (
     '"data":{"conclusion":"success","api_url":"https://api.github.com/repos/'
     'octo/example/check-suites/1"}}\n'
 )
+TERMINAL_ROLLUP: tuple[dict[str, object], ...] = (
+    {
+        "__typename": "CheckRun",
+        "name": "CI",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "workflowName": "CI",
+    },
+)
+PENDING_ROLLUP: tuple[dict[str, object], ...] = (
+    {
+        "__typename": "CheckRun",
+        "name": "CI",
+        "status": "IN_PROGRESS",
+        "conclusion": "",
+        "workflowName": "CI",
+    },
+)
 
 
 @dc.dataclass(frozen=True)
@@ -106,6 +124,7 @@ class GhDoubleOptions:
     """Optional canned responses and failure settings for the doubled `gh`."""
 
     pr_checks: str = PR_CHECKS_TSV
+    status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
     run_list: Sequence[dict[str, object]] | None = None
     candidate: dict[str, object] | None = None
     latest_attempt: str | None = None
@@ -191,6 +210,7 @@ class GhDouble:
         settings = options or GhDoubleOptions()
         self.assignment = assignment
         self.pr_checks = settings.pr_checks
+        self.status_check_rollup = settings.status_check_rollup
         self.run_list = settings.run_list
         self.candidate = settings.candidate
         self.latest_attempt = settings.latest_attempt or assignment.attempt
@@ -308,7 +328,9 @@ class GhDouble:
                 "number": int(self.assignment.pr_number),
                 "headRefOid": self.assignment.expected_sha,
                 "baseRefName": self.assignment.base_ref,
+                "baseRefOid": self.assignment.base_ref,
                 "url": self._pr_url(),
+                "statusCheckRollup": list(self.status_check_rollup),
             }
             if _flag_value(args, "--jq") == ".url":
                 return (f"{payload['url']}\n", "", 0)
@@ -488,6 +510,8 @@ def preamble(assignment: Assignment, *, deadline_offset: int = 300) -> str:
         run_id="{assignment.run_id}"
         attempt="{assignment.attempt}"
         expected_sha="{assignment.expected_sha}"
+        expected_head="{assignment.expected_sha}"
+        expected_base="{assignment.base_ref}"
         bundle_dir="$BUNDLE_DIR"
         deadline_epoch=$(( $(date +%s) + ({deadline_offset}) ))
         """

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import time
 import typing as typ
+from pathlib import Path
 
 import pytest
 from cmd_mox import CmdMox, EnvironmentManager, skip_if_unsupported
@@ -21,6 +22,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 from scrutineer_actions_support import (
     CHECK_SUITE_EVENT,
     MISSING_PREREQUISITES,
+    PENDING_ROLLUP,
     Assignment,
     GhDouble,
     GhDoubleOptions,
@@ -164,6 +166,13 @@ def _execution_allowance(capture: dict[str, typ.Any], seconds: int) -> None:
 def _checks_pending(capture: dict[str, typ.Any]) -> None:
     """Keep the observer loop waiting after its reconciliation."""
     capture["options"]["pr_checks"] = "CI\tpending\t0\t\t\n"
+    capture["options"]["status_check_rollup"] = PENDING_ROLLUP
+
+
+@given(parsers.parse("the status checkpoint is {seconds:d} seconds"))
+def _status_checkpoint(capture: dict[str, typ.Any], seconds: int) -> None:
+    """Bind the fallback's independent commit-status checkpoint interval."""
+    capture["status_checkpoint_seconds"] = seconds
 
 
 @when(
@@ -213,12 +222,13 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
         shim_dir = manager.shim_dir
         assert shim_dir is not None, "cmd-mox must expose its shim directory"
         assert_gh_is_doubled(environment, shim_dir)
+        bindings = ""
         allowance = capture.get("execution_allowance_seconds")
-        bindings = (
-            ""
-            if allowance is None
-            else f"execution_allowance_seconds={allowance}\n"
-        )
+        if allowance is not None:
+            bindings += f"execution_allowance_seconds={allowance}\n"
+        checkpoint = capture.get("status_checkpoint_seconds")
+        if checkpoint is not None:
+            bindings += f"status_checkpoint_seconds={checkpoint}\n"
         completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
@@ -272,7 +282,11 @@ def _run_stream_procedure(capture: dict[str, typ.Any], budget: int) -> None:
             environment=environment,
         )
         capture["journal"] = list(mox.journal)
-    fields = (bundle_dir / "event-stream.exit").read_text().split()
+    call_dir = Path(
+        (bundle_dir / "stream-latest").read_text(encoding="utf-8").strip()
+    )
+    capture["call_dir"] = call_dir
+    fields = (call_dir / "event-stream.exit").read_text().split()
     assert len(fields) == 3, f"expected stop reason, status, timestamp: {fields}"
     capture["stop_reason"] = fields[0]
     capture["stream_status"] = int(fields[1])
@@ -301,6 +315,15 @@ def _assert_watch_bound(capture: dict[str, typ.Any], seconds: int) -> None:
     assert int(fields[1]) == seconds, (
         f"expected watcher bound {seconds}, got {fields[1]}"
     )
+
+
+@then("the commit-status checkpoint is refreshed")
+def _assert_status_checkpoint(capture: dict[str, typ.Any]) -> None:
+    """The fallback reads `gh pr checks` after each bounded watcher call."""
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    files = list(bundle_dir.glob("status-check-*.tsv"))
+
+    assert files, "the fallback must refresh commit statuses after the watch"
 
 
 @then(parsers.parse("the log retrieval status is recorded as {status:d}"))
@@ -481,8 +504,8 @@ def _assert_listener_timeout(capture: dict[str, typ.Any], timeout: str) -> None:
 @then("the stream listener attach notice is preserved")
 def _assert_stream_notice(capture: dict[str, typ.Any]) -> None:
     """The attach/reconnect notice is transport evidence, not an event."""
-    bundle_dir = typ.cast("Path", capture["bundle_dir"])
-    notices = (bundle_dir / "event-stream.stderr").read_text()
+    call_dir = typ.cast("Path", capture["call_dir"])
+    notices = (call_dir / "event-stream.stderr").read_text()
 
     assert "Listening for events." in notices, (
         "the attach notice must be preserved in event-stream.stderr"
@@ -492,8 +515,8 @@ def _assert_stream_notice(capture: dict[str, typ.Any]) -> None:
 @then("the stream listener attach notice is preserved twice")
 def _assert_stream_notice_twice(capture: dict[str, typ.Any]) -> None:
     """A reconnect preserves both attachment notices in the bundle."""
-    bundle_dir = typ.cast("Path", capture["bundle_dir"])
-    notices = (bundle_dir / "event-stream.stderr").read_text()
+    call_dir = typ.cast("Path", capture["call_dir"])
+    notices = (call_dir / "event-stream.stderr").read_text()
 
     assert notices.count("Listening for events.") == 2, notices
 
@@ -501,10 +524,10 @@ def _assert_stream_notice_twice(capture: dict[str, typ.Any]) -> None:
 @then("the suite event is preserved")
 def _assert_stream_event(capture: dict[str, typ.Any]) -> None:
     """The event line is preserved as one CloudEvent JSON object per line."""
-    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    call_dir = typ.cast("Path", capture["call_dir"])
     lines = [
         line
-        for line in (bundle_dir / "event-stream.jsonl").read_text().splitlines()
+        for line in (call_dir / "event-stream.jsonl").read_text().splitlines()
         if line.strip()
     ]
 
