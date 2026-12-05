@@ -330,7 +330,10 @@ def _assert_watch_status(capture: dict[str, typ.Any], status: int) -> None:
 def _assert_watch_bound(capture: dict[str, typ.Any], seconds: int) -> None:
     """The watcher bound is the smaller of the allowance and the budget."""
     bundle_dir = typ.cast("Path", capture["bundle_dir"])
-    fields = (bundle_dir / "watch.bound").read_text().split()
+    watch_dir = Path(
+        (bundle_dir / "watch-latest").read_text(encoding="utf-8").strip()
+    )
+    fields = (watch_dir / "watch.bound").read_text().split()
 
     assert len(fields) == 2, f"expected watch status and bound, got {fields}"
     assert int(fields[1]) == seconds, (
@@ -345,6 +348,26 @@ def _assert_status_checkpoint(capture: dict[str, typ.Any]) -> None:
     files = list(bundle_dir.glob("status-check-*.tsv"))
 
     assert files, "the fallback must refresh commit statuses after the watch"
+
+
+@then("both watcher records are preserved")
+def _assert_watch_records(capture: dict[str, typ.Any]) -> None:
+    """Two bounded calls keep separate watcher logs and bounds."""
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    calls = sorted(bundle_dir.glob("watch-call-*"))
+
+    assert len(calls) == 2, calls
+    for call in calls:
+        assert (call / "watch.log").is_file(), call
+        assert len((call / "watch.bound").read_text().split()) == 2, call
+
+
+@then("no commit-status checkpoint was refreshed")
+def _assert_no_status_checkpoint(capture: dict[str, typ.Any]) -> None:
+    """The fallback skips the status refresh once the deadline has expired."""
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+
+    assert not list(bundle_dir.glob("status-check-*.tsv"))
 
 
 @then("the second status checkpoint is pass")
@@ -519,8 +542,8 @@ def _assert_stop_reason_deadline(capture: dict[str, typ.Any]) -> None:
     assert capture["stop_reason"] == "deadline", capture["stop_reason"]
 
 
-@then(parsers.parse('the listener timeout is recorded as "{timeout}"'))
-def _assert_listener_timeout(capture: dict[str, typ.Any], timeout: str) -> None:
+@then(parsers.parse("the listener timeout is bounded by {seconds:d} seconds"))
+def _assert_listener_timeout(capture: dict[str, typ.Any], seconds: int) -> None:
     """The execution allowance must bound the listener's own timeout."""
     calls = capture["double"].calls("event", "listen")
 
@@ -528,8 +551,9 @@ def _assert_listener_timeout(capture: dict[str, typ.Any], timeout: str) -> None:
     args = calls[0]
     assert "--timeout" in args, args
     observed = args[args.index("--timeout") + 1]
-    assert observed == timeout, (
-        f"expected listener --timeout {timeout!r}, got {observed!r}"
+    observed_seconds = int(observed.removesuffix("s"))
+    assert 0 < observed_seconds <= seconds, (
+        f"expected listener --timeout at most {seconds}s, got {observed!r}"
     )
 
 

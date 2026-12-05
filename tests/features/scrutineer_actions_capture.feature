@@ -27,7 +27,14 @@ Feature: Scrutineer captures GitHub Actions evidence
     When the capture procedures run with -5 seconds of budget remaining
     Then the watcher status is recorded as 124
     And no watcher was started
+    And no commit-status checkpoint was refreshed
     And the attempt snapshot is captured
+
+  Scenario: Bounded fallback calls preserve watcher evidence
+    Given a run that completed with conclusion "failure"
+    And the watcher exits with status 1
+    When the capture procedures run twice with 300 seconds of budget remaining
+    Then both watcher records are preserved
 
   Scenario: A watcher outliving its budget is stopped by the deadline
     Given a run that completed with conclusion "failure"
@@ -123,7 +130,7 @@ Feature: Scrutineer captures GitHub Actions evidence
     And the execution allowance is 60 seconds
     When the stream wait procedure runs with 300 seconds of budget remaining
     Then the stream listener status is recorded as 0
-    And the listener timeout is recorded as "55s"
+    And the listener timeout is bounded by 55 seconds
     And the stream stop reason is none
 
   Scenario: A reconnect is preserved as a second attach notice

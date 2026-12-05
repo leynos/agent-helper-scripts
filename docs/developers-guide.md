@@ -1348,9 +1348,10 @@ gh event listen --resource PR_URL \
   --follow --timeout TIMEOUT
 ```
 
-The call is bounded by the lesser of 30 minutes, the execution allowance, and
-the observation deadline; the same bound applies to the outer `timeout`, with
-the listener's own timeout leaving a five-second cleanup margin inside it. The
+The call deadline is established before the PR URL is resolved, so URL
+resolution counts against the same bound. The call is bounded by the lesser of
+30 minutes, the execution allowance, and the observation deadline; the
+listener's own timeout leaves a five-second cleanup margin inside it. The
 observer reconciles on every attach or reconnect notice, every event, and each
 status checkpoint, and stops the listener intentionally once every applicable
 check is terminal. Each read is bounded by `reconcile_timeout_seconds` and the
@@ -1418,7 +1419,8 @@ fallback watcher is wrapped in `timeout`, using the smaller of the execution
 allowance, the remaining observation budget, and `status_checkpoint_seconds`.
 After each bounded watcher call, the fallback refreshes `gh pr checks` so a
 commit status that completes without a suite event is observed at the next
-checkpoint. A `124` from assignment-budget expiry is recorded as a distinct
+checkpoint; the refresh is bounded by the remaining deadline and skipped once
+it has expired. A `124` from assignment-budget expiry is recorded as a distinct
 `deadline-reached` outcome; one from the execution allowance or status
 checkpoint is a bounded-call checkpoint. Neither is a workflow failure. A
 stream listener's own `8` is an observation checkpoint rather than a deadline
@@ -1449,8 +1451,10 @@ and `candidate-runs.txt` for PR-scoped resolution, with
 `run-list.json` and `candidate-runs.txt` for commit-scoped resolution, with
 `candidates.missing` written only when no runs were found for the commit; and
 `candidate.json` plus `candidate-identity.txt` for verification. The bundle
-also holds `run.json`, `watch.log`, and each refreshed commit-status view as
-`status-check-<timestamp>.tsv`, plus `recheck.json` from the attempt recheck
+also holds `run.json` and a `watch-call-*` directory per bounded watch call;
+each holds `watch.log` and `watch.bound`, and `watch-latest` points at the
+newest. Each refreshed commit-status view is retained as
+`status-check-<timestamp>.tsv`, and `recheck.json` covers the attempt recheck
 before hand-off, with `attempt.superseded` written only when the latest attempt
 differs from the one the evidence covers. `failed.log` and `failed-log.stderr`
 are conditional: they are captured only for a run that has reached

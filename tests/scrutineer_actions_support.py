@@ -320,6 +320,15 @@ class GhDouble:
             f"{self.assignment.pr_number}"
         )
 
+    def _next_pr_checks(self) -> str:
+        """Return the next canned `gh pr checks` output."""
+        sequence = self.pr_checks_sequence
+        if not sequence:
+            return self.pr_checks
+        if len(sequence) > 1:
+            return sequence.pop(0)
+        return sequence[0]
+
     def _handle_pr(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh pr view`` with the PR identity and ``gh pr checks`` with the table."""
         self._check_repo(args)
@@ -339,11 +348,7 @@ class GhDouble:
             return (json.dumps(payload), "", 0)
         # `gh pr checks` exits nonzero whenever a check is failing or pending;
         # the procedure must not gate its parse on that.
-        sequence = self.pr_checks_sequence
-        if sequence:
-            value = sequence.pop(0) if len(sequence) > 1 else sequence[0]
-            return (value, "", 8)
-        return (self.pr_checks, "", 8)
+        return (self._next_pr_checks(), "", 8)
 
     def _handle_run_list(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh run list`` after checking the commit filter and flags."""

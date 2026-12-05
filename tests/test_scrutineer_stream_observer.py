@@ -32,6 +32,16 @@ set -u
 case "$1 $2" in
   "pr view")
     if printf '%s\\n' "$*" | grep -q -- '--jq .url'; then
+      if [ "${FAKE_URL_FAIL:-0}" = 1 ]; then
+        printf 'url resolution failed\\n' >&2
+        exit 1
+      fi
+      if [ "${FAKE_URL_STALL:-0}" = 1 ]; then
+        sleep 30 &
+        sleeper=$!
+        trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
+        wait "$sleeper"
+      fi
       printf '%s\\n' 'https://github.com/octo/example/pull/124'
       exit 0
     fi
@@ -150,6 +160,8 @@ class ObserverOptions:
     view_stall: bool = False
     view_delay: int = 0
     checks_stall: bool = False
+    url_stall: bool = False
+    url_fail: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -204,6 +216,8 @@ def _environment(
             "FAKE_VIEW_STALL": "1" if options.view_stall else "0",
             "FAKE_VIEW_DELAY": str(options.view_delay),
             "FAKE_CHECKS_STALL": "1" if options.checks_stall else "0",
+            "FAKE_URL_STALL": "1" if options.url_stall else "0",
+            "FAKE_URL_FAIL": "1" if options.url_fail else "0",
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
             "STATUS_CHECKPOINT": str(options.status_checkpoint),
@@ -437,6 +451,38 @@ def test_stalled_reconciliation_is_bounded(tmp_path: Path) -> None:
     )
 
     _assert_stop(tmp_path, outcome, reason="observation-error")
+
+
+def test_url_resolution_at_the_deadline_is_bounded(tmp_path: Path) -> None:
+    """A stalled URL resolution cannot outlive a short foreground allowance."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(url_stall=True, allowance=1),
+    )
+
+    _assert_stop(
+        tmp_path,
+        outcome,
+        reason="deadline",
+        terminated=False,
+    )
+    assert outcome.elapsed < 5
+
+
+def test_url_resolution_failure_records_transport_error(tmp_path: Path) -> None:
+    """A failed URL resolution with budget left is a transport outcome."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(url_fail=True, allowance=10),
+    )
+
+    _assert_stop(
+        tmp_path,
+        outcome,
+        reason="pr-url-unavailable",
+        terminated=False,
+    )
+    assert _exit_fields(outcome.bundle)[1] == "1"
 
 
 def test_transport_error_is_recorded_separately(tmp_path: Path) -> None:

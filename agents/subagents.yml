@@ -979,18 +979,34 @@ agent_tools_subagents:
         points `stream-latest` at it:
 
         ```bash
-        pr_url=$(timeout "${reconcile_timeout_seconds:-30}s" \
-          gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
-          || pr_url=""
-        remaining_seconds=$(( deadline_epoch - $(date +%s) ))
+        call_start=$(date +%s)
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
         status_checkpoint_seconds=${status_checkpoint_seconds:-60}
         reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
         expected_checks_file=${expected_checks_file:-$bundle_dir/expected-checks.txt}
-        listen_seconds=$execution_allowance_seconds
-        if [ "$remaining_seconds" -lt "$listen_seconds" ]; then
-          listen_seconds=$remaining_seconds
+        remaining_assignment=$(( deadline_epoch - call_start ))
+        call_seconds=$execution_allowance_seconds
+        if [ "$remaining_assignment" -le 0 ]; then
+          call_seconds=0
+        elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
+          call_seconds=$remaining_assignment
         fi
+        call_deadline=$(( call_start + call_seconds ))
+        if [ "$call_seconds" -gt 0 ]; then
+          url_timeout=$call_seconds
+          if [ "$url_timeout" -gt 30 ]; then url_timeout=30; fi
+          pr_url_status=0
+          pr_url=$(timeout "${url_timeout}s" \
+            gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
+            || pr_url_status=$?
+          if [ "$pr_url_status" -ne 0 ]; then
+            pr_url=""
+          fi
+        else
+          pr_url=""
+        fi
+        remaining_seconds=$(( call_deadline - $(date +%s) ))
+        listen_seconds=$remaining_seconds
         if [ "$listen_seconds" -gt 1800 ]; then listen_seconds=1800; fi
         if [ "$listen_seconds" -lt 1 ]; then listen_seconds=1; fi
         cleanup_margin=5
@@ -1108,14 +1124,13 @@ agent_tools_subagents:
 
         stream_status=0
         stop_reason=none
-        if [ -z "$pr_url" ]; then
-          stop_reason=pr-url-unavailable
-          stream_status=1
-        elif [ "$remaining_seconds" -le 0 ]; then
+        if [ "$remaining_seconds" -le 0 ]; then
           stop_reason=deadline
           stream_status=124
+        elif [ -z "$pr_url" ]; then
+          stop_reason=pr-url-unavailable
+          stream_status=1
         else
-          call_deadline=$(( $(date +%s) + listen_seconds ))
           stdout_log="$call_dir/event-stream.jsonl"
           stderr_log="$call_dir/event-stream.stderr"
           : > "$stdout_log"
@@ -1326,21 +1341,27 @@ agent_tools_subagents:
           watch_seconds=$status_checkpoint_seconds
         fi
         if [ "$watch_seconds" -lt 1 ]; then watch_seconds=1; fi
+        watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
         watch_status=0
         if [ "$remaining_seconds" -le 0 ]; then
           watch_status=124
         else
           timeout "${watch_seconds}s" \
             gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 \
-            > "$bundle_dir/watch.log" 2>&1 || watch_status=$?
+            > "$watch_call/watch.log" 2>&1 || watch_status=$?
         fi
-        if [ -n "${pr_number:-}" ]; then
-          timeout "${reconcile_timeout_seconds}s" \
+        status_seconds=$(( deadline_epoch - $(date +%s) ))
+        if [ "$status_seconds" -gt "$reconcile_timeout_seconds" ]; then
+          status_seconds=$reconcile_timeout_seconds
+        fi
+        if [ "$status_seconds" -gt 0 ] && [ -n "${pr_number:-}" ]; then
+          timeout "${status_seconds}s" \
             gh pr checks "$pr_number" --repo "$repo" \
             > "$bundle_dir/status-check-$(date +%s%N).tsv" 2>&1 || true
         fi
         printf '%s %s\n' "$watch_status" "$watch_seconds" \
-          > "$bundle_dir/watch.bound"
+          > "$watch_call/watch.bound"
+        printf '%s\n' "$watch_call" > "$bundle_dir/watch-latest"
         ```
 
       - `timeout` exits `124` when it stops the watcher. When `watch_seconds`
@@ -1350,10 +1371,13 @@ agent_tools_subagents:
         checkpoint, re-read the run state and the refreshed commit statuses,
         and continue while assignment budget remains. The status refresh after
         each call is the bounded wake-up for a commit status that completes
-        while the run remains pending. Treat a `timeout` stop as an observation
-        outcome, not as a workflow failure. Leave the run's own status as
-        observed. Reaching a bound stops only the local watcher; never cancel
-        the hosted run.
+        while the run remains pending; it is bounded by the remaining deadline
+        and skipped once that deadline has expired. Each call writes its own
+        `watch-call-*` directory and points `watch-latest` at it, so a later
+        checkpoint cannot overwrite an earlier watcher log or bound. Treat a
+        `timeout` stop as an observation outcome, not as a workflow failure.
+        Leave the run's own status as observed. Reaching a bound stops only the
+        local watcher; never cancel the hosted run.
       - Record the watch command, exit code, and observation timestamps.
         A watcher exit code alone is not a workflow verdict: authentication,
         network, or API errors can also stop the watcher. After the watcher
@@ -1472,10 +1496,11 @@ agent_tools_subagents:
         `event-stream.exit` records the stop reason, listener status, and
         timestamp. These are separate from run and attempt evidence. A
         PR-level suite event never supplies a run ID or attempt.
-      - In the polling fallback, `run.json`, `watch.log`, and `watch.bound`
-        exist for every observed run and attempt; `watch.bound` records the
-        watcher exit status and the bound used, and each refreshed commit-status
-        view is retained as `status-check-<timestamp>.tsv`.
+      - In the polling fallback, `run.json` and a `watch-call-*` directory exist
+        for every observed call. Each `watch-call-*` holds `watch.log` and
+        `watch.bound`, which records the watcher exit status and the bound
+        used; `watch-latest` points at the newest call. Each refreshed
+        commit-status view is retained as `status-check-<timestamp>.tsv`.
         `failed.log` and `failed-log.stderr` are conditional: they exist only
         for a run that reached `status=completed` with a non-success
         conclusion. A successful, still-pending, missing, or inaccessible run

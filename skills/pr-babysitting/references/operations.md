@@ -63,9 +63,6 @@ before listening. The set includes non-required, skipped, and non-Actions
 checks; do not reduce it to `gh pr checks --required`.
 
 ```bash
-pr_url=$(timeout "${reconcile_timeout_seconds:-30}s" \
-  gh pr view PR_NUMBER --repo OWNER/REPO --json url --jq .url) \
-  || pr_url=""
 gh pr view PR_NUMBER --repo OWNER/REPO \
   --json state,isDraft,headRefOid,baseRefOid,url
 gh pr checks PR_NUMBER --repo OWNER/REPO
@@ -83,15 +80,34 @@ an independent status checkpoint at each interval. Each call writes to its own
 `stream-call-*` directory:
 
 ```bash
-remaining_seconds=$(( deadline_epoch - $(date +%s) ))
+call_start=$(date +%s)
 execution_allowance_seconds=${execution_allowance_seconds:-1800}
 status_checkpoint_seconds=${status_checkpoint_seconds:-60}
 reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
 expected_checks_file=${expected_checks_file:-$bundle_dir/expected-checks.txt}
-listen_seconds=$execution_allowance_seconds
-if [ "$remaining_seconds" -lt "$listen_seconds" ]; then
-  listen_seconds=$remaining_seconds
+remaining_assignment=$(( deadline_epoch - call_start ))
+call_seconds=$execution_allowance_seconds
+if [ "$remaining_assignment" -le 0 ]; then
+  call_seconds=0
+elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
+  call_seconds=$remaining_assignment
 fi
+call_deadline=$(( call_start + call_seconds ))
+if [ "$call_seconds" -gt 0 ]; then
+  url_timeout=$call_seconds
+  if [ "$url_timeout" -gt 30 ]; then url_timeout=30; fi
+  pr_url_status=0
+  pr_url=$(timeout "${url_timeout}s" \
+    gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
+    || pr_url_status=$?
+  if [ "$pr_url_status" -ne 0 ]; then
+    pr_url=""
+  fi
+else
+  pr_url=""
+fi
+remaining_seconds=$(( call_deadline - $(date +%s) ))
+listen_seconds=$remaining_seconds
 if [ "$listen_seconds" -gt 1800 ]; then listen_seconds=1800; fi
 if [ "$listen_seconds" -lt 1 ]; then listen_seconds=1; fi
 cleanup_margin=5
@@ -209,14 +225,13 @@ checkpoint_cycle() {
 
 stream_status=0
 stop_reason=none
-if [ -z "$pr_url" ]; then
-  stop_reason=pr-url-unavailable
-  stream_status=1
-elif [ "$remaining_seconds" -le 0 ]; then
+if [ "$remaining_seconds" -le 0 ]; then
   stop_reason=deadline
   stream_status=124
+elif [ -z "$pr_url" ]; then
+  stop_reason=pr-url-unavailable
+  stream_status=1
 else
-  call_deadline=$(( $(date +%s) + listen_seconds ))
   stdout_log="$call_dir/event-stream.jsonl"
   stderr_log="$call_dir/event-stream.stderr"
   : > "$stdout_log"
@@ -341,13 +356,15 @@ Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment
 budget, and `status_checkpoint_seconds` (default 60). After each bounded call,
 refresh `gh pr checks` to capture commit statuses the stream does not cover; if
-all work is terminal, stop rather than restarting the watcher. Read those
-statuses no more often than every 60 seconds while pending, and use the same
-observation budget. For mixed checks, keep suite events for the covered CI and
-give the uncovered commit statuses their own bounded refresh checkpoints.
-Respect `Retry-After` and rate-limit reset; do not switch transports to bypass
-backoff. If the wait extends past the deadline, record incomplete evidence
-rather than a pass.
+all work is terminal, stop rather than restarting the watcher. That refresh is
+bounded by the remaining deadline and skipped once it expires. Each call writes
+its own `watch-call-*` directory, so a later checkpoint cannot overwrite an
+earlier watcher log or bound. Read those statuses no more often than every 60
+seconds while pending, and use the same observation budget. For mixed checks,
+keep suite events for the covered CI and give the uncovered commit statuses
+their own bounded refresh checkpoints. Respect `Retry-After` and rate-limit
+reset; do not switch transports to bypass backoff. If the wait extends past the
+deadline, record incomplete evidence rather than a pass.
 
 The fallback preserves the exact run ID, attempt, tested commit, workflow
 event, conclusion, and failure logs. A PR-level suite event is transport
