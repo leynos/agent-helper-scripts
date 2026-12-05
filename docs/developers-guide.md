@@ -1346,13 +1346,15 @@ gh event listen --resource PR_URL \
 ```
 
 The call is bounded by the lesser of 30 minutes, the execution allowance, and
-the observation deadline. `gh run watch` is the bounded fallback for standalone
-Actions runs, exact-commit or post-merge jobs, older CLIs, non-github.com
-hosts, accounts without preview access, runtimes without live listener output,
-and required commit statuses, which check-suite events do not cover.
-`gh run watch` does not support fine-grained PAT authentication, and the agent
-must never broaden permissions or change authentication to make watching work.
-A missing `gh` or `jq` is classified `infrastructure-error` rather than
+the observation deadline; the same bound applies to the outer `timeout`. A
+runtime that cannot stop the listener when an attach notice appears does not
+qualify for the stream path. `gh run watch` is the bounded fallback for
+standalone Actions runs, exact-commit or post-merge jobs, older CLIs,
+non-github.com hosts, accounts without preview access, runtimes without live
+listener output, and required commit statuses, which check-suite events do not
+cover. `gh run watch` does not support fine-grained PAT authentication, and the
+agent must never broaden permissions or change authentication to make watching
+work. A missing `gh` or `jq` is classified `infrastructure-error` rather than
 reported as a successful observation.
 
 The stream reports that one check suite completed; it does not report that
@@ -1364,10 +1366,12 @@ completion. An event is a prompt to refresh, never a verdict. If the head or
 base moved, earlier evidence is superseded and the new candidate is reassessed.
 Listener exit status `8` is an observation checkpoint: the observer refreshes
 and continues while work remains pending and budget remains. An outer `timeout`
-status `124` is the deadline. Any other listener or API error is a transport
-failure, kept separate from check conclusions; a `403` naming Event Streams
-enablement selects the fallback and is not retried. A PR-level event is never
-attributed to a specific run or attempt; after an event the observer
+status `124` is the assignment deadline only when the assignment budget was the
+binding limit; when the execution allowance or the 30-minute cap expired first,
+it is another bounded-call checkpoint. Any other listener or API error is a
+transport failure, kept separate from check conclusions; a `403` naming Event
+Streams enablement selects the fallback and is not retried. A PR-level event is
+never attributed to a specific run or attempt; after an event the observer
 re-resolves and verifies candidates before recording a conclusion.
 
 Correlation in the polling fallback is explicit: repository via
@@ -1407,16 +1411,16 @@ Evidence is written to a private `mktemp` directory under `/tmp` created with
 `umask 077`, with a `run-<id>-attempt-<n>` subdirectory per run and attempt in
 the polling fallback. For a stream wait, the root also holds
 `event-stream.jsonl` (stdout events), `event-stream.stderr` (attach and
-reconnect notices plus listener errors), and `event-stream.exit` (one exit
-status per listener call), with each live reconciliation checkpoint retained
-under its own name. Those artefacts are transport evidence; the run and attempt
-artefacts below belong to the polling fallback and to any post-event evidence
-capture. Resolution and verification add their own artefacts to that bundle:
-`pr.json` and `candidate-runs.txt` for PR-scoped resolution, with
-`non-actions-checks.txt` recording checks that are not Actions runs;
-`run-list.json` and `candidate-runs.txt` for commit-scoped resolution, with
-`candidates.missing` written only when no runs were found for the commit; and
-`candidate.json` plus `candidate-identity.txt` for verification. The bundle
+reconnect notices plus listener errors), and `event-stream.exit` (the exit
+status and remaining budget per listener call), with each live reconciliation
+checkpoint retained under its own name. Those artefacts are transport evidence;
+the run and attempt artefacts below belong to the polling fallback and to any
+post-event evidence capture. Resolution and verification add their own
+artefacts to that bundle: `pr.json` and `candidate-runs.txt` for PR-scoped
+resolution, with `non-actions-checks.txt` recording checks that are not Actions
+runs; `run-list.json` and `candidate-runs.txt` for commit-scoped resolution,
+with `candidates.missing` written only when no runs were found for the commit;
+and `candidate.json` plus `candidate-identity.txt` for verification. The bundle
 also holds `run.json` and `watch.log` for the watch itself, `recheck.json` from
 the attempt recheck before hand-off, with `attempt.superseded` written only
 when the latest attempt differs from the one the evidence covers. `failed.log`

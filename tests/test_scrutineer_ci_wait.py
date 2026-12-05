@@ -47,7 +47,8 @@ DECISION_CITATIONS = {
         "On a changed head or base, retain the earlier evidence as superseded"
     ),
     DEADLINE: (
-        "Treat an outer `timeout` status `124` as the deadline being reached."
+        "An outer `timeout` status `124` is the assignment deadline when the "
+        "chosen bound was the remaining assignment budget"
     ),
     FALLBACK: "Otherwise use the bounded polling fallback below",
     TRANSPORT_ERROR: (
@@ -203,7 +204,43 @@ def test_exit_8_after_budget_exhaustion_is_incomplete() -> None:
 
 def test_outer_timeout_is_the_observation_deadline() -> None:
     """An outer `timeout` status 124 stops local observation."""
-    transcript = Transcript(checkpoints=(_event(_state()),), exit_status=124)
+    transcript = Transcript(
+        checkpoints=(_event(_state()),),
+        exit_status=124,
+        exit_budget_remaining=0,
+    )
+
+    assert decide(transcript) == (RECONCILE, CHECKPOINT, DEADLINE)
+
+
+def test_outer_timeout_with_budget_remaining_is_a_checkpoint() -> None:
+    """A per-call bound that expires first leaves the assignment running."""
+    transcript = Transcript(
+        checkpoints=(_event(_state()),),
+        exit_status=124,
+        exit_budget_remaining=300,
+    )
+
+    assert decide(transcript) == (RECONCILE, CHECKPOINT, CONTINUE)
+
+
+def test_exit_budget_is_read_after_the_listener_exits() -> None:
+    """A stale in-call budget cannot mask an exhausted exit-time budget."""
+    transcript = Transcript(
+        checkpoints=(_event(_state(budget_remaining=10)),),
+        exit_status=8,
+        exit_budget_remaining=0,
+    )
+
+    assert decide(transcript) == (RECONCILE, CHECKPOINT, DEADLINE)
+
+
+def test_successful_exit_with_an_exhausted_budget_is_incomplete() -> None:
+    """An event that leaves no budget and pending checks is not a pass."""
+    transcript = Transcript(
+        checkpoints=(_event(_state()),),
+        exit_budget_remaining=0,
+    )
 
     assert decide(transcript) == (RECONCILE, DEADLINE)
 
@@ -234,6 +271,22 @@ def test_changed_head_stops_when_the_new_candidate_is_terminal() -> None:
     assert decide(transcript) == (RECONCILE, SUPERSEDE, STOP_TERMINAL)
 
 
+def test_changed_base_supersedes_old_evidence() -> None:
+    """A retarget discards the old candidate's eligibility as well."""
+    transcript = Transcript(
+        initial_base="main",
+        checkpoints=(_event(_state(base="release")),),
+        exit_status=8,
+    )
+
+    assert decide(transcript) == (
+        RECONCILE,
+        SUPERSEDE,
+        CHECKPOINT,
+        CONTINUE,
+    )
+
+
 @pytest.mark.parametrize(
     "state",
     [
@@ -241,6 +294,7 @@ def test_changed_head_stops_when_the_new_candidate_is_terminal() -> None:
         _state(github_com=False),
         _state(preview_enabled=False),
         _state(live_output=False),
+        _state(can_interrupt_listener=False),
         _state(standalone_run=True),
     ],
     ids=[
@@ -248,6 +302,7 @@ def test_changed_head_stops_when_the_new_candidate_is_terminal() -> None:
         "non-github-host",
         "preview-unavailable",
         "no-live-output",
+        "listener-not-interruptible",
         "standalone-actions-run",
     ],
 )
@@ -283,7 +338,19 @@ def test_rate_limit_longer_than_the_budget_is_incomplete() -> None:
         ),
     )
 
-    assert decide(transcript) == (RATE_LIMITED,)
+    assert decide(transcript) == (RECONCILE, RATE_LIMITED)
+
+
+def test_rate_limit_on_a_later_checkpoint_is_incomplete() -> None:
+    """A backoff first observed at a later read still stops the wait."""
+    transcript = Transcript(
+        checkpoints=(
+            _attach(_state()),
+            _event(_state(rate_limit_seconds=900, budget_remaining=60)),
+        ),
+    )
+
+    assert decide(transcript) == (RECONCILE, RECONCILE, RATE_LIMITED)
 
 
 def test_preview_denial_falls_back_without_retrying() -> None:

@@ -48,12 +48,14 @@ through `repos/OWNER/REPO/commits/HEAD_SHA/status`, not a check run; see
 Use one transport-selection procedure for hosted pull-request checks. Prefer
 GitHub Event Streams when the pull request is on github.com, `gh` is 2.105.0 or
 later, Event Streams preview access is enabled for the authenticated account,
-and the runtime exposes the listener's output live. Use the
+and the runtime can show the listener's output live and stop it when an attach
+notice appears. Use the
 [bounded polling fallback](#bounded-ci-polling-fallback) for standalone Actions
 runs, exact-commit or post-merge jobs, older CLIs, non-github.com hosts,
-accounts without preview access, runtimes that cannot show live listener
-output, and required commit statuses, which the stream does not carry. Check
-`gh --version` before selecting the stream; an older CLI uses the fallback.
+accounts without preview access, runtimes that cannot show live listener output
+or cannot interrupt the listener, and required commit statuses, which the
+stream does not carry. Check `gh --version` before selecting the stream; an
+older CLI uses the fallback.
 
 ### Prefer the event stream
 
@@ -69,41 +71,48 @@ gh pr view PR_NUMBER --repo OWNER/REPO \
 gh pr checks PR_NUMBER --repo OWNER/REPO
 ```
 
-Start one foreground listener under an outer `timeout`, bounded by the lesser
-of 30 minutes, the execution allowance, and the remaining observation budget.
-Keep stdout and stderr visible live, and preserve both in the evidence bundle:
+Record `execution_allowance_seconds` from the runtime's foreground limit,
+defaulting to 1800 when the runtime does not state one. Start one foreground
+listener under an outer `timeout`, bounded by the lesser of 30 minutes, the
+execution allowance, and the remaining observation budget. Keep stdout and
+stderr visible live, and preserve both in the evidence bundle:
 
 ```bash
 remaining_seconds=$(( deadline_epoch - $(date +%s) ))
+execution_allowance_seconds=${execution_allowance_seconds:-1800}
+listen_seconds=$execution_allowance_seconds
+if [ "$remaining_seconds" -lt "$listen_seconds" ]; then
+  listen_seconds=$remaining_seconds
+fi
+if [ "$listen_seconds" -gt 1800 ]; then listen_seconds=1800; fi
+if [ "$listen_seconds" -lt 1 ]; then listen_seconds=1; fi
 stream_status=0
 if [ -z "$pr_url" ]; then
   stream_status=1
 elif [ "$remaining_seconds" -le 0 ]; then
   stream_status=124
 else
-  if [ "$remaining_seconds" -lt 60 ]; then
-    listen_timeout="${remaining_seconds}s"
-  else
-    listen_minutes=$(( remaining_seconds / 60 ))
-    if [ "$listen_minutes" -gt 30 ]; then listen_minutes=30; fi
-    listen_timeout="${listen_minutes}m"
-  fi
-  timeout "${remaining_seconds}s" \
+  timeout "$(( listen_seconds + 5 ))s" \
     gh event listen --resource "$pr_url" \
       --event com.github.pull_request.check_suite.status.changed.v1 \
       --count 1 \
-      --timeout "$listen_timeout" \
+      --timeout "${listen_seconds}s" \
       > >(tee -a "$bundle_dir/event-stream.jsonl") \
       2> >(tee -a "$bundle_dir/event-stream.stderr" >&2) \
     || stream_status=$?
   wait
 fi
-printf '%s\n' "$stream_status" >> "$bundle_dir/event-stream.exit"
+remaining_after=$(( deadline_epoch - $(date +%s) ))
+printf '%s %s\n' "$stream_status" "$remaining_after" \
+  >> "$bundle_dir/event-stream.exit"
 ```
 
-The `wait` drains the local capture helpers before the exit status is written.
-Let `gh event listen` handle its own reconnects and `Retry-After` backoff; do
-not replace them with a tight retry loop.
+Each call runs in a non-interactive foreground shell with no other background
+jobs, so the bare `wait` covers both capture substitutions before the exit
+status is written. `event-stream.exit` records the listener exit status and the
+remaining assignment budget, one pair per call. Let `gh event listen` handle
+its own reconnects and `Retry-After` backoff; do not replace them with a tight
+retry loop.
 
 The listener prints `Listening for events.` to stderr when the stream attaches,
 and again after an automatic reconnect. Events appear on stdout as one
@@ -124,8 +133,10 @@ The foreground observer, not the listener, decides when to stop:
 5. Treat listener exit status `8` as an observation checkpoint, not a failed
    check or a reason to abandon the assignment. Re-read live state and start
    another bounded call while work remains pending and budget remains.
-6. Treat an outer `timeout` status `124` as the observation deadline. Stop local
-   observation and report pending or missing evidence as incomplete.
+6. Treat an outer `timeout` status `124` as the observation deadline only when
+   the chosen bound was the remaining assignment budget. If the execution
+   allowance or the 30-minute cap expired first, record a bounded-call
+   checkpoint, re-read live state, and continue while assignment budget remains.
 7. Treat any other listener or API error as a transport failure, not a check
    conclusion, and preserve it separately. A `403` naming Event Streams
    enablement means preview access is unavailable: record that and use the

@@ -947,14 +947,16 @@ agent_tools_subagents:
         never rely on interactive run selection or the current checkout.
       - For a github.com pull request, prefer the Event Streams wait when `gh`
         is 2.105.0 or later, Event Streams preview access is enabled for the
-        authenticated account, and this runtime exposes the listener's stdout
-        and stderr live. Check `gh --version` before selecting this path. The
+        authenticated account, this runtime exposes the listener's stdout and
+        stderr live, and it can stop the listener when an attach notice
+        appears. Check `gh --version` before selecting this path. The
         canonical transport and attach-race procedure is in
         `skills/pr-babysitting/references/operations.md` under
         `Wait for PR CI`. Otherwise use the bounded polling fallback below,
         and also use it for standalone Actions runs, exact-commit or
-        post-merge jobs, non-github.com hosts, and required commit statuses,
-        which the stream does not carry.
+        post-merge jobs, non-github.com hosts, runtimes that cannot interrupt
+        the listener, and required commit statuses, which the stream does not
+        carry.
       - The stream emits one event when a check suite on the PR head completes.
         It is not proof that all CI passed, and GitHub sends no "all checks
         completed" event. Read the live PR head and the complete applicable
@@ -965,53 +967,62 @@ agent_tools_subagents:
         terminal. On a changed head or base, retain the earlier evidence as
         superseded and reassess the new candidate. An event is a prompt to
         refresh, never a verdict.
-      - Resolve the PR URL and listen in the foreground. Bound each call by
-        the lesser of 30 minutes, the execution allowance, and the remaining
-        observation budget, and retain the live output in the evidence
-        bundle:
+      - Resolve the PR URL and listen in the foreground. Set
+        `execution_allowance_seconds` from the runtime's foreground limit,
+        defaulting to 1800. Bound each call by the lesser of 30 minutes, that
+        allowance, and the remaining observation budget, and retain the live
+        output in the evidence bundle:
 
         ```bash
         pr_url=$(gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
           || pr_url=""
         remaining_seconds=$(( deadline_epoch - $(date +%s) ))
+        execution_allowance_seconds=${execution_allowance_seconds:-1800}
+        listen_seconds=$execution_allowance_seconds
+        if [ "$remaining_seconds" -lt "$listen_seconds" ]; then
+          listen_seconds=$remaining_seconds
+        fi
+        if [ "$listen_seconds" -gt 1800 ]; then listen_seconds=1800; fi
+        if [ "$listen_seconds" -lt 1 ]; then listen_seconds=1; fi
         stream_status=0
         if [ -z "$pr_url" ]; then
           stream_status=1
         elif [ "$remaining_seconds" -le 0 ]; then
           stream_status=124
         else
-          if [ "$remaining_seconds" -lt 60 ]; then
-            listen_timeout="${remaining_seconds}s"
-          else
-            listen_minutes=$(( remaining_seconds / 60 ))
-            if [ "$listen_minutes" -gt 30 ]; then listen_minutes=30; fi
-            listen_timeout="${listen_minutes}m"
-          fi
-          timeout "${remaining_seconds}s" \
+          timeout "$(( listen_seconds + 5 ))s" \
             gh event listen --resource "$pr_url" \
               --event com.github.pull_request.check_suite.status.changed.v1 \
               --count 1 \
-              --timeout "$listen_timeout" \
+              --timeout "${listen_seconds}s" \
               > >(tee -a "$bundle_dir/event-stream.jsonl") \
               2> >(tee -a "$bundle_dir/event-stream.stderr" >&2) \
             || stream_status=$?
           wait
         fi
-        printf '%s\n' "$stream_status" >> "$bundle_dir/event-stream.exit"
+        remaining_after=$(( deadline_epoch - $(date +%s) ))
+        printf '%s %s\n' "$stream_status" "$remaining_after" \
+          >> "$bundle_dir/event-stream.exit"
         ```
       - The listener prints `Listening for events.` to stderr when the stream
         attaches and after an automatic reconnect. GitHub does not replay
         events. Re-read live state on every such notice before continuing to
         wait. Treat exit status `8` as an observation checkpoint: refresh and
         start another bounded call while work remains pending and budget
-        remains. Treat an outer `timeout` status `124` as the deadline being
-        reached. Treat any other listener or API error as a transport failure,
-        not a check verdict. A `403` naming Event Streams enablement means
-        preview access is unavailable: record it and use the fallback; do not
-        retry it. The snippet's `wait` drains the local capture helpers before
-        the exit status is written. Do not replace the listener's own
-        reconnects and `Retry-After` backoff with a tight retry loop. Do not
-        delete subscriptions or mutate the PR.
+        remains. An outer `timeout` status `124` is the assignment deadline
+        when the chosen bound was the remaining assignment budget; when the
+        execution allowance or the 30-minute cap expired first, treat it as
+        another bounded-call checkpoint and continue while assignment budget
+        remains. `event-stream.exit` records the exit status and remaining
+        budget, one pair per call. Treat any other listener or API error as a
+        transport failure, not a check verdict. A `403` naming Event Streams
+        enablement means preview access is unavailable: record it and use the
+        fallback; do not retry it. Each call runs in a non-interactive
+        foreground shell with no other background jobs, so the snippet's bare
+        `wait` covers both capture substitutions before the exit status is
+        written. Do not replace the listener's own reconnects and `Retry-After`
+        backoff with a tight retry loop. Do not delete subscriptions or mutate
+        the PR.
       - Stream observations are transport evidence, not run identity. A
         PR-level suite event does not identify a workflow run or attempt.
         After an event, re-resolve and verify candidates with the fallback
@@ -1253,10 +1264,11 @@ agent_tools_subagents:
         attach and reconnect notices, and reconciliation checkpoint paths;
         do not invent a run identity for a PR-level event.
       - For a stream wait, `event-stream.jsonl`, `event-stream.stderr`, and
-        `event-stream.exit` exist for each listener call. Retain each live
-        reconciliation checkpoint under its own name and keep it separate
-        from run and attempt evidence. A PR-level suite event never supplies
-        a run ID or attempt.
+        `event-stream.exit` exist for each listener call;
+        `event-stream.exit` records the exit status and remaining budget.
+        Retain each live reconciliation checkpoint under its own name and
+        keep it separate from run and attempt evidence. A PR-level suite event
+        never supplies a run ID or attempt.
       - In the polling fallback, `run.json` and `watch.log` exist for every
         observed run and attempt.
         `failed.log` and `failed-log.stderr` are conditional: they exist only

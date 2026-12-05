@@ -21,9 +21,9 @@ RECONCILE = "reconcile"
 STOP_TERMINAL = "stop-terminal"
 #: One event arrived or a checkpoint expired, but other checks remain pending.
 CONTINUE = "continue"
-#: `gh event listen --timeout` exited 8: an observation checkpoint.
+#: A listener timeout is an observation checkpoint; refresh before continuing.
 CHECKPOINT = "checkpoint"
-#: The observation budget expired without terminal evidence.
+#: The assignment budget expired without terminal evidence.
 DEADLINE = "deadline"
 #: The head or base moved, so earlier eligibility is superseded.
 SUPERSEDE = "supersede"
@@ -68,6 +68,7 @@ class LiveState:
     gh_version: tuple[int, ...] = (2, 105, 0)
     preview_enabled: bool = True
     live_output: bool = True
+    can_interrupt_listener: bool = True
     standalone_run: bool = False
     commit_status_pending: bool = False
     budget_remaining: int = 600
@@ -98,13 +99,15 @@ def eligible(state: LiveState) -> bool:
     -------
     bool
         True for a github.com pull request, `gh` 2.105.0 or later, enabled
-        preview access, live listener output, and a PR-scoped assignment.
+        preview access, live listener output the observer can interrupt, and a
+        PR-scoped assignment.
     """
     return (
         state.github_com
         and state.gh_version >= (2, 105, 0)
         and state.preview_enabled
         and state.live_output
+        and state.can_interrupt_listener
         and not state.standalone_run
     )
 
@@ -123,8 +126,100 @@ class Transcript:
 
     checkpoints: tuple[Checkpoint, ...]
     initial_head: str = "head1"
+    initial_base: str = "main"
     exit_status: int = 0
+    exit_budget_remaining: int | None = None
     error: str | None = None
+
+
+def _final_budget(transcript: Transcript) -> int:
+    """Return the observation budget remaining after the listener exited.
+
+    Parameters
+    ----------
+    transcript : Transcript
+        One recorded listener call.
+
+    Returns
+    -------
+    int
+        The exit-time budget when recorded, otherwise the last checkpoint's
+        budget, otherwise zero.
+    """
+    if transcript.exit_budget_remaining is not None:
+        return transcript.exit_budget_remaining
+    if transcript.checkpoints:
+        return transcript.checkpoints[-1].state.budget_remaining
+    return 0
+
+
+def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
+    """Return reconciliation decisions for each recorded checkpoint.
+
+    Parameters
+    ----------
+    transcript : Transcript
+        One recorded listener call.
+
+    Returns
+    -------
+    tuple
+        The decisions in observation order and whether the wait is terminal.
+    """
+    decisions: list[str] = []
+    expected_head = transcript.initial_head
+    expected_base = transcript.initial_base
+    for checkpoint in transcript.checkpoints:
+        state = checkpoint.state
+        decisions.append(RECONCILE)
+        if state.commit_status_pending:
+            decisions.append(STATUS_REFRESH)
+        if state.head != expected_head or state.base != expected_base:
+            decisions.append(SUPERSEDE)
+            expected_head = state.head
+            expected_base = state.base
+        if state.all_terminal:
+            decisions.append(STOP_TERMINAL)
+            return decisions, True
+        if state.rate_limit_seconds > state.budget_remaining:
+            decisions.append(RATE_LIMITED)
+            return decisions, True
+    return decisions, False
+
+
+def _transport_decisions(
+    transcript: Transcript, decisions: list[str]
+) -> tuple[str, ...]:
+    """Append the documented outcome for the listener's exit or error.
+
+    Parameters
+    ----------
+    transcript : Transcript
+        One recorded listener call.
+    decisions : list of str
+        Reconciliation decisions already taken.
+
+    Returns
+    -------
+    tuple of str
+        The complete decision sequence.
+    """
+    if transcript.error == "preview-unavailable":
+        decisions.append(FALLBACK)
+        return tuple(decisions)
+    if transcript.error is not None:
+        decisions.append(TRANSPORT_ERROR)
+        return tuple(decisions)
+    budget = _final_budget(transcript)
+    if transcript.exit_status in (8, 124):
+        decisions.append(CHECKPOINT)
+        decisions.append(CONTINUE if budget > 0 else DEADLINE)
+        return tuple(decisions)
+    if transcript.exit_status != 0:
+        decisions.append(TRANSPORT_ERROR)
+        return tuple(decisions)
+    decisions.append(CONTINUE if budget > 0 else DEADLINE)
+    return tuple(decisions)
 
 
 def decide(transcript: Transcript) -> tuple[str, ...]:
@@ -134,7 +229,7 @@ def decide(transcript: Transcript) -> tuple[str, ...]:
     ----------
     transcript : Transcript
         The checkpoints observed during one bounded listener call, its exit
-        status, and any recorded transport error.
+        status and exit-time budget, and any recorded transport error.
 
     Returns
     -------
@@ -144,44 +239,7 @@ def decide(transcript: Transcript) -> tuple[str, ...]:
     first = transcript.checkpoints[0].state if transcript.checkpoints else None
     if first is not None and not eligible(first):
         return (FALLBACK,)
-    if first is not None and first.rate_limit_seconds > first.budget_remaining:
-        return (RATE_LIMITED,)
-
-    decisions: list[str] = []
-    expected_head = transcript.initial_head
-    for checkpoint in transcript.checkpoints:
-        state = checkpoint.state
-        decisions.append(RECONCILE)
-        if state.commit_status_pending:
-            decisions.append(STATUS_REFRESH)
-        if state.head != expected_head:
-            decisions.append(SUPERSEDE)
-            expected_head = state.head
-        if state.all_terminal:
-            decisions.append(STOP_TERMINAL)
-            return tuple(decisions)
-
-    if transcript.error == "preview-unavailable":
-        decisions.append(FALLBACK)
+    decisions, terminal = _checkpoint_decisions(transcript)
+    if terminal:
         return tuple(decisions)
-    if transcript.error is not None:
-        decisions.append(TRANSPORT_ERROR)
-        return tuple(decisions)
-    if transcript.exit_status == 8:
-        decisions.append(CHECKPOINT)
-        final_budget = (
-            transcript.checkpoints[-1].state.budget_remaining
-            if transcript.checkpoints
-            else 0
-        )
-        decisions.append(DEADLINE if final_budget <= 0 else CONTINUE)
-        return tuple(decisions)
-    if transcript.exit_status == 124:
-        decisions.append(DEADLINE)
-        return tuple(decisions)
-    if transcript.exit_status != 0:
-        decisions.append(TRANSPORT_ERROR)
-        return tuple(decisions)
-
-    decisions.append(CONTINUE)
-    return tuple(decisions)
+    return _transport_decisions(transcript, decisions)

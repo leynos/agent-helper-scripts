@@ -153,6 +153,12 @@ def _stream_attaches(capture: dict[str, typ.Any], count: int) -> None:
     capture["options"]["event_notices"] = ("Listening for events.\n",) * count
 
 
+@given(parsers.parse("the execution allowance is {seconds:d} seconds"))
+def _execution_allowance(capture: dict[str, typ.Any], seconds: int) -> None:
+    """Bind the runtime's foreground execution allowance for the snippet."""
+    capture["execution_allowance_seconds"] = seconds
+
+
 @when(
     parsers.parse(
         "the capture procedures run with {budget:d} seconds of budget remaining"
@@ -237,15 +243,24 @@ def _run_stream_procedure(capture: dict[str, typ.Any], budget: int) -> None:
         shim_dir = manager.shim_dir
         assert shim_dir is not None, "cmd-mox must expose its shim directory"
         assert_gh_is_doubled(environment, shim_dir)
+        allowance = capture.get("execution_allowance_seconds")
+        bindings = (
+            ""
+            if allowance is None
+            else f"execution_allowance_seconds={allowance}\n"
+        )
         run_script(
-            preamble(assignment, deadline_offset=budget) + _stream_procedure(),
+            bindings
+            + preamble(assignment, deadline_offset=budget)
+            + _stream_procedure(),
             bundle_dir=bundle_dir,
             environment=environment,
         )
         capture["journal"] = list(mox.journal)
-    capture["stream_status"] = int(
-        (bundle_dir / "event-stream.exit").read_text().strip()
-    )
+    fields = (bundle_dir / "event-stream.exit").read_text().split()
+    assert len(fields) == 2, f"expected exit status and budget, got {fields}"
+    capture["stream_status"] = int(fields[0])
+    capture["stream_budget"] = int(fields[1])
     capture["double"] = double
 
     assert double.violations == [], double.violations
@@ -406,6 +421,28 @@ def _assert_stream_status(capture: dict[str, typ.Any], status: int) -> None:
     """The listener's own exit status must survive verbatim."""
     assert capture["stream_status"] == status, (
         f"expected stream status {status}, got {capture['stream_status']}"
+    )
+
+
+@then("the remaining observation budget is recorded")
+def _assert_stream_budget(capture: dict[str, typ.Any]) -> None:
+    """The exit-time budget is recorded so a later call can bound itself."""
+    assert capture["stream_budget"] >= 0, (
+        f"expected a non-negative remaining budget, got {capture['stream_budget']}"
+    )
+
+
+@then(parsers.parse('the listener timeout is recorded as "{timeout}"'))
+def _assert_listener_timeout(capture: dict[str, typ.Any], timeout: str) -> None:
+    """The execution allowance must bound the listener's own timeout."""
+    calls = capture["double"].calls("event", "listen")
+
+    assert calls, "the stream listener must have been invoked"
+    args = calls[0]
+    assert "--timeout" in args, args
+    observed = args[args.index("--timeout") + 1]
+    assert observed == timeout, (
+        f"expected listener --timeout {timeout!r}, got {observed!r}"
     )
 
 
