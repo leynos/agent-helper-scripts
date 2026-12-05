@@ -101,12 +101,13 @@ class CuprumGitReader:
         """Resolve ``repository`` to a Git root and build the Git catalogue."""
         try:
             expanded = repository.expanduser()
-            requested = expanded.resolve()
         except RuntimeError as error:
             raise SweepError(
                 f"cannot expand repository path {repository}: {error}"
             ) from error
-        except OSError as error:
+        try:
+            requested = expanded.resolve()
+        except (OSError, RuntimeError) as error:
             raise SweepError(
                 f"cannot resolve repository path {repository}: {error}"
             ) from error
@@ -161,7 +162,7 @@ class CuprumGitReader:
         """Resolve a Git-reported path, translating filesystem failures."""
         try:
             return Path(value).resolve()
-        except OSError as error:
+        except (OSError, RuntimeError) as error:
             raise SweepError(
                 f"cannot resolve repository path {value}: {error}"
             ) from error
