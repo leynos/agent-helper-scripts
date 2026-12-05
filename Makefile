@@ -3,6 +3,7 @@ SHELL := /usr/bin/env
 
 ROOT_SHELL_SCRIPTS := \
 	$(wildcard add-* apt-* get-* install-* rust-*) \
+	adr-serial-sweep \
 	bootstrap-adapters \
 	bootstrap-common \
 	markdownlint \

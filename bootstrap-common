@@ -54,6 +54,7 @@ function needs()
 
 HELPER_TOOLS_SPARSE_PATHS=(
   add-repositories
+  adr-serial-sweep
   agents
   apt-update-if-stale
   bootstrap-common
@@ -74,6 +75,8 @@ HELPER_TOOLS_SPARSE_PATHS=(
   rust-entrypoint-home
   rust-entrypoint-system
   rust-setup
+  scripts/adr_serial_sweep.py
+  scripts/adr_serial_sweep_cli.py
   skills
 )
 
