@@ -105,6 +105,8 @@ def test_the_git_environment_removes_repository_overrides(
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_PARAMETERS",
         "GIT_EXEC_PATH",
+        "GIT_SHALLOW_FILE",
+        "GIT_GRAFT_FILE",
         "GIT_CONFIG_KEY_0",
         "GIT_CONFIG_VALUE_0",
     ):
@@ -147,6 +149,33 @@ def test_inherited_git_repository_selectors_do_not_redirect_the_scan(
     assert "docs/adrs/adr-0002-other.md" not in result.stdout
 
 
+def test_a_root_addition_is_visible_with_show_root_disabled(
+    tmp_path: Path,
+) -> None:
+    """A root-commit ADR remains evidence when log.showRoot is false."""
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    git(repository, "init", "--quiet", "--initial-branch=main")
+    write_adr(
+        repository,
+        "docs/adrs/adr-0084-alpha.md",
+        "Alpha",
+    )
+    root = commit_all(repository, "root")
+    git(repository, "config", "log.showRoot", "false")
+    commit_adr(
+        repository,
+        "docs/adrs/adr-0084-beta.md",
+        "Beta",
+        author_date="2026-11-24T00:00:00+00:00",
+    )
+
+    result = run_cli(repository)
+
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert f"introduction: {root}" in result.stdout
+
+
 def test_a_repository_path_with_trailing_space_is_preserved(
     tmp_path: Path,
 ) -> None:
@@ -162,6 +191,14 @@ def test_a_repository_path_with_trailing_space_is_preserved(
 
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "docs/adrs/adr-0001-example.md" in result.stdout
+
+
+def test_an_unresolvable_home_path_uses_the_error_status() -> None:
+    """A bad `~user` path is reported as an incomplete scan, not a traceback."""
+    result = run_cli(Path("~definitely-missing-account-311/repo"))
+
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    assert "cannot expand repository path" in result.stderr
 
 
 def test_a_non_repository_exits_with_the_error_status(tmp_path: Path) -> None:

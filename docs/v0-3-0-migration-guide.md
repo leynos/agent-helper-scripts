@@ -415,8 +415,12 @@ remote-tracking ref. The helper bootstrap installs it at
 warms its Python 3.14 dependency environment, so a later offline invocation can
 reuse the cache.
 
-Refresh the refs and run the sweep from the repository being checked:
+Refresh the refs and run the sweep from the repository being checked. A remote
+with `remote.<name>.skipFetchAll=true` needs an explicit
+`git fetch --prune <name>`, and the sweep reads only `refs/heads/` and
+`refs/remotes/`:
 
+<!-- tested-example: adr-serial-sweep-migration -->
 ```bash
 git fetch --all --prune &&
 adr-serial-sweep --repository .

@@ -100,10 +100,33 @@ def sweep(reader: GitReader) -> SweepReport:
     """
     inventory = reader.inventory()
     shallow = reader.is_shallow()
+    tips = _tips_with_detached_head(inventory)
+    serials = _inventory_serials(reader, tips)
+    commit_by_ref = {tip.ref: tip.commit for tip in tips}
+    collisions, errors = _collisions(reader, serials, commit_by_ref, shallow)
+    return SweepReport(
+        repository=reader.root,
+        inventory=inventory,
+        serials=serials,
+        collisions=collisions,
+        warnings=_warnings(inventory, shallow),
+        errors=tuple(dict.fromkeys(errors)),
+        shallow=shallow,
+    )
+
+
+def _tips_with_detached_head(inventory: RefInventory) -> list[RefTip]:
+    """Return the ref tips plus a detached HEAD when one is checked out."""
     tips = list(inventory.tips)
     if inventory.detached_head is not None:
         tips.append(RefTip(ref="HEAD", commit=inventory.detached_head))
+    return tips
 
+
+def _inventory_serials(
+    reader: GitReader, tips: list[RefTip]
+) -> tuple[SerialEntry, ...]:
+    """Read each distinct tree once and group canonical paths by serial."""
     commit_paths: dict[str, tuple[str, ...]] = {}
     path_refs: dict[AdrPath, set[str]] = {}
     for tip in tips:
@@ -121,7 +144,7 @@ def sweep(reader: GitReader) -> SweepReport:
         serial_holders.setdefault(adr.serial, []).append(
             AdrHolder(adr=adr, refs=tuple(sorted(refs)))
         )
-    serials = tuple(
+    return tuple(
         SerialEntry(
             serial=serial,
             holders=tuple(
@@ -131,19 +154,14 @@ def sweep(reader: GitReader) -> SweepReport:
         for serial, holders in sorted(serial_holders.items())
     )
 
-    warnings: list[str] = []
-    if inventory.remote_count == 0:
-        warnings.append(
-            "no remote-tracking refs are visible; fetch all configured "
-            "remotes before treating this as an estate-wide check"
-        )
-    if shallow:
-        warnings.append(
-            "history is shallow; introduction evidence may be incomplete "
-            "(run git fetch --unshallow before relying on the tie-break)"
-        )
 
-    commit_by_ref = {tip.ref: tip.commit for tip in tips}
+def _collisions(
+    reader: GitReader,
+    serials: tuple[SerialEntry, ...],
+    commit_by_ref: dict[str, str],
+    shallow: bool,
+) -> tuple[tuple[Collision, ...], list[str]]:
+    """Collect ordering evidence for every serial with distinct paths."""
     collisions: list[Collision] = []
     errors: list[str] = []
     for entry in serials:
@@ -167,13 +185,20 @@ def sweep(reader: GitReader) -> SweepReport:
                 tie_break=tie_break,
             )
         )
+    return tuple(collisions), errors
 
-    return SweepReport(
-        repository=reader.root,
-        inventory=inventory,
-        serials=serials,
-        collisions=tuple(collisions),
-        warnings=tuple(warnings),
-        errors=tuple(dict.fromkeys(errors)),
-        shallow=shallow,
-    )
+
+def _warnings(inventory: RefInventory, shallow: bool) -> tuple[str, ...]:
+    """Return the advisory warnings for the visible scan."""
+    warnings: list[str] = []
+    if inventory.remote_count == 0:
+        warnings.append(
+            "no remote-tracking refs are visible; fetch all configured "
+            "remotes before treating this as an estate-wide check"
+        )
+    if shallow:
+        warnings.append(
+            "history is shallow; introduction evidence may be incomplete "
+            "(run git fetch --unshallow before relying on the tie-break)"
+        )
+    return tuple(warnings)

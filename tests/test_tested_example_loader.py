@@ -15,7 +15,11 @@ from pathlib import Path
 from hypothesis import given, settings, strategies as st
 import pytest
 
-from tested_example_test_support import TestedExampleError, load_tested_examples
+from tested_example_test_support import (
+    TestedExampleError,
+    load_marked_example,
+    load_tested_examples,
+)
 
 DOCUMENT_NAME = "inline-document.md"
 
@@ -114,6 +118,35 @@ def test_a_marked_mermaid_fence_is_also_accepted_and_not_returned(
         "a marker before a mermaid fence must not cause it to be returned, "
         "since mermaid fences neither require nor reject a marker"
     )
+
+
+def test_a_marked_example_is_loaded_by_identifier(tmp_path: Path) -> None:
+    """The focused loader ignores unmarked fences and returns the requested one."""
+    document_path = _write_document(
+        tmp_path,
+        "```python\nprint('unmarked')\n```\n\n"
+        "<!-- tested-example: chosen -->\n"
+        "```bash\necho chosen\n```\n",
+    )
+
+    example = load_marked_example(document_path, "chosen")
+
+    assert example.identifier == "chosen"
+    assert example.language == "bash"
+    assert example.body == "echo chosen"
+
+
+def test_a_missing_marked_example_is_reported(tmp_path: Path) -> None:
+    """The focused loader names the document when the identifier is absent."""
+    document_path = _write_document(
+        tmp_path,
+        "<!-- tested-example: present -->\n```bash\necho present\n```\n",
+    )
+
+    with pytest.raises(
+        TestedExampleError, match="no tested-example marker 'missing'"
+    ):
+        load_marked_example(document_path, "missing")
 
 
 def test_a_four_backtick_fence_is_recognised_and_returned(

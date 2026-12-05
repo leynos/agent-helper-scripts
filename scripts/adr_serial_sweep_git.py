@@ -47,6 +47,8 @@ _REPOSITORY_SELECTORS = frozenset(
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_PARAMETERS",
         "GIT_EXEC_PATH",
+        "GIT_SHALLOW_FILE",
+        "GIT_GRAFT_FILE",
     }
 )
 
@@ -79,7 +81,13 @@ class CuprumGitReader:
 
     def __init__(self, repository: Path) -> None:
         """Resolve ``repository`` to a Git root and build the Git catalogue."""
-        self._requested = repository.expanduser().resolve()
+        try:
+            expanded = repository.expanduser()
+        except RuntimeError as error:
+            raise SweepError(
+                f"cannot expand repository path {repository}: {error}"
+            ) from error
+        self._requested = expanded.resolve()
         self._catalogue = ProgramCatalogue.from_programs(
             GIT, name="adr-serial-sweep"
         )
@@ -287,6 +295,8 @@ class CuprumGitReader:
                 "--diff-filter=A",
                 "--no-renames",
                 "--full-history",
+                "--root",
+                "--no-show-signature",
                 "--format=%H%x09%aI%x09%cI",
                 revision,
                 "--",
@@ -301,6 +311,8 @@ class CuprumGitReader:
                 "--diff-filter=A",
                 "--no-renames",
                 "--full-history",
+                "--root",
+                "--no-show-signature",
                 "--format=%H%x09%aI%x09%cI",
                 revision,
                 "--",
