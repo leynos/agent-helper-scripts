@@ -395,18 +395,19 @@ Name RFC files using the pattern `rfcs/rfc-nnnn-title-slug.md`, relative to the
   3. If the commits have no ancestry order and the introducing pull requests
      share a stack, the document whose pull request is nearer the stack's base
      branch, normally `main`, takes precedence. Judge stack position from the
-     base branches the pull requests targeted when they merged, or, for an
-     open pull request, from its base branch before any retarget caused by a
-     lower pull request merging.
+     base branches the pull requests targeted before any retarget caused by a
+     lower pull request merging, whether or not the pull requests have since
+     merged. If those base branches cannot be recovered, treat the pull
+     requests as unrelated.
   4. If the commits have no ancestry order and the introducing pull requests
      do not share a stack, the document with the lower pull request number
      takes precedence.
   5. If either document has no introducing pull request, the title that sorts
      earlier alphabetically takes precedence.
-  6. If the criteria above do not distinguish the two documents, the title
-     that sorts earlier alphabetically takes precedence.
-  7. If the introduction facts cannot be recovered, the document with the
+  6. If the introduction facts cannot be recovered, the document with the
      lower pull request number takes precedence.
+  7. If the criteria above do not distinguish the two documents, the title
+     that sorts earlier alphabetically takes precedence.
 
   This exception resolves a duplicate number claimed by exactly two documents.
   Where three or more documents share a number, the maintainers choose the
@@ -585,18 +586,19 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
   3. If the commits have no ancestry order and the introducing pull requests
      share a stack, the document whose pull request is nearer the stack's base
      branch, normally `main`, takes precedence. Judge stack position from the
-     base branches the pull requests targeted when they merged, or, for an
-     open pull request, from its base branch before any retarget caused by a
-     lower pull request merging.
+     base branches the pull requests targeted before any retarget caused by a
+     lower pull request merging, whether or not the pull requests have since
+     merged. If those base branches cannot be recovered, treat the pull
+     requests as unrelated.
   4. If the commits have no ancestry order and the introducing pull requests
      do not share a stack, the document with the lower pull request number
      takes precedence.
   5. If either document has no introducing pull request, the title that sorts
      earlier alphabetically takes precedence.
-  6. If the criteria above do not distinguish the two documents, the title
-     that sorts earlier alphabetically takes precedence.
-  7. If the introduction facts cannot be recovered, the document with the
+  6. If the introduction facts cannot be recovered, the document with the
      lower pull request number takes precedence.
+  7. If the criteria above do not distinguish the two documents, the title
+     that sorts earlier alphabetically takes precedence.
 
   This exception resolves a duplicate number claimed by exactly two documents.
   Where three or more documents share a number, the maintainers choose the
