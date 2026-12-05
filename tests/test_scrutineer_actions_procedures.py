@@ -175,6 +175,15 @@ def _status_checkpoint(capture: dict[str, typ.Any], seconds: int) -> None:
     capture["status_checkpoint_seconds"] = seconds
 
 
+@given("the commit status transitions from pending to pass")
+def _commit_status_transition(capture: dict[str, typ.Any]) -> None:
+    """Serve a pending status on the first refresh and a pass on the next."""
+    capture["options"]["pr_checks_sequence"] = [
+        "legacy-status\tpending\t0\t\t\n",
+        "legacy-status\tpass\t1s\t\t\n",
+    ]
+
+
 @when(
     parsers.parse(
         "the capture procedures run with {budget:d} seconds of budget remaining"
@@ -244,6 +253,18 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
     capture["double"] = double
 
     assert double.violations == [], double.violations
+
+
+@when(
+    parsers.parse(
+        "the capture procedures run twice with {budget:d} seconds of budget "
+        "remaining"
+    )
+)
+def _run_procedures_twice(capture: dict[str, typ.Any], budget: int) -> None:
+    """Run two bounded fallback calls so the status refresh can differ."""
+    _run_procedures(capture, budget)
+    _run_procedures(capture, budget)
 
 
 @when(
@@ -324,6 +345,17 @@ def _assert_status_checkpoint(capture: dict[str, typ.Any]) -> None:
     files = list(bundle_dir.glob("status-check-*.tsv"))
 
     assert files, "the fallback must refresh commit statuses after the watch"
+
+
+@then("the second status checkpoint is pass")
+def _assert_status_transition(capture: dict[str, typ.Any]) -> None:
+    """Two bounded calls observe a pending status changing to pass."""
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    files = sorted(bundle_dir.glob("status-check-*.tsv"))
+
+    assert len(files) >= 2, files
+    assert "pending" in files[0].read_text(encoding="utf-8")
+    assert "pass" in files[-1].read_text(encoding="utf-8")
 
 
 @then(parsers.parse("the log retrieval status is recorded as {status:d}"))

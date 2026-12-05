@@ -45,6 +45,9 @@ case "$1 $2" in
       trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
       wait "$sleeper"
     fi
+    if [ "${FAKE_VIEW_DELAY:-0}" -gt 0 ]; then
+      sleep "$FAKE_VIEW_DELAY"
+    fi
     count_file="$FAKE_DIR/view-count"
     count=$(cat "$count_file" 2>/dev/null || echo 0)
     count=$(( count + 1 ))
@@ -60,22 +63,37 @@ case "$1 $2" in
     if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
       pending=1
     fi
-    if [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
-      rollup='[{"__typename":"CheckRun","name":"CI","status":"COMPLETED",\
-"conclusion":"SUCCESS","workflowName":"CI"},{"__typename":"CheckRun",\
-"name":"CI","status":"IN_PROGRESS","conclusion":"","workflowName":"Other"}]'
+    if [ "${FAKE_STATUS_CONTEXT_PENDING:-0}" = 1 ]; then
+      if [ "$count" -eq 1 ]; then
+        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
+"state":"PENDING"}]'
+      else
+        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
+"state":"SUCCESS"}]'
+      fi
+    elif [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
+      rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
+"status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI"},\
+{"__typename":"CheckRun","name":"Makefile gates","status":"IN_PROGRESS",\
+"conclusion":"","workflowName":"Other"}]'
     elif [ "$pending" -eq 1 ]; then
-      rollup='[{"__typename":"CheckRun","name":"CI","status":"IN_PROGRESS",\
-"conclusion":"","workflowName":"CI"}]'
+      rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
+"status":"IN_PROGRESS","conclusion":"","workflowName":"CI"}]'
     else
-      rollup='[{"__typename":"CheckRun","name":"CI","status":"COMPLETED",\
-"conclusion":"SUCCESS","workflowName":"CI"}]'
+      rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
+"status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI"}]'
     fi
     printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s",\
 "baseRefOid":"base1","url":"https://github.com/octo/example/pull/124",\
 "statusCheckRollup":%s}\\n' "$head" "$rollup"
     ;;
   "pr checks")
+    if [ "${FAKE_CHECKS_STALL:-0}" = 1 ]; then
+      sleep 30 &
+      sleeper=$!
+      trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
+      wait "$sleeper"
+    fi
     count=$(cat "$FAKE_DIR/view-count" 2>/dev/null || echo 0)
     pending=0
     if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
@@ -84,12 +102,15 @@ case "$1 $2" in
     if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
       pending=1
     fi
+    if [ "${FAKE_STATUS_CONTEXT_PENDING:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      pending=1
+    fi
     if [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
-      printf 'CI\\tpass\\t1s\\t\\t\\nCI\\tpending\\t0\\t\\t\\n'
+      printf 'Makefile gates\\tpass\\t1s\\t\\t\\nMakefile gates\\tpending\\t0\\t\\t\\n'
     elif [ "$pending" -eq 1 ]; then
-      printf 'CI\\tpending\\t0\\t\\t\\n'
+      printf 'Makefile gates\\tpending\\t0\\t\\t\\n'
     else
-      printf 'CI\\tpass\\t1s\\t\\t\\n'
+      printf 'Makefile gates\\tpass\\t1s\\t\\t\\n'
     fi
     ;;
   "event listen")
@@ -123,9 +144,12 @@ class ObserverOptions:
     pending_first: bool = False
     always_pending: bool = False
     duplicate_pending: bool = False
+    status_context_pending: bool = False
     head_change: bool = False
     view_fail: bool = False
     view_stall: bool = False
+    view_delay: int = 0
+    checks_stall: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -172,9 +196,14 @@ def _environment(
             "FAKE_PENDING_FIRST": "1" if options.pending_first else "0",
             "FAKE_ALWAYS_PENDING": "1" if options.always_pending else "0",
             "FAKE_DUPLICATE_PENDING": "1" if options.duplicate_pending else "0",
+            "FAKE_STATUS_CONTEXT_PENDING": (
+                "1" if options.status_context_pending else "0"
+            ),
             "FAKE_HEAD_CHANGE": "1" if options.head_change else "0",
             "FAKE_VIEW_FAIL": "1" if options.view_fail else "0",
             "FAKE_VIEW_STALL": "1" if options.view_stall else "0",
+            "FAKE_VIEW_DELAY": str(options.view_delay),
+            "FAKE_CHECKS_STALL": "1" if options.checks_stall else "0",
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
             "STATUS_CHECKPOINT": str(options.status_checkpoint),
@@ -292,6 +321,57 @@ def test_status_checkpoint_wakes_without_a_suite_event(tmp_path: Path) -> None:
     call = _latest_call(outcome.bundle)
     assert "pending" in (call / "reconcile-0.tsv").read_text()
     assert "pass" in (call / "reconcile-1.tsv").read_text()
+
+
+def test_status_context_transition_ends_the_wait(tmp_path: Path) -> None:
+    """A StatusContext pending-to-success transition ends the wait."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            status_context_pending=True,
+            status_checkpoint=1,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "PENDING" in (call / "reconcile-0.json").read_text()
+    assert "SUCCESS" in (call / "reconcile-1.json").read_text()
+
+
+def test_expected_workflow_name_is_matched(tmp_path: Path) -> None:
+    """A workflow name in the expected list matches its check run."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            expected_checks="CI",
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+
+
+def test_slow_first_read_and_stalled_second_read_are_bounded(
+    tmp_path: Path,
+) -> None:
+    """Each read recomputes its bound, so the second cannot overrun the call."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            view_delay=1,
+            checks_stall=True,
+            reconcile_timeout=2,
+            allowance=10,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    status = (_latest_call(outcome.bundle) / "reconcile-0.status").read_text()
+    assert "view=0" in status, status
+    assert "checks=124" in status, status
 
 
 def test_duplicate_provider_names_do_not_hide_pending_checks(

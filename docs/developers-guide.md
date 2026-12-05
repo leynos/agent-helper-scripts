@@ -1452,20 +1452,19 @@ and `candidate-runs.txt` for PR-scoped resolution, with
 also holds `run.json`, `watch.log`, and each refreshed commit-status view as
 `status-check-<timestamp>.tsv`, plus `recheck.json` from the attempt recheck
 before hand-off, with `attempt.superseded` written only when the latest attempt
-differs from the one the evidence covers. `failed.log`
-and `failed-log.stderr` are conditional: they are captured only for a run that
-has reached `status=completed` with a non-success conclusion. The procedure
-enforces this condition itself, reading `status` and `conclusion` from the
-already-captured `run.json` with `jq` rather than making a second API call. A
-successful, still-pending, missing, or inaccessible run legitimately has no
-failure-log artefacts; the procedure instead writes a `failed-log.omitted` note
-recording the observed status and conclusion, so the omission is
-self-describing. The root `summary.md` manifest records the reason for any
-expected artefact's absence, so an omission is never ambiguous between "not
-applicable" and "retrieval failed". Failed-step log capture is never gated on
-watcher success with `&&`, and retrieval exit codes are recorded separately
-from the observed Actions conclusion. Logs stay private, and secrets are
-redacted from any excerpts.
+differs from the one the evidence covers. `failed.log` and `failed-log.stderr`
+are conditional: they are captured only for a run that has reached
+`status=completed` with a non-success conclusion. The procedure enforces this
+condition itself, reading `status` and `conclusion` from the already-captured
+`run.json` with `jq` rather than making a second API call. A successful,
+still-pending, missing, or inaccessible run legitimately has no failure-log
+artefacts; the procedure instead writes a `failed-log.omitted` note recording
+the observed status and conclusion, so the omission is self-describing. The root
+`summary.md` manifest records the reason for any expected artefact's absence,
+so an omission is never ambiguous between "not applicable" and "retrieval
+failed". Failed-step log capture is never gated on watcher success with `&&`,
+and retrieval exit codes are recorded separately from the observed Actions
+conclusion. Logs stay private, and secrets are redacted from any excerpts.
 
 `agents/subagents.yml` is the single authoritative copy of these procedures.
 `tests/test_scrutineer_actions_discovery.py` and

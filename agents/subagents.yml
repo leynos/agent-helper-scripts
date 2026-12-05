@@ -979,7 +979,8 @@ agent_tools_subagents:
         points `stream-latest` at it:
 
         ```bash
-        pr_url=$(gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
+        pr_url=$(timeout "${reconcile_timeout_seconds:-30}s" \
+          gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
           || pr_url=""
         remaining_seconds=$(( deadline_epoch - $(date +%s) ))
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
@@ -1010,23 +1011,37 @@ agent_tools_subagents:
             reconcile_failed=1
             return
           fi
-          read_timeout=$remaining_call
-          if [ "$read_timeout" -gt "$reconcile_timeout_seconds" ]; then
-            read_timeout=$reconcile_timeout_seconds
+          view_timeout=$remaining_call
+          if [ "$view_timeout" -gt "$reconcile_timeout_seconds" ]; then
+            view_timeout=$reconcile_timeout_seconds
           fi
           view_status=0
-          timeout "${read_timeout}s" \
+          timeout "${view_timeout}s" \
             gh pr view "$pr_number" --repo "$repo" \
               --json state,isDraft,headRefOid,baseRefOid,url,statusCheckRollup \
               > "$call_dir/reconcile-$checkpoint.json" \
               2> "$call_dir/reconcile-$checkpoint.stderr" || view_status=$?
+          now=$(date +%s)
+          remaining_call=$(( call_deadline - now ))
+          checks_timeout=0
+          if [ "$remaining_call" -gt 0 ]; then
+            checks_timeout=$remaining_call
+            if [ "$checks_timeout" -gt "$reconcile_timeout_seconds" ]; then
+              checks_timeout=$reconcile_timeout_seconds
+            fi
+          fi
           checks_status=0
-          timeout "${read_timeout}s" \
-            gh pr checks "$pr_number" --repo "$repo" \
-              > "$call_dir/reconcile-$checkpoint.tsv" \
-              2> "$call_dir/reconcile-$checkpoint-checks.stderr" || checks_status=$?
-          printf 'view=%s checks=%s timeout=%s\n' \
-            "$view_status" "$checks_status" "$read_timeout" \
+          if [ "$checks_timeout" -gt 0 ]; then
+            timeout "${checks_timeout}s" \
+              gh pr checks "$pr_number" --repo "$repo" \
+                > "$call_dir/reconcile-$checkpoint.tsv" \
+                2> "$call_dir/reconcile-$checkpoint-checks.stderr" || checks_status=$?
+          else
+            checks_status=124
+            : > "$call_dir/reconcile-$checkpoint.tsv"
+          fi
+          printf 'view=%s checks=%s view_timeout=%s checks_timeout=%s\n' \
+            "$view_status" "$checks_status" "$view_timeout" "$checks_timeout" \
             > "$call_dir/reconcile-$checkpoint.status"
           checkpoint=$(( checkpoint + 1 ))
           if [ "$view_status" -ne 0 ]; then
@@ -1042,7 +1057,9 @@ agent_tools_subagents:
           while IFS= read -r expected; do
             [ -n "$expected" ] || continue
             jq -e --arg name "$expected" \
-              '.statusCheckRollup[] | select(.name == $name or .context == $name)' \
+              '.statusCheckRollup[] | select(
+                .name == $name or .context == $name or .workflowName == $name
+              )' \
               "$latest_json" >/dev/null || return 1
           done < "$expected_checks_file"
           return 0
@@ -1300,6 +1317,7 @@ agent_tools_subagents:
         remaining_seconds=$(( deadline_epoch - $(date +%s) ))
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
         status_checkpoint_seconds=${status_checkpoint_seconds:-60}
+        reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
         watch_seconds=$execution_allowance_seconds
         if [ "$remaining_seconds" -lt "$watch_seconds" ]; then
           watch_seconds=$remaining_seconds
@@ -1317,8 +1335,9 @@ agent_tools_subagents:
             > "$bundle_dir/watch.log" 2>&1 || watch_status=$?
         fi
         if [ -n "${pr_number:-}" ]; then
-          gh pr checks "$pr_number" --repo "$repo" \
-            > "$bundle_dir/status-check-$(date +%s).tsv" 2>&1 || true
+          timeout "${reconcile_timeout_seconds}s" \
+            gh pr checks "$pr_number" --repo "$repo" \
+            > "$bundle_dir/status-check-$(date +%s%N).tsv" 2>&1 || true
         fi
         printf '%s %s\n' "$watch_status" "$watch_seconds" \
           > "$bundle_dir/watch.bound"

@@ -63,7 +63,8 @@ before listening. The set includes non-required, skipped, and non-Actions
 checks; do not reduce it to `gh pr checks --required`.
 
 ```bash
-pr_url=$(gh pr view PR_NUMBER --repo OWNER/REPO --json url --jq .url) \
+pr_url=$(timeout "${reconcile_timeout_seconds:-30}s" \
+  gh pr view PR_NUMBER --repo OWNER/REPO --json url --jq .url) \
   || pr_url=""
 gh pr view PR_NUMBER --repo OWNER/REPO \
   --json state,isDraft,headRefOid,baseRefOid,url
@@ -111,23 +112,37 @@ reconcile() {
     reconcile_failed=1
     return
   fi
-  read_timeout=$remaining_call
-  if [ "$read_timeout" -gt "$reconcile_timeout_seconds" ]; then
-    read_timeout=$reconcile_timeout_seconds
+  view_timeout=$remaining_call
+  if [ "$view_timeout" -gt "$reconcile_timeout_seconds" ]; then
+    view_timeout=$reconcile_timeout_seconds
   fi
   view_status=0
-  timeout "${read_timeout}s" \
+  timeout "${view_timeout}s" \
     gh pr view "$pr_number" --repo "$repo" \
       --json state,isDraft,headRefOid,baseRefOid,url,statusCheckRollup \
       > "$call_dir/reconcile-$checkpoint.json" \
       2> "$call_dir/reconcile-$checkpoint.stderr" || view_status=$?
+  now=$(date +%s)
+  remaining_call=$(( call_deadline - now ))
+  checks_timeout=0
+  if [ "$remaining_call" -gt 0 ]; then
+    checks_timeout=$remaining_call
+    if [ "$checks_timeout" -gt "$reconcile_timeout_seconds" ]; then
+      checks_timeout=$reconcile_timeout_seconds
+    fi
+  fi
   checks_status=0
-  timeout "${read_timeout}s" \
-    gh pr checks "$pr_number" --repo "$repo" \
-      > "$call_dir/reconcile-$checkpoint.tsv" \
-      2> "$call_dir/reconcile-$checkpoint-checks.stderr" || checks_status=$?
-  printf 'view=%s checks=%s timeout=%s\n' \
-    "$view_status" "$checks_status" "$read_timeout" \
+  if [ "$checks_timeout" -gt 0 ]; then
+    timeout "${checks_timeout}s" \
+      gh pr checks "$pr_number" --repo "$repo" \
+        > "$call_dir/reconcile-$checkpoint.tsv" \
+        2> "$call_dir/reconcile-$checkpoint-checks.stderr" || checks_status=$?
+  else
+    checks_status=124
+    : > "$call_dir/reconcile-$checkpoint.tsv"
+  fi
+  printf 'view=%s checks=%s view_timeout=%s checks_timeout=%s\n' \
+    "$view_status" "$checks_status" "$view_timeout" "$checks_timeout" \
     > "$call_dir/reconcile-$checkpoint.status"
   checkpoint=$(( checkpoint + 1 ))
   if [ "$view_status" -ne 0 ]; then
@@ -143,7 +158,9 @@ expected_checks_present() {
   while IFS= read -r expected; do
     [ -n "$expected" ] || continue
     jq -e --arg name "$expected" \
-      '.statusCheckRollup[] | select(.name == $name or .context == $name)' \
+      '.statusCheckRollup[] | select(
+        .name == $name or .context == $name or .workflowName == $name
+      )' \
       "$latest_json" >/dev/null || return 1
   done < "$expected_checks_file"
   return 0

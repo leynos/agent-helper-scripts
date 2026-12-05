@@ -102,7 +102,7 @@ STREAM_EVENT = (
 TERMINAL_ROLLUP: tuple[dict[str, object], ...] = (
     {
         "__typename": "CheckRun",
-        "name": "CI",
+        "name": "Makefile gates",
         "status": "COMPLETED",
         "conclusion": "SUCCESS",
         "workflowName": "CI",
@@ -111,7 +111,7 @@ TERMINAL_ROLLUP: tuple[dict[str, object], ...] = (
 PENDING_ROLLUP: tuple[dict[str, object], ...] = (
     {
         "__typename": "CheckRun",
-        "name": "CI",
+        "name": "Makefile gates",
         "status": "IN_PROGRESS",
         "conclusion": "",
         "workflowName": "CI",
@@ -124,6 +124,7 @@ class GhDoubleOptions:
     """Optional canned responses and failure settings for the doubled `gh`."""
 
     pr_checks: str = PR_CHECKS_TSV
+    pr_checks_sequence: Sequence[str] | None = None
     status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
     run_list: Sequence[dict[str, object]] | None = None
     candidate: dict[str, object] | None = None
@@ -210,6 +211,7 @@ class GhDouble:
         settings = options or GhDoubleOptions()
         self.assignment = assignment
         self.pr_checks = settings.pr_checks
+        self.pr_checks_sequence = settings.pr_checks_sequence
         self.status_check_rollup = settings.status_check_rollup
         self.run_list = settings.run_list
         self.candidate = settings.candidate
@@ -337,6 +339,10 @@ class GhDouble:
             return (json.dumps(payload), "", 0)
         # `gh pr checks` exits nonzero whenever a check is failing or pending;
         # the procedure must not gate its parse on that.
+        sequence = self.pr_checks_sequence
+        if sequence:
+            value = sequence.pop(0) if len(sequence) > 1 else sequence[0]
+            return (value, "", 8)
         return (self.pr_checks, "", 8)
 
     def _handle_run_list(self, args: Sequence[str]) -> tuple[str, str, int]:
