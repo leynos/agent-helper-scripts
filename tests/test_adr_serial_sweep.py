@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from adr_serial_sweep_test_support import (
+from adr_serial_sweep_fake_support import (
     commit_info,
     make_fake_reader,
     sweep,
@@ -152,6 +152,8 @@ def _collision_reader(
     shallow: bool = False,
     first_introductions: tuple[sweep.CommitInfo, ...] | None = None,
     second_introductions: tuple[sweep.CommitInfo, ...] | None = None,
+    extra_files: dict[tuple[str, str], str] | None = None,
+    failing_introductions_for: str | None = None,
 ):
     """Build a two-path collision reader with configurable evidence."""
     first_path = "docs/adrs/adr-0084-alpha.md"
@@ -168,6 +170,12 @@ def _collision_reader(
         if second_introductions is None
         else second_introductions
     )
+    files = {
+        ("a1", first_path): "# ADR 0084: Alpha\n",
+        (first_commit, first_path): "# ADR 0084: Alpha\n",
+        (second_commit, second_path): "# ADR 0084: Beta\n",
+    }
+    files.update(extra_files or {})
     return make_fake_reader(
         root,
         refs={
@@ -181,10 +189,8 @@ def _collision_reader(
         },
         ancestry=ancestry,
         shallow=shallow,
-        files={
-            (first_commit, first_path): "# ADR 0084: Alpha\n",
-            (second_commit, second_path): "# ADR 0084: Beta\n",
-        },
+        files=files,
+        fail_introductions_for=failing_introductions_for,
     )
 
 
@@ -299,7 +305,13 @@ def test_multiple_introductions_are_ambiguous(tmp_path: Path) -> None:
         duplicate,
     )
     reader = _collision_reader(
-        tmp_path, first_introductions=first_introductions
+        tmp_path,
+        first_introductions=first_introductions,
+        extra_files={
+            (duplicate.commit, "docs/adrs/adr-0084-alpha.md"): (
+                "# ADR 0084: Alpha\n"
+            )
+        },
     )
     report = sweep.sweep(reader)
 
@@ -308,6 +320,7 @@ def test_multiple_introductions_are_ambiguous(tmp_path: Path) -> None:
     assert "multiple introduction commits" in " ".join(
         collision.tie_break.reasons
     )
+    assert report.exit_code == sweep.EXIT_COLLISION
 
 
 def test_missing_introduction_is_ambiguous(tmp_path: Path) -> None:
@@ -320,6 +333,7 @@ def test_missing_introduction_is_ambiguous(tmp_path: Path) -> None:
     assert "no introduction commit is visible" in " ".join(
         collision.tie_break.reasons
     )
+    assert report.exit_code == sweep.EXIT_COLLISION
 
 
 def test_shallow_history_reports_unresolved_tie_break(tmp_path: Path) -> None:
@@ -347,23 +361,16 @@ def test_detached_head_is_included_in_the_inventory(tmp_path: Path) -> None:
 
     assert len(report.serials) == 1
     assert report.serials[0].holders[0].refs == ("HEAD",)
+    assert report.ref_count == 1
+    assert "refs scanned: 1" in sweep.format_report(report)
     assert "detached HEAD: yes" in sweep.format_report(report)
 
 
 def test_evidence_failure_makes_the_report_incomplete(tmp_path: Path) -> None:
     """A failed evidence command is an incomplete scan, not a clean result."""
-    reader = _collision_reader(tmp_path)
-    original = reader.introductions
-
-    def failing_introductions(
-        revision: str, path: str
-    ) -> tuple[sweep.CommitInfo, ...]:
-        """Fail the second path's evidence lookup."""
-        if path.endswith("beta.md"):
-            raise sweep.SweepError("git log failed with status 128")
-        return original(revision, path)
-
-    reader.introductions = failing_introductions  # type: ignore[method-assign]
+    reader = _collision_reader(
+        tmp_path, failing_introductions_for="docs/adrs/adr-0084-beta.md"
+    )
     report = sweep.sweep(reader)
 
     assert report.errors

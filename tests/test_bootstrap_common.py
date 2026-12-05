@@ -561,14 +561,21 @@ def test_sparse_paths_include_the_adr_sweep_helper(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     sparse_paths = result.stdout.splitlines()
     assert "adr-serial-sweep" in sparse_paths, sparse_paths
-    assert "scripts/adr_serial_sweep.py" in sparse_paths, sparse_paths
-    assert "scripts/adr_serial_sweep_cli.py" in sparse_paths, sparse_paths
+    for module in (
+        "scripts/adr_serial_sweep.py",
+        "scripts/adr_serial_sweep_cli.py",
+        "scripts/adr_serial_sweep_git.py",
+        "scripts/adr_serial_sweep_model.py",
+        "scripts/adr_serial_sweep_order.py",
+        "scripts/adr_serial_sweep_report.py",
+    ):
+        assert module in sparse_paths, sparse_paths
 
 
 def test_get_python_tooling_installs_the_adr_sweep_launcher(
     tmp_path: Path,
 ) -> None:
-    """The Python tooling helper installs adr-serial-sweep into ~/.local/bin."""
+    """The Python tooling helper symlinks adr-serial-sweep into ~/.local/bin."""
     helper_checkout = tmp_path / "helpers"
     helper_checkout.mkdir()
     source = helper_checkout / "adr-serial-sweep"
@@ -597,9 +604,8 @@ def test_get_python_tooling_installs_the_adr_sweep_launcher(
 
     destination = home / ".local" / "bin" / "adr-serial-sweep"
     assert result.returncode == 0, result.stderr
-    assert destination.is_file(), result.stdout + result.stderr
-    assert destination.read_text() == source.read_text()
-    assert destination.stat().st_mode & 0o777 == 0o755
+    assert destination.is_symlink(), result.stdout + result.stderr
+    assert destination.resolve() == source.resolve()
 
 
 def test_install_helper_script_copies_executable(tmp_path: Path) -> None:
@@ -666,8 +672,15 @@ def test_clone_or_update_helper_tools_repo_uses_local_git_remote(
     (source_repo / "bootstrap-common").write_text("# bootstrap common\n")
     (source_repo / "adr-serial-sweep").write_text("#!/usr/bin/env bash\n")
     (source_repo / "scripts").mkdir()
-    (source_repo / "scripts" / "adr_serial_sweep.py").write_text("# module\n")
-    (source_repo / "scripts" / "adr_serial_sweep_cli.py").write_text("# cli\n")
+    for module in (
+        "adr_serial_sweep.py",
+        "adr_serial_sweep_cli.py",
+        "adr_serial_sweep_git.py",
+        "adr_serial_sweep_model.py",
+        "adr_serial_sweep_order.py",
+        "adr_serial_sweep_report.py",
+    ):
+        (source_repo / "scripts" / module).write_text("# module\n")
     subprocess.run(
         ["git", "-C", source_repo.as_posix(), "add", "--all"],
         check=True,
@@ -719,12 +732,17 @@ def test_clone_or_update_helper_tools_repo_uses_local_git_remote(
     assert (checkout / "adr-serial-sweep").is_file(), (
         "the sparse checkout must include the launcher"
     )
-    assert (checkout / "scripts" / "adr_serial_sweep.py").is_file(), (
-        "the sparse checkout must include the sweep module"
-    )
-    assert (checkout / "scripts" / "adr_serial_sweep_cli.py").is_file(), (
-        "the sparse checkout must include the sweep CLI"
-    )
+    for module in (
+        "adr_serial_sweep.py",
+        "adr_serial_sweep_cli.py",
+        "adr_serial_sweep_git.py",
+        "adr_serial_sweep_model.py",
+        "adr_serial_sweep_order.py",
+        "adr_serial_sweep_report.py",
+    ):
+        assert (checkout / "scripts" / module).is_file(), (
+            f"the sparse checkout must include {module}"
+        )
 
 
 def test_clone_or_update_helper_tools_repo_uses_adapter_overrides(

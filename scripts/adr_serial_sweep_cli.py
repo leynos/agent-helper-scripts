@@ -10,6 +10,10 @@ The sweep is read-only and works offline. Run it from a repository after a
 
     adr-serial-sweep --repository .
 
+In a ``--single-branch`` clone, ``git fetch --all --prune`` updates only the
+configured branches. Add fetch refspecs for every relevant branch, or use a
+clone that tracks them, before treating a clean result as estate-wide.
+
 The installed ``adr-serial-sweep`` launcher uses the managed helper checkout.
 A contributor without the helper bootstrap can run this file directly from an
 ``agent-helper-scripts`` checkout:
@@ -30,7 +34,13 @@ from typing import Annotated
 import cyclopts
 from cyclopts import App, Parameter
 
+# A symlinked launcher must still import the modules beside the real script.
+_SCRIPT_DIRECTORY = Path(__file__).resolve().parent
+if str(_SCRIPT_DIRECTORY) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIRECTORY))
+
 import adr_serial_sweep
+import adr_serial_sweep_git
 
 #: Environment-variable prefix for command parameters.
 ENVIRONMENT_PREFIX = "ADR_SERIAL_SWEEP_"
@@ -60,7 +70,7 @@ def run_command(
         ``2`` for an incomplete scan.
     """
     try:
-        reader = adr_serial_sweep.CuprumGitReader(repository)
+        reader = adr_serial_sweep_git.CuprumGitReader(repository)
         report = adr_serial_sweep.sweep(reader)
     except adr_serial_sweep.SweepError as error:
         print(f"adr-serial-sweep: error: {error}", file=sys.stderr)

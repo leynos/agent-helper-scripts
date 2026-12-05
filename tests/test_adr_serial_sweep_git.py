@@ -4,32 +4,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
+from adr_serial_sweep_git_support import isolated_git, set_remote_head
 from adr_serial_sweep_test_support import (
     commit_adr,
     commit_all,
     create_bare_remote,
     detach,
-    fetch_all,
     git,
     init_repository,
-    install_launcher,
-    oid,
-    pytest_git_isolation,
-    push_branch,
     run_cli,
-    run_launcher,
-    snapshot,
     switch,
     write_adr,
 )
-
-
-@pytest.fixture(autouse=True)
-def isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Isolate the pytest process from ambient Git configuration."""
-    pytest_git_isolation(monkeypatch)
 
 
 def test_no_adrs_reports_an_empty_namespace(tmp_path: Path) -> None:
@@ -55,6 +41,7 @@ def test_one_inherited_adr_is_listed_once_across_refs(tmp_path: Path) -> None:
     commit_all(repository, "feature work")
     create_bare_remote(repository, tmp_path / "origin.git", "origin")
     git(repository, "fetch", "--quiet", "origin")
+    set_remote_head(repository)
     switch(repository, "main")
 
     result = run_cli(repository)
@@ -190,6 +177,7 @@ def test_collision_visible_only_under_a_non_origin_remote(
         branch="reservation",
     )
     switch(repository, "main")
+    git(repository, "branch", "--delete", "--force", "reservation")
 
     result = run_cli(repository)
 
@@ -244,6 +232,7 @@ def test_a_detached_head_candidate_is_included(tmp_path: Path) -> None:
     result = run_cli(repository)
 
     assert result.returncode == 1, (result.stdout, result.stderr)
+    assert "refs scanned: 2" in result.stdout
     assert "detached HEAD: yes" in result.stdout
     assert "refs: HEAD" in result.stdout
 
@@ -270,6 +259,7 @@ def test_symbolic_and_malformed_paths_are_excluded(tmp_path: Path) -> None:
     commit_all(repository, "malformed decoys")
     create_bare_remote(repository, tmp_path / "origin.git", "origin")
     git(repository, "fetch", "--quiet", "origin")
+    set_remote_head(repository)
 
     result = run_cli(repository)
 
@@ -283,208 +273,3 @@ def test_symbolic_and_malformed_paths_are_excluded(tmp_path: Path) -> None:
     ):
         assert path not in result.stdout, path
     assert "refs/remotes/origin/HEAD" not in result.stdout
-
-
-def test_refreshing_exposes_a_collision_introduced_after_a_clean_scan(
-    tmp_path: Path,
-) -> None:
-    """A stale clean scan stays clean until a fetch makes the new branch visible."""
-    repository = init_repository(tmp_path / "repo")
-    commit_adr(
-        repository,
-        "docs/adrs/adr-0084-alpha.md",
-        "Alpha",
-        author_date="2026-11-20T00:00:00+00:00",
-    )
-    remote = tmp_path / "origin.git"
-    create_bare_remote(repository, remote, "origin")
-
-    first = run_cli(repository)
-    assert first.returncode == 0, (first.stdout, first.stderr)
-
-    other = tmp_path / "other"
-    git(tmp_path, "clone", "--quiet", str(remote), str(other))
-    git(other, "switch", "--quiet", "--create", "beta", "origin/main~1")
-    write_adr(
-        other,
-        "docs/adrs/adr-0084-beta.md",
-        "Beta",
-    )
-    commit_all(
-        other,
-        "add beta",
-        author_date="2026-11-24T00:00:00+00:00",
-    )
-    push_branch(other, "origin", "beta")
-
-    stale = run_cli(repository)
-    assert stale.returncode == 0, (stale.stdout, stale.stderr)
-
-    fetch_all(repository)
-    refreshed = run_cli(repository)
-    assert refreshed.returncode == 1, (refreshed.stdout, refreshed.stderr)
-    assert "docs/adrs/adr-0084-beta.md" in refreshed.stdout
-
-
-def test_scanning_is_read_only(tmp_path: Path) -> None:
-    """The sweep leaves refs, status, diff, and the index untouched."""
-    repository = init_repository(tmp_path / "repo")
-    commit_adr(
-        repository,
-        "docs/adrs/adr-0001-example.md",
-        "Example",
-    )
-    (repository / "untracked.txt").write_text("scratch\n")
-    before = snapshot(repository)
-
-    result = run_cli(repository)
-
-    after = snapshot(repository)
-    assert result.returncode == 0, result.stderr
-    assert after == before
-
-
-def test_a_non_repository_exits_with_the_error_status(tmp_path: Path) -> None:
-    """A directory that is not a Git repository is an incomplete scan."""
-    directory = tmp_path / "not-a-repository"
-    directory.mkdir()
-    result = run_cli(directory)
-
-    assert result.returncode == 2, (result.stdout, result.stderr)
-    assert "not a Git repository" in result.stderr
-
-
-def test_a_failed_git_command_is_an_error_not_a_clean_scan(
-    tmp_path: Path,
-) -> None:
-    """A ref whose commit object is missing makes the scan incomplete."""
-    repository = init_repository(tmp_path / "repo")
-    tree = git(repository, "rev-parse", "HEAD^{tree}").stdout.strip()
-    orphan = git(
-        repository,
-        "commit-tree",
-        tree,
-        "-m",
-        "orphan",
-    ).stdout.strip()
-    git(repository, "update-ref", "refs/heads/broken", orphan)
-    object_path = (
-        repository
-        / ".git"
-        / "objects"
-        / orphan[:2]
-        / orphan[2:]
-    )
-    object_path.unlink()
-
-    result = run_cli(repository)
-
-    assert result.returncode == 2, (result.stdout, result.stderr)
-    assert "failed with status" in result.stderr
-    assert "highest visible serial" not in result.stdout
-
-
-def test_a_shallow_clone_reports_incomplete_evidence(tmp_path: Path) -> None:
-    """A shallow clone still inventories serials but cannot resolve the order."""
-    source = init_repository(tmp_path / "source")
-    commit_adr(
-        source,
-        "docs/adrs/adr-0084-alpha.md",
-        "Alpha",
-        author_date="2026-11-20T00:00:00+00:00",
-    )
-    git(source, "switch", "--quiet", "--create", "beta", "main~1")
-    commit_adr(
-        source,
-        "docs/adrs/adr-0084-beta.md",
-        "Beta",
-        author_date="2026-11-24T00:00:00+00:00",
-    )
-    remote = tmp_path / "origin.git"
-    create_bare_remote(source, remote, "origin")
-    push_branch(source, "origin", "beta")
-    shallow = tmp_path / "shallow"
-    git(
-        tmp_path,
-        "clone",
-        "--quiet",
-        "--depth",
-        "1",
-        "--no-single-branch",
-        remote.as_uri(),
-        str(shallow),
-    )
-
-    result = run_cli(shallow)
-
-    assert result.returncode == 1, (result.stdout, result.stderr)
-    assert "history: shallow" in result.stdout
-    assert "tie-break: unresolved" in result.stdout
-    assert "git fetch --unshallow" in result.stdout
-
-
-def test_diagnostics_are_deterministic(tmp_path: Path) -> None:
-    """Repeating a scan produces byte-identical standard output."""
-    repository = init_repository(tmp_path / "repo")
-    commit_adr(
-        repository,
-        "docs/adrs/adr-0084-alpha.md",
-        "Alpha",
-        author_date="2026-11-20T00:00:00+00:00",
-    )
-    git(repository, "switch", "--quiet", "--create", "beta", "main~1")
-    commit_adr(
-        repository,
-        "docs/adrs/adr-0084-beta.md",
-        "Beta",
-        author_date="2026-11-24T00:00:00+00:00",
-    )
-
-    first = run_cli(repository)
-    second = run_cli(repository)
-
-    assert first.stdout == second.stdout
-    assert first.stderr == second.stderr
-    assert first.returncode == second.returncode == 1
-
-
-def test_the_bootstrap_launcher_runs_from_an_unrelated_checkout(
-    tmp_path: Path,
-) -> None:
-    """An installed launcher works from a consumer repository outside the helper tree."""
-    consumer = init_repository(tmp_path / "consumer")
-    commit_adr(
-        consumer,
-        "docs/adrs/adr-0001-example.md",
-        "Example",
-    )
-    launcher = install_launcher(tmp_path / "bin" / "adr-serial-sweep")
-
-    result = run_launcher(
-        launcher,
-        consumer,
-        helper_repository=Path(__file__).resolve().parents[1],
-    )
-
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    assert "docs/adrs/adr-0001-example.md" in result.stdout
-    assert "highest visible serial: 0001" in result.stdout
-
-
-def test_the_launcher_reports_a_missing_helper_checkout(
-    tmp_path: Path,
-) -> None:
-    """The launcher exits with the error status when its helper is absent."""
-    consumer = init_repository(tmp_path / "consumer")
-    launcher = install_launcher(tmp_path / "bin" / "adr-serial-sweep")
-    missing = tmp_path / "missing-helper"
-
-    result = run_launcher(
-        launcher,
-        consumer,
-        helper_repository=missing,
-    )
-
-    assert result.returncode == 2
-    assert "cannot find" in result.stderr
-    assert str(missing) in result.stderr

@@ -31,6 +31,6 @@ uv tool install ty
 uv tool install pyscn
 uv tool install basedpyright
 
-# Repository-owned helper binary; the command runs the sweep module from the
-# managed checkout through `uv run --script`.
-install_helper_script adr-serial-sweep
+# Repository-owned helper binary; the symlink keeps the installed command
+# bound to the checkout this bootstrap used, even in later shells.
+install_helper_symlink adr-serial-sweep

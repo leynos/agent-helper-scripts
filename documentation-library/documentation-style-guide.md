@@ -628,10 +628,11 @@ git fetch --all --prune
 adr-serial-sweep --repository .
 ```
 
-The helper bootstrap installs `adr-serial-sweep` at
-`~/.local/bin/adr-serial-sweep`. A contributor without the bootstrap runs
-`uv run --script scripts/adr_serial_sweep_cli.py --repository .` from an
-`agent-helper-scripts` checkout. See the
+The helper bootstrap installs a symlink at `~/.local/bin/adr-serial-sweep` that
+resolves into the managed helper checkout. A contributor without the bootstrap
+runs
+`uv run --script scripts/adr_serial_sweep_cli.py --repository /path/to/consuming-repository`
+from an `agent-helper-scripts` checkout. See the
 [helper users' guide](https://github.com/leynos/agent-helper-scripts/blob/main/docs/users-guide.md#adr-serial-namespace-sweep)
 for installation, options, output, and exit statuses. The command is
 repository-agnostic: it assumes only the canonical `docs/adrs/` path shape and
@@ -661,7 +662,10 @@ configured as remotes, prose-only reservations, uncommitted changes, or an
 allocation made after the scan. This is a contributor-side pre-publication
 gate, not an atomic reservation, and it is deliberately not a CI job: an
 ordinary CI checkout cannot see every open branch or fork. If the refresh
-fails, do not treat a stale report as a valid publication check. Run the sweep
+fails, do not treat a stale report as a valid publication check. In a
+`--single-branch` clone, `git fetch --all --prune` updates only the configured
+branches; add fetch refspecs for every relevant branch, or use a clone that
+tracks them, before treating a clean result as estate-wide. Run the sweep
 before allocating a serial, after every rebase, and again immediately before
 publication; a single run at the start of a long-lived branch is not enough.
 
@@ -682,7 +686,9 @@ commits.
 If the evidence is incomplete, the report says the order is unresolved instead
 of guessing. In particular, run `git fetch --unshallow` before relying on
 ancestry evidence in a shallow clone, and investigate a path whose history
-shows more than one addition. The document that takes precedence keeps the
+shows more than one addition. A path first added in a merge resolution may be
+reported as having no determinable introduction; inspect the merge before
+applying the precedence rule. The document that takes precedence keeps the
 serial; the other moves to the next serial, records the existing `Renumbered
 from NNNN on YYYY-MM-DD (duplicate number)` annotation, and updates every
 inbound link, including number-only references. An unpublished earlier
