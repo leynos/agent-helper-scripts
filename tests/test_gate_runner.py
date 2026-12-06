@@ -39,6 +39,11 @@ def silent(_invocation: Invocation) -> tuple[str, str, int]:
     return ("", "", 0)
 
 
+def reports_findings(_invocation: Invocation) -> tuple[str, str, int]:
+    """Answer a doubled tool that reports findings and fails."""
+    return ("", "", 3)
+
+
 def test_a_missing_tool_is_reported_as_not_installed(
     gate: GateModules,
     tmp_path: Path,
@@ -92,6 +97,22 @@ def test_markdown_gate_lints_every_file_in_one_invocation(
         "--",
         *(path.as_posix() for path in written),
     ], "the linter did not receive every discovered Markdown file"
+
+
+def test_markdown_gate_exits_with_the_linter_status(
+    cmd_mox: CmdMox,
+    gate: GateModules,
+    tmp_path: Path,
+) -> None:
+    """The gate exits with the tool's status rather than a generic failure."""
+    write_markdown_tree(tmp_path, ("README.md",))
+    linter = cmd_mox.spy(LINTER).runs(reports_findings)
+
+    with pytest.raises(SystemExit) as failure:
+        gate.runner.markdownlint(repository=tmp_path, linter=LINTER)
+
+    assert failure.value.code == 3
+    assert linter.call_count == 1, linter.invocations
 
 
 def test_markdown_gate_honours_the_exclusions_it_is_given(

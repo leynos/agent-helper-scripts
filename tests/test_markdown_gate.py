@@ -70,8 +70,12 @@ def make_stub(
     The stub appends its arguments, one per line, to the file named by the
     ``STUB_ARGUMENT_RECORD`` environment variable, copies the configuration
     named by ``--config`` to ``STUB_CONFIG_SNAPSHOT`` when that is set, and
-    exits with ``exit_status``. Recording the arguments lets the tests assert
-    what the gate asked the linter to read without running it.
+    exits with ``exit_status``. When ``STUB_COLOUR_RECORD`` is set it records
+    the presence and value of ``NO_COLOR`` and ``FORCE_COLOR`` there, and
+    nothing else from the environment. It always writes ``OUT-MARK`` to
+    standard output and ``ERR-MARK`` to standard error, so a test can tell
+    which stream carried each line. Recording the arguments lets the tests
+    assert what the gate asked the linter to read without running it.
 
     Parameters
     ----------
@@ -92,9 +96,15 @@ def make_stub(
     stub.write_text(
         "#!/usr/bin/env bash\n"
         'printf "%s\\n" "$@" > "${STUB_ARGUMENT_RECORD}"\n'
+        'if [[ -n "${STUB_COLOUR_RECORD:-}" ]]; then\n'
+        '  printf "NO_COLOR=%s\\n" "${NO_COLOR-<unset>}" > "${STUB_COLOUR_RECORD}"\n'
+        '  printf "FORCE_COLOR=%s\\n" "${FORCE_COLOR-<unset>}" >> "${STUB_COLOUR_RECORD}"\n'
+        "fi\n"
         'if [[ "${1:-}" == "--config" && -n "${STUB_CONFIG_SNAPSHOT:-}" ]]; then\n'
         '  cp "${2}" "${STUB_CONFIG_SNAPSHOT}"\n'
         "fi\n"
+        'printf "OUT-MARK\\n"\n'
+        'printf "ERR-MARK\\n" >&2\n'
         f"exit {exit_status}\n",
         encoding="utf-8",
     )
@@ -202,6 +212,34 @@ def run_make(
         capture_output=True,
         check=False,
         timeout=60,
+    )
+
+
+#: Colour variables the gate must forward untouched. The Markdown linter is a
+#: Node program, so the environment it inherits decides whether Node reports a
+#: colour-precedence warning; the gate must neither add nor remove either name.
+COLOUR_VARIABLES = ("NO_COLOR", "FORCE_COLOR")
+
+#: Recorded in place of a colour variable the stub did not receive.
+UNSET = "<unset>"
+
+
+def read_colour_record(path: Path) -> dict[str, str]:
+    """Read the colour-variable values the linter stub recorded.
+
+    Parameters
+    ----------
+    path
+        File the stub wrote its ``NAME=value`` lines to.
+
+    Returns
+    -------
+    dict[str, str]
+        Recorded value for each colour variable, or ``UNSET`` when the
+        variable was absent.
+    """
+    return dict(
+        line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines()
     )
 
 
@@ -567,6 +605,74 @@ def test_make_gate_fails_when_its_tool_is_absent() -> None:
     assert "'markdownlint-not-installed' is required, but not installed" in (
         completed.stderr
     ), completed.stderr
+
+
+@pytest.mark.parametrize(
+    ("supplied", "expected"),
+    [
+        pytest.param(
+            {"NO_COLOR": "1"},
+            {"NO_COLOR": "1", "FORCE_COLOR": UNSET},
+            id="no-colour-only",
+        ),
+        pytest.param(
+            {"NO_COLOR": "1", "FORCE_COLOR": "1"},
+            {"NO_COLOR": "1", "FORCE_COLOR": "1"},
+            id="both-set",
+        ),
+        pytest.param(
+            {},
+            {"NO_COLOR": UNSET, "FORCE_COLOR": UNSET},
+            id="neither-set",
+        ),
+    ],
+)
+def test_make_gate_passes_colour_variables_through_unchanged(
+    tmp_path: Path,
+    supplied: dict[str, str],
+    expected: dict[str, str],
+) -> None:
+    """The gate forwards the colour variables it inherits, including absence."""
+    stub = make_stub(tmp_path)
+    record = tmp_path / "recorded-args.txt"
+    colours = tmp_path / "recorded-colours.txt"
+
+    completed = run_make(
+        "markdownlint",
+        f"MDLINT={stub.as_posix()}",
+        unset=COLOUR_VARIABLES,
+        environment={
+            "STUB_ARGUMENT_RECORD": record.as_posix(),
+            "STUB_COLOUR_RECORD": colours.as_posix(),
+            **supplied,
+        },
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert read_colour_record(colours) == expected, (
+        "the gate changed a colour variable instead of forwarding it"
+    )
+    assert "OUT-MARK" in completed.stdout, completed.stdout
+    assert "OUT-MARK" not in completed.stderr, completed.stderr
+    assert "ERR-MARK" in completed.stderr, completed.stderr
+    assert "ERR-MARK" not in completed.stdout, completed.stdout
+
+
+def test_make_gate_preserves_stderr_and_a_failing_status(tmp_path: Path) -> None:
+    """A failing linter's status reaches make while its diagnostics stay visible."""
+    stub = make_stub(tmp_path, exit_status=3)
+    record = tmp_path / "recorded-args.txt"
+
+    completed = run_make(
+        "markdownlint",
+        f"MDLINT={stub.as_posix()}",
+        unset=COLOUR_VARIABLES,
+        environment={"STUB_ARGUMENT_RECORD": record.as_posix()},
+    )
+
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert "ERR-MARK" in completed.stderr, completed.stderr
+    assert "OUT-MARK" in completed.stdout, completed.stdout
 
 
 def test_lint_config_adopts_the_template_rule_set() -> None:

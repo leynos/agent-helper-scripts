@@ -41,6 +41,12 @@ ignore = [
   # Cargo's colour-control environment variable. The name is fixed by Cargo,
   # so it cannot take the British spelling.
   '\bCARGO_TERM_COLOR\b',
+  # Node's colour-control environment variables. Node and its ecosystem fix
+  # these names, so they cannot take the British spelling; matching each whole
+  # identifier keeps the allowance off the word itself and off any longer name
+  # that merely contains it.
+  '\bNO_COLOR\b',
+  '\bFORCE_COLOR\b',
   # GitHub's pull_request_target activity type. It is an identifier the
   # automerge workflow matches on, so it cannot take the British spelling;
   # matching the whole event list, bounded at each end, keeps the allowance off
