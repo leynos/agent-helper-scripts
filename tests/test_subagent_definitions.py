@@ -614,6 +614,7 @@ def test_scrutineer_description_puts_event_streams_before_polling() -> None:
         "retry_after",
         "reset_at",
         "x-ratelimit-reset",
+        "the later of `x-ratelimit-reset`",
         "backoff_until",
         "call_tag",
         "event-stream.jsonl",

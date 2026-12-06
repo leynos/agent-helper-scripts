@@ -1344,11 +1344,18 @@ agent_tools_subagents:
               's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
               "$status_stderr" 2>/dev/null | head -n 1)
             now=$(date +%s)
+            backoff_until=0
             if [ -n "$reset_at" ] && [ "$reset_at" -gt "$now" ]; then
-              printf '%s\n' "$reset_at" > "$status_backoff_file"
-            elif [ -n "$retry_after" ]; then
-              printf '%s\n' "$(( now + retry_after ))" \
-                > "$status_backoff_file"
+              backoff_until=$reset_at
+            fi
+            if [ -n "$retry_after" ]; then
+              retry_until=$(( now + retry_after ))
+              if [ "$retry_until" -gt "$backoff_until" ]; then
+                backoff_until=$retry_until
+              fi
+            fi
+            if [ "$backoff_until" -gt "$now" ]; then
+              printf '%s\n' "$backoff_until" > "$status_backoff_file"
             elif grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$status_stderr" 2>/dev/null; then
               : > "$status_blocked_file"
@@ -1517,11 +1524,18 @@ agent_tools_subagents:
               's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
               "$status_stderr" 2>/dev/null | head -n 1)
             now=$(date +%s)
+            backoff_until=0
             if [ -n "$reset_at" ] && [ "$reset_at" -gt "$now" ]; then
-              printf '%s\n' "$reset_at" > "$status_backoff_file"
-            elif [ -n "$retry_after" ]; then
-              printf '%s\n' "$(( now + retry_after ))" \
-                > "$status_backoff_file"
+              backoff_until=$reset_at
+            fi
+            if [ -n "$retry_after" ]; then
+              retry_until=$(( now + retry_after ))
+              if [ "$retry_until" -gt "$backoff_until" ]; then
+                backoff_until=$retry_until
+              fi
+            fi
+            if [ "$backoff_until" -gt "$now" ]; then
+              printf '%s\n' "$backoff_until" > "$status_backoff_file"
             elif grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$status_stderr" 2>/dev/null; then
               : > "$status_blocked_file"
@@ -1601,8 +1615,8 @@ agent_tools_subagents:
         `gh pr checks` table counts as a completed read; exit `1` is a failed
         check, not a read error. Any other failure preserves a
         `status-check-<call>-*.error`, leaves `status-check.due` set, and
-        records `status-check.backoff` from `x-ratelimit-reset` or
-        `Retry-After`; when a rate-limit response names neither,
+        records `status-check.backoff` from the later of `x-ratelimit-reset`
+        and `Retry-After`; when a rate-limit response names neither,
         `status-check.blocked` stops further API calls and the evidence is
         incomplete. A call under an active backoff or block skips the watcher
         and records the bounded-call checkpoint; it also writes

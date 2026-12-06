@@ -201,6 +201,28 @@ def test_primary_rate_limit_uses_the_reset(tmp_path: Path) -> None:
     assert not (bundle / "status-check.last").exists()
 
 
+def test_backoff_uses_the_later_limit(tmp_path: Path) -> None:
+    """A Retry-After later than the primary reset sets the backoff."""
+    started = int(time.time())
+    reset_at = started + 60
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 8,
+            "pr_checks_stderr": (
+                "HTTP 403: API rate limit exceeded.\n"
+                f"x-ratelimit-reset: {reset_at}\n"
+                "Retry-After: 600\n"
+            ),
+        },
+    )
+
+    backoff = int((bundle / "status-check.backoff").read_text())
+    assert backoff >= started + 600
+    assert backoff <= started + 630
+
+
 def test_rate_limit_without_reset_blocks_retries(tmp_path: Path) -> None:
     """A rate limit with no reset or Retry-After stops further API calls."""
     double, bundle = _run_fallback(

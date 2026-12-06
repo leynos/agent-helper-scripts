@@ -375,8 +375,8 @@ before the watcher, within the remaining call deadline; if it cannot fit, a
 next watcher. Only exit `0`, `1`, or `8` with a non-empty `gh pr checks` table
 counts as a completed read; exit `1` is a failed check, not a read error. Any
 other failure preserves a `status-check-<call>-*.error`, leaves
-`status-check.due` set, and records `status-check.backoff` from
-`x-ratelimit-reset` or `Retry-After`. If a rate-limit response names neither,
+`status-check.due` set, and records `status-check.backoff` from the later of
+`x-ratelimit-reset` and `Retry-After`. If a rate-limit response names neither,
 `status-check.blocked` stops further API calls and the evidence is incomplete.
 A call under an active backoff or block skips the watcher and records the
 bounded-call checkpoint; it also writes `status-check.deferred`, which defers
