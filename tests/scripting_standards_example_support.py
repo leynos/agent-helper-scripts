@@ -28,27 +28,6 @@ EXAMPLES = {
     for example in load_tested_examples(SCRIPTING_STANDARDS_PATH, include_illustrative=True)
 }
 
-#: An append-only log of example identifiers whose behaviour has run in this
-#: test session. Only the helpers below append to it, after the invocation they
-#: perform succeeds, and the autouse fixture in ``conftest.py`` compares the
-#: slice added during a test with the ``executes_example`` markers on the item.
-#: A test therefore cannot keep a record after removing the invocation.
-EXECUTED_EXAMPLES: list[str] = []
-
-#: Identifiers declared by the ``executes_example`` markers on the tests that
-#: pytest actually collected. ``conftest.py`` refreshes it after collection, so
-#: a constant that no collected test uses declares nothing.
-COLLECTED_EXAMPLE_MARKERS: set[str] = set()
-
-#: Module names of the tests pytest collected. A full run uses this to detect
-#: a runtime test module that disappeared from the collection.
-COLLECTED_TEST_MODULES: set[str] = set()
-
-#: Identifiers whose markers belonged to a marked test that completed its
-#: per-test execution guard. The session check uses this, not the raw execution
-#: log, so an unmarked test's import cannot satisfy a skipped marker.
-COMPLETED_MARKED_EXAMPLES: set[str] = set()
-
 #: The test directory that defines a full run, and the module names whose
 #: collected markers the scripting contract requires.
 TESTS_DIR = Path(__file__).resolve().parent
@@ -58,6 +37,91 @@ SCRIPTING_RUNTIME_MODULES = frozenset(
         "test_scripting_standards_cyclopts_examples",
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class LogSnapshot:
+    """A copy of the execution log state for a nested pytest session."""
+
+    executions: tuple[str, ...]
+    collected_markers: frozenset[str]
+    collected_modules: frozenset[str]
+    completed_marked: frozenset[str]
+
+
+class ExampleExecutionLog:
+    """Track collected markers, executions, and completed marked tests.
+
+    One instance backs the scripting example contract. The tests and hooks use
+    ``EXECUTION_LOG`` rather than separate module-level registries, so the
+    execution log, the collected declarations, and the identifiers completed by
+    marked tests stay together and can be snapshotted around nested pytest
+    sessions.
+    """
+
+    def __init__(self) -> None:
+        """Create an empty log."""
+        self._executions: list[str] = []
+        self._collected_markers: set[str] = set()
+        self._collected_modules: set[str] = set()
+        self._completed_marked: set[str] = set()
+
+    def record(self, identifier: str) -> None:
+        """Record that ``identifier``'s example behaviour has run."""
+        self._executions.append(identifier)
+
+    def mark(self) -> int:
+        """Return the current end of the execution log."""
+        return len(self._executions)
+
+    def executed_since(self, mark: int) -> set[str]:
+        """Return the identifiers recorded after ``mark``."""
+        return set(self._executions[mark:])
+
+    def replace_collection(
+        self, markers: Iterable[str], modules: Iterable[str]
+    ) -> None:
+        """Replace the collected marker and module names."""
+        self._collected_markers = set(markers)
+        self._collected_modules = set(modules)
+
+    def complete_marked(self, identifiers: Iterable[str]) -> None:
+        """Record identifiers whose marked tests completed their guard."""
+        self._completed_marked.update(identifiers)
+
+    @property
+    def collected_markers(self) -> set[str]:
+        """Return the collected example markers."""
+        return set(self._collected_markers)
+
+    @property
+    def collected_modules(self) -> set[str]:
+        """Return the collected test module names."""
+        return set(self._collected_modules)
+
+    def missing_completed(self) -> set[str]:
+        """Return collected markers without a completed marked execution."""
+        return self._collected_markers - self._completed_marked
+
+    def snapshot(self) -> LogSnapshot:
+        """Return a copy of the state for a nested pytest session."""
+        return LogSnapshot(
+            executions=tuple(self._executions),
+            collected_markers=frozenset(self._collected_markers),
+            collected_modules=frozenset(self._collected_modules),
+            completed_marked=frozenset(self._completed_marked),
+        )
+
+    def restore(self, snapshot: LogSnapshot) -> None:
+        """Restore a state returned by `snapshot`."""
+        self._executions = list(snapshot.executions)
+        self._collected_markers = set(snapshot.collected_markers)
+        self._collected_modules = set(snapshot.collected_modules)
+        self._completed_marked = set(snapshot.completed_marked)
+
+
+#: The shared execution log for the scripting example contract.
+EXECUTION_LOG = ExampleExecutionLog()
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,7 +205,7 @@ def missing_runtime_modules(collected_modules: Iterable[str]) -> set[str]:
 
 def _record_executed_example(identifier: str) -> None:
     """Record that ``identifier``'s example behaviour has run."""
-    EXECUTED_EXAMPLES.append(identifier)
+    EXECUTION_LOG.record(identifier)
 
 
 def example_source(identifier: str) -> str:

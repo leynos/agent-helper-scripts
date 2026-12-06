@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from scripting_standards_example_support import (
-    COLLECTED_EXAMPLE_MARKERS,
+    EXECUTION_LOG,
     RunSelection,
     is_full_test_run,
 )
@@ -139,6 +139,6 @@ def test_scripting_example_markers_match_execution_tests(
         pytest.skip("selective run; the full suite enforces example coverage")
     examples = load_tested_examples(SCRIPTING_STANDARDS_PATH)
     tested = {example.identifier for example in examples}
-    assert COLLECTED_EXAMPLE_MARKERS == tested, (
+    assert EXECUTION_LOG.collected_markers == tested, (
         "collected executes_example markers must cover every tested example"
     )

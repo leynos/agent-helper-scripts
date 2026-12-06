@@ -1,4 +1,14 @@
-"""Prove the executes_example guard rejects unexecuted or stale markers."""
+"""Prove the scripting-example execution contract rejects stale markers.
+
+The module drives the real pytest hooks in nested ``pytester`` sessions. Each
+probe covers one failure mode: a marker with no execution, a marked test
+skipped during setup, a marker satisfied only by an unmarked or earlier test,
+a lost runtime module, and a selective or partial contract run. It also checks
+that the invocation helpers record only successful work.
+
+``_preserve_log_state`` restores the shared ``EXECUTION_LOG`` around each
+nested session, so these probes cannot leak state into the outer suite.
+"""
 
 from __future__ import annotations
 
@@ -8,10 +18,7 @@ from pathlib import Path
 import pytest
 
 from scripting_standards_example_support import (
-    COLLECTED_EXAMPLE_MARKERS,
-    COLLECTED_TEST_MODULES,
-    COMPLETED_MARKED_EXAMPLES,
-    EXECUTED_EXAMPLES,
+    EXECUTION_LOG,
     RunSelection,
     invoke_example,
     is_full_test_run,
@@ -29,18 +36,11 @@ CYCLOPTS_EXAMPLES_PATH = Path(__file__).with_name(
 
 
 @pytest.fixture(autouse=True)
-def _preserve_collection_state() -> Iterator[None]:
-    """Restore the outer collection registries after pytester runs."""
-    saved_markers = set(COLLECTED_EXAMPLE_MARKERS)
-    saved_modules = set(COLLECTED_TEST_MODULES)
-    saved_completed = set(COMPLETED_MARKED_EXAMPLES)
+def _preserve_log_state() -> Iterator[None]:
+    """Restore the shared log after a nested pytester session."""
+    state = EXECUTION_LOG.snapshot()
     yield
-    COLLECTED_EXAMPLE_MARKERS.clear()
-    COLLECTED_EXAMPLE_MARKERS.update(saved_markers)
-    COLLECTED_TEST_MODULES.clear()
-    COLLECTED_TEST_MODULES.update(saved_modules)
-    COMPLETED_MARKED_EXAMPLES.clear()
-    COMPLETED_MARKED_EXAMPLES.update(saved_completed)
+    EXECUTION_LOG.restore(state)
 
 
 def _prepare_session(pytester: pytest.Pytester) -> None:
@@ -260,16 +260,14 @@ def test_a_marked_constant_that_no_test_uses_declares_nothing(
     pytester.makepyfile(
         test_probe=(
             "import pytest\n"
-            "from scripting_standards_example_support import (\n"
-            "    COLLECTED_EXAMPLE_MARKERS,\n"
-            ")\n\n"
+            "from scripting_standards_example_support import EXECUTION_LOG\n\n"
             "UNUSED_CASES = (\n"
             "    pytest.param(\n"
             "        'value', marks=pytest.mark.executes_example('orphan'),\n"
             "    ),\n"
             ")\n\n"
             "def test_a_constant_alone_declares_nothing():\n"
-            "    assert 'orphan' not in COLLECTED_EXAMPLE_MARKERS\n"
+            "    assert 'orphan' not in EXECUTION_LOG.collected_markers\n"
         )
     )
     result = pytester.runpytest_inprocess()
@@ -283,11 +281,11 @@ def _raise_runtime_error() -> None:
 
 def test_invoke_example_records_only_after_a_successful_call() -> None:
     """A failing invocation must not leave an execution record."""
-    before = len(EXECUTED_EXAMPLES)
+    mark = EXECUTION_LOG.mark()
 
     with pytest.raises(RuntimeError, match="boom"):
         invoke_example("guard-probe-failure", _raise_runtime_error)
-    assert len(EXECUTED_EXAMPLES) == before
+    assert EXECUTION_LOG.executed_since(mark) == set()
 
     invoke_example("guard-probe-success", lambda: None)
-    assert EXECUTED_EXAMPLES[before:] == ["guard-probe-success"]
+    assert EXECUTION_LOG.executed_since(mark) == {"guard-probe-success"}

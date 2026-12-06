@@ -2350,9 +2350,11 @@ fences in `documentation-library/scripting-standards.md`. It builds on
   `also_executes` that the same import executes.
 - `invoke_example(identifier, function, ...)` — invokes the example's callable
   and records the run only when it returns.
-- `EXECUTED_EXAMPLES` — the append-only execution log.
-- `COLLECTED_EXAMPLE_MARKERS` — the `executes_example` identifiers on the
-  collected tests, refreshed by `pytest_collection_finish`.
+- `EXECUTION_LOG` — the shared `ExampleExecutionLog`, which owns the append-only
+  execution log, the collected marker and module names, and the identifiers
+  completed by marked tests. It exposes `record`, `mark`, `executed_since`,
+  `replace_collection`, `complete_marked`, `missing_completed`, and a
+  `snapshot`/`restore` pair for nested sessions.
 
 `execute_example` names the temporary module after the example identifier, so a
 traceback points at that fence; `execute_source` defaults to `example.py` for
@@ -2362,8 +2364,8 @@ are preserved in both cases. Only the helpers record: `execute_example` records
 after the module body runs, and `invoke_example` records after the callable
 returns, so removing the invocation removes the record. The autouse
 `_marked_examples_must_execute` fixture in `tests/conftest.py` compares the
-per-test slice of `EXECUTED_EXAMPLES` with the item's `executes_example`
-markers. `tests/test_scripting_standards_examples.py` and
+per-test slice of `EXECUTION_LOG` with the item's `executes_example` markers.
+`tests/test_scripting_standards_examples.py` and
 `tests/test_scripting_standards_cyclopts_examples.py` use these helpers; the
 latter covers the Cyclopts JSON contract and the documented environment test.
 

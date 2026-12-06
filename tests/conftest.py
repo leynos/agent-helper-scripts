@@ -17,10 +17,7 @@ import pytest
 
 from gate_runner_test_support import gate_fixture
 from scripting_standards_example_support import (
-    COLLECTED_EXAMPLE_MARKERS,
-    COLLECTED_TEST_MODULES,
-    COMPLETED_MARKED_EXAMPLES,
-    EXECUTED_EXAMPLES,
+    EXECUTION_LOG,
     RunSelection,
     is_full_test_run,
     missing_runtime_modules,
@@ -37,15 +34,15 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     The contract test compares this set with the guide, so a marker on a
     constant that no collected test uses cannot claim coverage.
     """
-    COLLECTED_EXAMPLE_MARKERS.clear()
-    COLLECTED_EXAMPLE_MARKERS.update(
-        identifier
-        for item in session.items
-        for mark in item.iter_markers("executes_example")
-        for identifier in mark.args
+    EXECUTION_LOG.replace_collection(
+        (
+            identifier
+            for item in session.items
+            for mark in item.iter_markers("executes_example")
+            for identifier in mark.args
+        ),
+        (item.module.__name__ for item in session.items),
     )
-    COLLECTED_TEST_MODULES.clear()
-    COLLECTED_TEST_MODULES.update(item.module.__name__ for item in session.items)
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
@@ -58,7 +55,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if session.config.getoption("collectonly"):
         return
     if is_full_test_run(RunSelection.from_config(session.config)):
-        missing_modules = missing_runtime_modules(COLLECTED_TEST_MODULES)
+        missing_modules = missing_runtime_modules(
+            EXECUTION_LOG.collected_modules
+        )
         if missing_modules:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
             print(
@@ -67,7 +66,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
                 file=sys.stderr,
             )
             return
-    missing = COLLECTED_EXAMPLE_MARKERS - COMPLETED_MARKED_EXAMPLES
+    missing = EXECUTION_LOG.missing_completed()
     if not missing:
         return
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -91,17 +90,17 @@ def _marked_examples_must_execute(
     cannot satisfy a stale marker. Collection-only runs never reach fixture
     teardown, so they are excluded naturally.
     """
-    before = len(EXECUTED_EXAMPLES)
+    mark = EXECUTION_LOG.mark()
     yield
     declared = {
         identifier
         for mark in request.node.iter_markers("executes_example")
         for identifier in mark.args
     }
-    missing = declared - set(EXECUTED_EXAMPLES[before:])
+    missing = declared - EXECUTION_LOG.executed_since(mark)
     if missing:
         raise AssertionError(
             "executes_example markers without a matching execution: "
             f"{sorted(missing)}"
         )
-    COMPLETED_MARKED_EXAMPLES.update(declared)
+    EXECUTION_LOG.complete_marked(declared)
