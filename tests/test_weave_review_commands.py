@@ -1,0 +1,154 @@
+"""Executable checks for the Weave skill's `changed_lines` review helper.
+
+The helper is extracted from `SKILL.md` and run against real Git repositories,
+so the documented comparison cannot drift from what it claims: it must fail on
+a bad revision, keep file and order context, and never run a configured
+text-conversion command on repository content.
+"""
+
+from __future__ import annotations
+
+import stat
+import typing as typ
+
+import pytest
+from weave_review_support import changed_lines as _changed_lines
+from weave_review_support import commit as _commit
+from weave_review_support import git as _git
+from weave_review_support import init_repository
+
+if typ.TYPE_CHECKING:
+    from pathlib import Path
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    """Create a repository with two files and a base commit."""
+    return init_repository(tmp_path / "repository")
+
+
+def test_changed_lines_fails_on_an_invalid_revision(repository: Path) -> None:
+    """A failed `git diff` must not read as an empty, identical comparison."""
+    result = _changed_lines(repository, "no-such-revision", "HEAD")
+
+    assert result.returncode != 0, "an invalid revision must fail the helper"
+    assert result.stdout == "", "a failed diff must not emit partial output"
+
+
+def test_changed_lines_keeps_file_context(repository: Path) -> None:
+    """The same edit in a different file is a different change."""
+    base = _git(repository, "rev-parse", "HEAD")
+    (repository / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+    in_a = _commit(repository, "edit a")
+    _git(repository, "checkout", "-q", "-b", "other", base)
+    (repository / "b.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+    in_b = _commit(repository, "edit b")
+
+    first = _changed_lines(repository, base, in_a)
+    second = _changed_lines(repository, base, in_b)
+
+    assert first.returncode == 0 == second.returncode
+    assert first.stdout != second.stdout, (
+        "pooling changed lines would call a misplaced edit identical"
+    )
+
+
+def test_changed_lines_keeps_order(repository: Path) -> None:
+    """Reordered additions are a different change, not an equal one."""
+    base = _git(repository, "rev-parse", "HEAD")
+    (repository / "a.txt").write_text("one\nX\nY\ntwo\nthree\n", encoding="utf-8")
+    forward = _commit(repository, "X then Y")
+    _git(repository, "checkout", "-q", "-b", "other", base)
+    (repository / "a.txt").write_text("one\nY\nX\ntwo\nthree\n", encoding="utf-8")
+    backward = _commit(repository, "Y then X")
+
+    first = _changed_lines(repository, base, forward)
+    second = _changed_lines(repository, base, backward)
+
+    assert first.stdout != second.stdout, "sorting would hide an ordering change"
+
+
+def test_changed_lines_ignores_a_pure_line_number_shift(repository: Path) -> None:
+    """The same edit at shifted line numbers compares equal."""
+    body = "".join(f"line{n}\n" for n in range(1, 21))
+    (repository / "a.txt").write_text(body, encoding="utf-8")
+    base = _commit(repository, "long file")
+    (repository / "a.txt").write_text(
+        body.replace("line10\n", "TEN\n"), encoding="utf-8"
+    )
+    plain = _commit(repository, "edit")
+    _git(repository, "checkout", "-q", "-b", "other", base)
+    (repository / "a.txt").write_text("zero\n" + body, encoding="utf-8")
+    shifted_base = _commit(repository, "shift")
+    (repository / "a.txt").write_text(
+        "zero\n" + body.replace("line10\n", "TEN\n"), encoding="utf-8"
+    )
+    shifted = _commit(repository, "edit shifted")
+
+    first = _changed_lines(repository, base, plain)
+    second = _changed_lines(repository, shifted_base, shifted)
+
+    assert first.stdout == second.stdout, "line numbers must not cause noise"
+
+
+@pytest.mark.parametrize("position", [1, 2, 3])
+def test_changed_lines_tells_identical_lines_apart(
+    repository: Path, position: int
+) -> None:
+    """Changing a different copy of an identical line is a different change."""
+    (repository / "a.txt").write_text("head\nx\nx\nx\ntail\n", encoding="utf-8")
+    base = _commit(repository, "identical lines")
+    outputs = []
+    for index in (1, 2, 3):
+        lines = ["head", "x", "x", "x", "tail"]
+        lines[index] = "y"
+        _git(repository, "checkout", "-q", "-B", f"edit{index}", base)
+        (repository / "a.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        outputs.append(_changed_lines(repository, base, _commit(repository, "edit")))
+
+    chosen = outputs[position - 1].stdout
+    others = [o.stdout for i, o in enumerate(outputs, start=1) if i != position]
+    assert all(chosen != other for other in others), (
+        "-U0 with stripped coordinates calls a relocated identical line equal"
+    )
+
+
+def test_changed_lines_never_runs_a_textconv_command(
+    repository: Path, tmp_path: Path
+) -> None:
+    """A diff driver configured on the host must not execute on repository blobs."""
+    marker = tmp_path / "textconv-ran"
+    converter = tmp_path / "converter.sh"
+    converter.write_text(f"#!/bin/sh\ntouch {marker}\ncat \"$1\"\n", encoding="utf-8")
+    converter.chmod(converter.stat().st_mode | stat.S_IXUSR)
+    _git(repository, "config", "diff.conv.textconv", str(converter))
+    (repository / ".gitattributes").write_text("*.dat diff=conv\n", encoding="utf-8")
+    (repository / "x.dat").write_text("before\n", encoding="utf-8")
+    base = _commit(repository, "dat")
+    (repository / "x.dat").write_text("after\n", encoding="utf-8")
+    changed = _commit(repository, "dat edit")
+
+    result = _changed_lines(repository, base, changed)
+
+    assert result.returncode == 0
+    assert not marker.exists(), "textconv must be disabled for the audit"
+
+
+def test_changed_lines_cannot_place_an_edit_in_a_long_identical_run(
+    repository: Path,
+) -> None:
+    """Document the limit: a match never proves placement."""
+    run = ["x"] * 16
+    (repository / "a.txt").write_text("\n".join(run) + "\n", encoding="utf-8")
+    base = _commit(repository, "run of sixteen")
+    outputs = []
+    for index in (6, 9):
+        edited = run.copy()
+        edited[index] = "y"
+        _git(repository, "checkout", "-q", "-B", f"run{index}", base)
+        (repository / "a.txt").write_text("\n".join(edited) + "\n", encoding="utf-8")
+        outputs.append(_changed_lines(repository, base, _commit(repository, "edit")))
+
+    assert outputs[0].stdout == outputs[1].stdout, (
+        "the skill documents that matching output does not prove placement"
+    )

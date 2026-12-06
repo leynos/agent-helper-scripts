@@ -6,6 +6,7 @@ Behavioural coverage of the procedures these documents describe lives in
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -143,11 +144,17 @@ def test_skill_guards_each_commit_in_a_multi_commit_rebase() -> None:
     assert "## Guard every replayed commit" in _prose(skill), (
         "the workflow must cover multi-commit rebases explicitly"
     )
-    assert (
-        "git rebase --exec 'python -m compileall -q -f path/to/package' origin/main"
-    ) in skill, "each replayed Python commit must have an executable guard"
-    assert "git rebase --exec 'cargo check --workspace' origin/main" in _prose(skill), (
+    assert "FLOOR='python -m compileall -q -f path/to/package'" in skill, (
+        "each replayed Python commit must have an executable structural floor"
+    )
+    assert "FLOOR='cargo check --workspace'" in skill, (
         "Rust replay guidance must name cargo check as the honest workspace gate"
+    )
+    assert 'GATE="$FLOOR && make check-fmt lint test"' in skill, (
+        "the structural floor must sit inside the full gate, not replace it"
+    )
+    assert "git rebase --exec '" not in skill, (
+        "no example may run a per-replay guard without the review stop"
     )
     assert "`rustfmt` is a useful parser-level tripwire" in _prose(skill), (
         "the Rust guidance must distinguish parsing from type correctness"
@@ -156,14 +163,17 @@ def test_skill_guards_each_commit_in_a_multi_commit_rebase() -> None:
         "Do not rely solely on the full test suite after the final commit" in skill
     ), "the workflow must reject end-of-rebase-only validation"
     assert (
-        "Run a per-replay guard only on commits trusted to execute as the local user"
-        in _prose(skill)
+        "Run a per-replay guard directly only on commits trusted to execute as the "
+        "local user" in _prose(skill)
     ), (
         "`--exec` runs a replayed commit's build scripts as the local user, so "
-        "the guard must be limited to trusted commits"
+        "direct execution must be limited to trusted commits"
     )
-    assert "for an untrusted branch, omit `--exec`" in _prose(skill), (
-        "an untrusted replay must drop the guard rather than execute its code"
+    assert "keep the same per-replay gate and review stop" in _prose(skill), (
+        "an untrusted replay must keep its gate and run isolated, not drop it"
+    )
+    assert "for an untrusted branch, omit `--exec`" not in _prose(skill), (
+        "omitting the gate lets an unchecked replay feed the next one"
     )
 
 
@@ -243,7 +253,7 @@ def test_skill_reads_driver_stderr_and_supports_event_capture() -> None:
     )
 
 
-def test_skill_describes_the_v051_managed_user_wide_estate_baseline() -> None:
+def test_skill_describes_the_v071_managed_user_wide_estate_baseline() -> None:
     """The skill states managed user-wide enrolment and how to verify a host."""
     _, skill = _skill_frontmatter()
     prose = _prose(skill)
@@ -329,7 +339,7 @@ def test_skill_describes_the_v051_managed_user_wide_estate_baseline() -> None:
     assert "ambient activation the deployment removed" not in prose, (
         "the superseded prohibition rationale must not survive"
     )
-    assert "WEAVE_TIMEOUT" in prose and "0.5.x removed the watchdog" in skill, (
+    assert "WEAVE_TIMEOUT" in prose and "0.5.x and later removed the watchdog" in skill, (
         "the 0.3.x-only timeout must be marked as removed rather than documented "
         "as current behaviour"
     )
@@ -427,13 +437,27 @@ def test_skill_runs_weave_check_only_when_the_installed_version_supports_it() ->
     assert "Neither interface replaces" in _prose(skill), (
         "Weave self-validation must not replace the independent semantic audit"
     )
-    assert "only when `MERGE_HEAD` exists or `HEAD` is a merge commit" in _prose(
-        skill
-    ), "the working-tree mode's scope rule must be stated"
+    for operation_ref in (
+        "`MERGE_HEAD`",
+        "`REBASE_HEAD`",
+        "`CHERRY_PICK_HEAD`",
+        "`REVERT_HEAD`",
+    ):
+        assert operation_ref in _prose(skill), (
+            f"the working-tree mode's scope rule must name {operation_ref}"
+        )
+    assert "`NOTHING WAS VERIFIED`" in _prose(skill), (
+        "a stale REBASE_HEAD yields a second unchecked sentence the wrapper must catch"
+    )
+    assert "it cannot tell that a literal value" in _prose(skill), (
+        "an OK verdict must not be read as validating values"
+    )
     assert "git rev-parse -q --verify MERGE_HEAD" in _prose(skill), (
         "the scope precondition must be checked with an executable command"
     )
-    assert "grep -q 'NOTHING WAS CHECKED' -- \"$WEAVE_CHECK_OUT\"" in _prose(skill), (
+    assert "grep -qE 'NOTHING WAS (CHECKED|VERIFIED)' -- \"$WEAVE_CHECK_OUT\"" in _prose(
+        skill
+    ), (
         "the wrapper must fail closed on the upstream no-scope sentence"
     )
     assert 'exit "$CHECK_STATUS"' in skill, (
@@ -447,8 +471,148 @@ def test_skill_runs_weave_check_only_when_the_installed_version_supports_it() ->
     assert "TEE_STATUS=${PIPE_STATUSES[1]}" in _prose(skill), (
         "a failed capture must also stop the wrapper"
     )
-    assert "No 0.5.1 mode verifies a completed rebase's tree" in _prose(skill), (
-        "the checker's limit for rebases must be explicit"
+    assert "For a rebase that did not stop, or one already completed, no mode" in (
+        _prose(skill)
+    ), "the checker's limit for rebases must be explicit"
+
+
+def test_skill_states_that_weave_is_a_tool_not_an_autopilot() -> None:
+    """The gate requirement is prominent, ahead of every command block."""
+    _, skill = _skill_frontmatter()
+    prose = _prose(skill)
+
+    heading = "## Weave is a tool, not an autopilot"
+    assert heading in prose, "the skill must open with the non-negotiable rule"
+    section, _, _ = skill.partition(heading)[2].partition("\n## ")
+    assert "```" not in section, "the rule must be stated before any command"
+    assert skill.index(heading) < skill.index("## Know the estate baseline"), (
+        "the rule must precede the estate baseline"
+    )
+    section_prose = _prose(section)
+    assert "A clean Weave merge is not evidence of a correct merge" in section_prose
+    assert "full commit gate" in section_prose, "the gate must be named"
+    assert "before it is committed, continued, or pushed" in section_prose, (
+        "the gate must precede every way of recording the result"
+    )
+    assert '"No conflict markers" never substitutes for the gate' in section_prose
+    assert "do not patch around the failure" in section_prose, (
+        "a failed gate after an auto-merge must send the work back to inspection"
+    )
+    assert "non-code content and for constants and literal values" in section_prose
+    assert "`--no-commit`" in section_prose, (
+        "the stop before recording must be arranged up front, not after Git commits"
+    )
+    assert "isolated checkout with no operator credentials" in section_prose, (
+        "an executable gate must not run untrusted code with operator credentials"
+    )
+
+
+def test_skill_gates_a_rebase_before_the_branch_moves() -> None:
+    """Every replayed commit passes the gate before the real branch advances."""
+    _, skill = _skill_frontmatter()
+    prose = _prose(skill)
+
+    assert "### Gate a rebase before the branch moves" in prose
+    section = skill.partition("### Gate a rebase before the branch moves")[2]
+    section = section.partition("\n## ")[0].partition("\nRun a per-replay guard")[0]
+    for command in (
+        "git switch --detach",
+        'REPLAY_STEP="$GATE && bash $REVIEW"',
+        'git rebase --no-reschedule-failed-exec --exec "$REPLAY_STEP" "$TARGET"',
+        "review stop: replay $n",
+        "git diff -U0 --no-color --no-ext-diff --no-textconv HEAD^ HEAD",
+        "exit 1\nSH",
+        "# At a review stop",
+        'grep -qxF "$commit" "$LEDGER"',
+        'git update-ref -m',
+        '"refs/heads/$BRANCH" "$CANDIDATE" "$OLD_HEAD"',
+        "git push --force-with-lease",
+    ):
+        assert command in section, f"the procedure must show {command!r}"
+    section_prose = _prose(section)
+    assert "`--exec` runs after Git has recorded the replayed commit" in section_prose
+    assert "no commit that failed the gate is reachable from the real branch" in (
+        section_prose
+    ), "the guaranteed invariant must be stated"
+    assert "Every replay is a review stop" in section_prose, (
+        "a matching comparison cannot prove placement, so no replay may skip review"
+    )
+
+
+def test_skill_runs_every_rebase_example_through_the_review_step() -> None:
+    """No rebase example gates a replay without stopping it for review."""
+    _, skill = _skill_frontmatter()
+
+    assert '--exec "$GATE"' not in skill, (
+        "an example that runs the gate alone lets a misplaced replay feed the next"
+    )
+    assert skill.count('--exec "$REPLAY_STEP"') >= 4, (
+        "the driver-override, stderr-capture, dogfooding, and procedure examples "
+        "must all carry the review step"
+    )
+    guarded = re.findall(
+        r'--no-reschedule-failed-exec(?: \\\n *| )--exec "\$REPLAY_STEP"', skill
+    )
+    assert len(guarded) == skill.count('--exec "$REPLAY_STEP"'), (
+        "a rescheduled review stop would stop again on every --continue"
+    )
+
+
+def test_skill_does_not_oversell_the_operation_fingerprint() -> None:
+    """The fingerprint compares state; it does not prevent a concurrent swap."""
+    _, skill = _skill_frontmatter()
+
+    assert "# Compare operation-state fingerprints around the checker." in skill
+    assert "cannot swap the state" not in skill
+
+
+def test_skill_requires_exclusive_worktree_ownership_and_location_checks() -> None:
+    """Ownership is exclusive, and a matching comparison never proves placement."""
+    _, skill = _skill_frontmatter()
+    prose = _prose(skill)
+
+    assert "exclusively owned linked worktree" in prose
+    assert "not serialization" in prose, "fingerprinting must not be oversold"
+    assert "A match therefore never proves placement" in prose
+    assert "whether or not the comparison matched" in prose, (
+        "the location-aware read is required even when the helper matches"
+    )
+    assert "review stop" in prose, "each replay needs a review stop"
+
+
+def test_skill_scrutinizes_non_code_content_and_constants() -> None:
+    """The mandatory review names its categories and gives runnable commands."""
+    _, skill = _skill_frontmatter()
+    prose = _prose(skill)
+
+    assert "## Scrutinize non-code content and constants" in prose
+    section = skill.partition("## Scrutinize non-code content and constants")[2]
+    section = section.partition("\n## ")[0]
+    section_prose = _prose(section)
+    for category in (
+        "Markdown",
+        "lock files",
+        "comments and docstrings",
+        "file-level text outside any entity",
+        "version pins",
+        "regular expressions",
+        "enum values",
+    ):
+        assert category in section_prose, f"the review must name {category!r}"
+    for command in (
+        "git diff -U3 --no-color --no-ext-diff --no-textconv",
+        "git range-diff --creation-factor=999",
+        'changed_lines "$BRANCH_BASE" "$OLD_HEAD" > "$INTENT" || exit 1',
+        'changed_lines --cached "$OLD_HEAD" > "$APPLIED" || exit 1',
+        "grep -zEv",
+        "xargs -0 printf '%q\\n'",
+    ):
+        assert command in section, f"the review must show {command!r}"
+    assert "full commit gate" in section_prose, (
+        "the review must hand over to the full gate rather than replace it"
+    )
+    assert "review the staged index, not `HEAD`" in section_prose, (
+        "a pre-commit merge review must inspect the staged result"
     )
 
 
@@ -507,7 +671,7 @@ def test_skill_keeps_operation_specific_global_fallbacks() -> None:
         "git rebase --abort",
         "git -c merge.conflictStyle=zdiff3 \\\n"
         f"    {driver_override} \\\n"
-        '    rebase "$TARGET"',
+        '    rebase --no-reschedule-failed-exec --exec "$REPLAY_STEP" "$TARGET"',
         "git merge --abort",
         f"git {driver_override} \\\n    merge <same-original-arguments>",
         "git cherry-pick --abort",
@@ -531,10 +695,14 @@ def test_skill_keeps_operation_specific_global_fallbacks() -> None:
         "an --onto replay must keep its recorded boundary and its per-commit guard"
     )
     assert (
-        "Carry an original `--exec` guard forward only when the replayed "
-        "commits are trusted to execute as the local user" in _prose(skill)
-    ), "a retry must reapply the same trust condition as the first attempt"
-    assert "its guard only for" in skill, (
+        "Carry an original `--exec` guard forward unchanged; for replayed commits "
+        "that are not trusted to execute as the local user, run the retry, guard "
+        "included, in an isolated checkout" in _prose(skill)
+    ), "a retry must keep the guard and apply the same trust condition"
+    assert "plain rebase keeps its gate and review step" in skill, (
+        "a plain-rebase retry must not drop the per-replay gate and review stop"
+    )
+    assert "keeps its recorded boundaries and its guard" in skill, (
         "the --onto example must qualify its guard in place"
     )
     assert "every continuation starts a new merge" in _prose(skill), (
@@ -883,7 +1051,7 @@ def test_behaviour_reference_records_the_estate_baseline_and_version_drift() -> 
     assert "`.hs`, `.vue`, `.svelte`, and `.erb`, are declined" in _prose(behaviour), (
         "the declined extensions must be named"
     )
-    assert "they have not been replayed against 0.5.1" in _prose(behaviour), (
+    assert "they have not been replayed against 0.7.1" in _prose(behaviour), (
         "the pin must not be presented as a fix for the recorded corruptions"
     )
 

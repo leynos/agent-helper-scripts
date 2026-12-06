@@ -1,0 +1,150 @@
+"""Executable checks for the Weave skill's gate-a-rebase-before-the-branch-moves procedure.
+
+The documented start, continuation, and finish blocks are extracted from
+`SKILL.md` and driven against real repositories, so the procedure must stop for
+review after every replayed commit, refuse to move the branch over a commit
+that never passed the gate, and survive a `/bin/sh` that drops exported bash
+functions.
+"""
+
+from __future__ import annotations
+
+import re
+import typing as typ
+
+import pytest
+from weave_review_support import commit, git, init_repository, run_gated_rebase
+
+if typ.TYPE_CHECKING:
+    from pathlib import Path
+
+HUNK_HEADER = re.compile(r"^@@ -\d+(,\d+)? \+\d+(,\d+)? @@", re.M)
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    """Create a repository with two files and a base commit."""
+    return init_repository(tmp_path / "repository")
+
+
+def _two_commit_fixture(repository: Path, *, collide: bool = False) -> dict[str, str]:
+    """Add a two-commit feature branch and a diverged main; return the inputs."""
+    branch_base = git(repository, "rev-parse", "HEAD")
+    git(repository, "checkout", "-q", "-b", "feat")
+    (repository / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+    commit(repository, "edit a")
+    (repository / "g2").write_text("g2\n", encoding="utf-8")
+    commit(repository, "add g2")
+    old_head = git(repository, "rev-parse", "HEAD")
+    git(repository, "checkout", "-q", "main")
+    if collide:
+        (repository / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+    (repository / "m").write_text("m\n", encoding="utf-8")
+    target = commit(repository, "main moves")
+    git(repository, "checkout", "-q", "feat")
+    return {"BRANCH_BASE": branch_base, "OLD_HEAD": old_head, "TARGET": target}
+
+
+def _identical_run_fixture(repository: Path) -> dict[str, str]:
+    """Edit inside a run of sixteen identical lines while main lengthens the run."""
+    run = ["x"] * 16
+    (repository / "run.txt").write_text(
+        "\n".join(["head", *run, "tail"]) + "\n", encoding="utf-8"
+    )
+    branch_base = commit(repository, "run of sixteen")
+    git(repository, "checkout", "-q", "-b", "feat")
+    edited = run.copy()
+    edited[9] = "y"
+    (repository / "run.txt").write_text(
+        "\n".join(["head", *edited, "tail"]) + "\n", encoding="utf-8"
+    )
+    old_head = commit(repository, "edit inside the run")
+    git(repository, "checkout", "-q", "main")
+    (repository / "run.txt").write_text(
+        "\n".join(["head", *run, "x", "tail"]) + "\n", encoding="utf-8"
+    )
+    target = commit(repository, "main lengthens the run")
+    git(repository, "checkout", "-q", "feat")
+    return {"BRANCH_BASE": branch_base, "OLD_HEAD": old_head, "TARGET": target}
+
+
+def test_gated_rebase_leaves_the_branch_alone_when_a_commit_fails(
+    repository: Path,
+) -> None:
+    """A failing gate stops the rebase, and the finish step refuses to run."""
+    inputs = _two_commit_fixture(repository)
+
+    result = run_gated_rebase(repository, "test ! -e g2", inputs)
+
+    assert "review stop:" not in result.stop_messages[-1], (
+        "a gate failure must not present itself as a review stop"
+    )
+    assert result.finish.returncode != 0, "the finish must refuse mid-rebase"
+    assert git(repository, "rev-parse", "feat") == inputs["OLD_HEAD"], (
+        "the real branch must not move while any replayed commit is ungated"
+    )
+
+
+def test_gated_rebase_refuses_a_commit_continued_past_its_gate(
+    repository: Path,
+) -> None:
+    """Continuing past a gate failure cannot smuggle the commit onto the branch."""
+    inputs = _two_commit_fixture(repository)
+
+    result = run_gated_rebase(
+        repository, "test ! -e g2", inputs, continue_past_gate_failures=True
+    )
+
+    assert result.finish.returncode != 0, result.finish.stderr
+    assert "never passed the gate" in result.finish.stderr
+    assert git(repository, "rev-parse", "feat") == inputs["OLD_HEAD"]
+
+
+def test_gated_rebase_stops_for_review_after_every_replay(repository: Path) -> None:
+    """Each replay is gated and stopped for review; then the branch moves."""
+    inputs = _two_commit_fixture(repository)
+    log = repository.parent / "gate.log"
+
+    result = run_gated_rebase(repository, f"echo gated >> {log}", inputs)
+
+    assert result.review_stops == 2, result.stop_messages
+    assert all(HUNK_HEADER.search(stop) for stop in result.review_stop_messages), (
+        "every review stop must show the replay's hunks with their line numbers"
+    )
+    assert log.read_text(encoding="utf-8").count("gated") == 2, (
+        "the gate must have run once per replayed commit"
+    )
+    assert result.finish.returncode == 0, result.finish.stderr
+    assert git(repository, "rev-parse", "feat") != inputs["OLD_HEAD"]
+    git(repository, "merge-base", "--is-ancestor", inputs["TARGET"], "feat")
+
+
+def test_gated_rebase_reports_a_replay_that_differs_from_its_commit(
+    repository: Path,
+) -> None:
+    """A replay whose applied change differs from its source commit says so."""
+    inputs = _two_commit_fixture(repository, collide=True)
+
+    result = run_gated_rebase(repository, "true", inputs)
+
+    assert "changed_lines differs" in result.review_stop_messages[0], (
+        result.stop_messages
+    )
+    assert result.review_stops == 2
+
+
+def test_gated_rebase_stops_even_when_the_comparison_cannot_place_an_edit(
+    repository: Path,
+) -> None:
+    """A matching comparison inside an identical run still stops for review."""
+    inputs = _identical_run_fixture(repository)
+
+    result = run_gated_rebase(repository, "true", inputs)
+
+    assert result.review_stops == 1, result.stop_messages
+    stop = result.review_stop_messages[0]
+    assert "changed_lines matches" in stop, (
+        "the fixture must be one the comparison alone would have passed"
+    )
+    assert "does not prove placement" in stop
+    assert HUNK_HEADER.search(stop), "the reviewer needs the applied line numbers"
