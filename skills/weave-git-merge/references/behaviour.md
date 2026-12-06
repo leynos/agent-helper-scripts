@@ -299,7 +299,8 @@ CLI feature set from the driver's version or vice versa.
 ## Post-merge validation
 
 A parser or compiler remains the first cheap detector for malformed clean
-output. For a multi-commit rebase, run that detector through
+output. For a multi-commit rebase, put that detector first in the gate that the
+skill's gated-rebase procedure runs, with its review stop, through
 `git rebase --exec` after every replayed commit. For Rust, `rustfmt` provides a
 parser-level tripwire while `cargo check --workspace` is the stronger
 type-correctness gate when its cost is acceptable. Without a per-replay gate,

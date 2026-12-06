@@ -522,11 +522,11 @@ the merge and resolve it by hand or with the built-in merge fallback rather
 than patch around it. Because Git records clean results without stopping, run
 merges and cherry-picks with `--no-commit`, gate the staged result before
 committing, and for a rebase replay on a detached `HEAD` with the full gate and
-a review step as the `--exec` step, so a failing replayed commit, or one whose
-applied change differs from its source commit, stops the rebase and the real
-branch moves only after every commit has passed. The gate executes repository
-code, so for an untrusted contributor's changes run it in an isolated checkout
-with no operator credentials.
+a review step as the `--exec` step, so the rebase stops after every replayed
+commit, either at a gate failure or for a line-numbered review of the replay's
+hunks, and the real branch moves only after every commit has passed both. The
+gate executes repository code, so for an untrusted contributor's changes run it
+in an isolated checkout with no operator credentials.
 
 Treat the primary checkout as a read-only coordination anchor for unattended
 merge and rebase work; never use it as a scratch, formatting, conflict-repair,

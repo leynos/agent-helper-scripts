@@ -1,108 +1,30 @@
-"""Executable checks for the Weave skill's review-of-the-result commands.
+"""Executable checks for the Weave skill's `changed_lines` review helper.
 
-The skill's `changed_lines` helper is extracted from `SKILL.md` and run against
-real Git repositories, so the documented comparison cannot drift from what it
-claims: it must fail on a bad revision, keep file and order context, and never
-run a configured text-conversion command on repository content.
+The helper is extracted from `SKILL.md` and run against real Git repositories,
+so the documented comparison cannot drift from what it claims: it must fail on
+a bad revision, keep file and order context, and never run a configured
+text-conversion command on repository content.
 """
 
 from __future__ import annotations
 
-import os
-import re
-import shutil
 import stat
-import subprocess
-import sys
-from pathlib import Path
+import typing as typ
 
 import pytest
+from weave_review_support import changed_lines as _changed_lines
+from weave_review_support import commit as _commit
+from weave_review_support import git as _git
+from weave_review_support import init_repository
 
-GIT = shutil.which("git")
-BASH = shutil.which("bash")
-SKILL_PATH = (
-    Path(__file__).resolve().parents[1] / "skills" / "weave-git-merge" / "SKILL.md"
-)
-
-if GIT is None or BASH is None:  # pragma: no cover - repository prerequisites.
-    raise RuntimeError("git and bash are required to run the review-command tests")
-
-
-def _documented_helper() -> str:
-    """Extract the `changed_lines` function definition from the skill."""
-    text = SKILL_PATH.read_text(encoding="utf-8")
-    match = re.search(r"^changed_lines\(\) \{\n.*?^\}\n", text, re.M | re.S)
-    assert match, "the skill must define the changed_lines helper in a bash block"
-    return match.group(0)
-
-
-def _env() -> dict[str, str]:
-    """Return a minimal environment, as on a CI runner, free of Git configuration.
-
-    Starting from nothing but `PATH` and `HOME` keeps an exported shell
-    function, or any other ambient state, from satisfying a documented step
-    that should be self-contained.
-    """
-    return {
-        "PATH": os.environ["PATH"],
-        "HOME": os.environ.get("HOME", os.devnull),
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_SYSTEM": os.devnull,
-        "GIT_AUTHOR_NAME": "t",
-        "GIT_AUTHOR_EMAIL": "t@example.invalid",
-        "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@example.invalid",
-    }
-
-
-def _git(repository: Path, *args: str) -> str:
-    """Run Git in `repository` and return its standard output."""
-    return subprocess.run(  # noqa: S603 - absolute executable, controlled arguments.
-        [GIT, *args],
-        cwd=repository,
-        env=_env(),
-        text=True,
-        capture_output=True,
-        check=True,
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-    ).stdout.strip()
-
-
-def _changed_lines(
-    repository: Path, *args: str
-) -> subprocess.CompletedProcess[str]:
-    """Run the documented helper with `args` inside `repository`."""
-    script = f"set -u\n{_documented_helper()}\nchanged_lines \"$@\"\n"
-    return subprocess.run(  # noqa: S603 - fixed interpreter, documented script.
-        [BASH, "-c", script, "bash", *args],
-        cwd=repository,
-        env=_env(),
-        text=True,
-        capture_output=True,
-        check=False,
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-    )
-
-
-def _commit(repository: Path, message: str) -> str:
-    """Commit everything and return the new commit id."""
-    _git(repository, "add", "-A")
-    _git(repository, "commit", "-q", "-m", message)
-    return _git(repository, "rev-parse", "HEAD")
+if typ.TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.fixture
 def repository(tmp_path: Path) -> Path:
     """Create a repository with two files and a base commit."""
-    root = tmp_path / "repository"
-    root.mkdir()
-    _git(root, "init", "-q", "-b", "main")
-    (root / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
-    (root / "b.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
-    _commit(root, "base")
-    return root
+    return init_repository(tmp_path / "repository")
 
 
 def test_changed_lines_fails_on_an_invalid_revision(repository: Path) -> None:
@@ -188,121 +110,6 @@ def test_changed_lines_tells_identical_lines_apart(
     others = [o.stdout for i, o in enumerate(outputs, start=1) if i != position]
     assert all(chosen != other for other in others), (
         "-U0 with stripped coordinates calls a relocated identical line equal"
-    )
-
-
-def _documented_rebase_gate() -> str:
-    """Extract the skill's gate-before-the-branch-moves procedure."""
-    text = SKILL_PATH.read_text(encoding="utf-8")
-    blocks = [b for b in re.findall(r"```bash\n(.*?)```", text, re.S) if "--detach" in b]
-    assert len(blocks) == 1, "the skill must document one gated-rebase procedure"
-    return blocks[0]
-
-
-def _gated_rebase_fixture(repository: Path, *, collide: bool = False) -> dict[str, str]:
-    """Add a two-commit feature branch and a diverged main; return the inputs."""
-    branch_base = _git(repository, "rev-parse", "HEAD")
-    _git(repository, "checkout", "-q", "-b", "feat")
-    (repository / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
-    _commit(repository, "edit a")
-    (repository / "g2").write_text("g2\n", encoding="utf-8")
-    _commit(repository, "add g2")
-    old_head = _git(repository, "rev-parse", "HEAD")
-    _git(repository, "checkout", "-q", "main")
-    if collide:
-        (repository / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
-    (repository / "m").write_text("m\n", encoding="utf-8")
-    target = _commit(repository, "main moves")
-    _git(repository, "checkout", "-q", "feat")
-    return {"BRANCH_BASE": branch_base, "OLD_HEAD": old_head, "TARGET": target}
-
-
-def _function_free_bash(directory: Path) -> Path:
-    """Write a `bash` shim that drops exported shell functions; return its directory.
-
-    Git runs each `--exec` step through `/bin/sh`. Where that is dash, as on
-    Debian and Ubuntu runners, the `BASH_FUNC_*` variables `export -f` creates
-    are discarded, so a `bash` started by the step sees no caller function.
-    Where `/bin/sh` is bash they survive, which hid the defect locally. Putting
-    this shim first on `PATH` reproduces the dash behaviour on every host.
-    """
-    shim_directory = directory / "function-free-bin"
-    shim_directory.mkdir()
-    shim = shim_directory / "bash"
-    shim.write_text(
-        f"#!{sys.executable} -I\n"
-        "import os, sys\n"
-        "env = {k: v for k, v in os.environ.items() if not k.startswith('BASH_FUNC_')}\n"
-        f"os.execve({BASH!r}, ['bash', *sys.argv[1:]], env)\n",
-        encoding="utf-8",
-    )
-    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
-    return shim_directory
-
-
-def _run_gated_rebase(
-    repository: Path, gate: str, inputs: dict[str, str]
-) -> subprocess.CompletedProcess[str]:
-    """Run the documented procedure with `gate` as the repository's full gate."""
-    script = f"{_documented_helper()}\n{_documented_rebase_gate()}"
-    env = _env() | {"GATE": gate, "TMPDIR": str(repository.parent)} | inputs
-    shim_directory = _function_free_bash(repository.parent)
-    env["PATH"] = f"{shim_directory}{os.pathsep}{env['PATH']}"
-    return subprocess.run(  # noqa: S603 - fixed interpreter, documented script.
-        [BASH, "-c", script],
-        cwd=repository,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-    )
-
-
-def test_gated_rebase_leaves_the_branch_alone_when_a_commit_fails(
-    repository: Path,
-) -> None:
-    """A failing gate on any replayed commit stops the rebase and keeps the branch."""
-    inputs = _gated_rebase_fixture(repository)
-
-    result = _run_gated_rebase(repository, "test ! -e g2", inputs)
-
-    assert result.returncode != 0, "the failing commit must stop the procedure"
-    assert _git(repository, "rev-parse", "feat") == inputs["OLD_HEAD"], (
-        "the real branch must not move while any replayed commit is ungated"
-    )
-
-
-def test_gated_rebase_moves_the_branch_after_every_commit_passes(
-    repository: Path,
-) -> None:
-    """Every replayed commit is gated and reviewed, then the branch moves."""
-    inputs = _gated_rebase_fixture(repository)
-    log = repository.parent / "gate.log"
-
-    result = _run_gated_rebase(repository, f"echo gated >> {log}", inputs)
-
-    assert result.returncode == 0, result.stderr
-    assert _git(repository, "rev-parse", "feat") != inputs["OLD_HEAD"]
-    _git(repository, "merge-base", "--is-ancestor", inputs["TARGET"], "feat")
-    assert log.read_text(encoding="utf-8").count("gated") == 2, (
-        "the gate must have run once per replayed commit"
-    )
-
-
-def test_gated_rebase_stops_for_review_when_a_replay_differs_from_its_commit(
-    repository: Path,
-) -> None:
-    """A replay whose applied change differs from its source commit is reviewed."""
-    inputs = _gated_rebase_fixture(repository, collide=True)
-
-    result = _run_gated_rebase(repository, "true", inputs)
-
-    assert result.returncode != 0, "a differing replay must stop for review"
-    assert "review stop" in result.stderr, "the stop must say it is a review stop"
-    assert _git(repository, "rev-parse", "feat") == inputs["OLD_HEAD"], (
-        "the real branch must not move past an unreviewed replay"
     )
 
 

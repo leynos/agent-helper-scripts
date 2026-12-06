@@ -1442,15 +1442,22 @@ reviewed with particular scrutiny for non-code content and for constants and
 literals, using the procedure in "Scrutinize non-code content and constants".
 The ordering is operational: merges and cherry-picks run with `--no-commit` so
 the staged result is reviewed and gated before it is recorded, a rebase replays
-on a detached `HEAD` with the full gate and a per-replay review stop as its
-`--exec` step (untrusted changes run the same procedure in an isolated,
-credential-free checkout, and unattended work needs an exclusively owned linked
-worktree) and moves the branch with a compare-and-swap `git update-ref` only
-after every replayed commit has passed (the skill's "Gate a rebase before the
-branch moves" procedure, executed by `tests/test_weave_review_commands.py`),
-and executable gate steps for untrusted changes run in an isolated,
-credential-free checkout. The review helper `changed_lines` is extracted from
-`SKILL.md` and executed by `tests/test_weave_review_commands.py`. Git runs each
+on a detached `HEAD` with the full gate and a review stop after every replayed
+commit as its `--exec` step (untrusted changes run the same procedure in an
+isolated, credential-free checkout, and unattended work needs an exclusively
+owned linked worktree) and moves the branch with a compare-and-swap
+`git update-ref` only after a ledger shows every replayed commit passed the
+gate and reached its review stop (the skill's "Gate a rebase before the branch
+moves" procedure, executed by `tests/test_weave_gated_rebase.py`), and
+executable gate steps for untrusted changes run in an isolated, credential-free
+checkout. The review helper `changed_lines` is extracted from `SKILL.md` and
+executed by `tests/test_weave_review_commands.py`; both test modules share
+`tests/weave_review_support.py`. Every replay stops, not only one whose
+`changed_lines` output differs from its source commit, because a match cannot
+place an edit inside a long run of identical lines; the stop prints the
+replay's hunks with their line numbers for that read, and every rebase example
+in the skill carries the same review step with `--no-reschedule-failed-exec`,
+so a configured rescheduling cannot rerun a stop forever. Git runs each
 `--exec` step through `/bin/sh`, and where that is dash, as on the Ubuntu CI
 runner, exported bash functions are dropped, so the review script embeds the
 helper's definition instead of relying on `export -f`. The gated-rebase tests

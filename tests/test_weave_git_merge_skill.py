@@ -6,6 +6,7 @@ Behavioural coverage of the procedures these documents describe lives in
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -143,11 +144,17 @@ def test_skill_guards_each_commit_in_a_multi_commit_rebase() -> None:
     assert "## Guard every replayed commit" in _prose(skill), (
         "the workflow must cover multi-commit rebases explicitly"
     )
-    assert (
-        "git rebase --exec 'python -m compileall -q -f path/to/package' origin/main"
-    ) in skill, "each replayed Python commit must have an executable guard"
-    assert "git rebase --exec 'cargo check --workspace' origin/main" in _prose(skill), (
+    assert "FLOOR='python -m compileall -q -f path/to/package'" in skill, (
+        "each replayed Python commit must have an executable structural floor"
+    )
+    assert "FLOOR='cargo check --workspace'" in skill, (
         "Rust replay guidance must name cargo check as the honest workspace gate"
+    )
+    assert 'GATE="$FLOOR && make check-fmt lint test"' in skill, (
+        "the structural floor must sit inside the full gate, not replace it"
+    )
+    assert "git rebase --exec '" not in skill, (
+        "no example may run a per-replay guard without the review stop"
     )
     assert "`rustfmt` is a useful parser-level tripwire" in _prose(skill), (
         "the Rust guidance must distinguish parsing from type correctness"
@@ -510,8 +517,13 @@ def test_skill_gates_a_rebase_before_the_branch_moves() -> None:
     section = section.partition("\n## ")[0].partition("\nRun a per-replay guard")[0]
     for command in (
         "git switch --detach",
-        'git rebase --exec "$GATE && bash $REVIEW" "$TARGET" || exit 1',
-        "review stop: replay $n applied a change that differs",
+        'REPLAY_STEP="$GATE && bash $REVIEW"',
+        'git rebase --no-reschedule-failed-exec --exec "$REPLAY_STEP" "$TARGET"',
+        "review stop: replay $n",
+        "git diff -U0 --no-color --no-ext-diff --no-textconv HEAD^ HEAD",
+        "exit 1\nSH",
+        "# At a review stop",
+        'grep -qxF "$commit" "$LEDGER"',
         'git update-ref -m',
         '"refs/heads/$BRANCH" "$CANDIDATE" "$OLD_HEAD"',
         "git push --force-with-lease",
@@ -522,6 +534,36 @@ def test_skill_gates_a_rebase_before_the_branch_moves() -> None:
     assert "no commit that failed the gate is reachable from the real branch" in (
         section_prose
     ), "the guaranteed invariant must be stated"
+    assert "Every replay is a review stop" in section_prose, (
+        "a matching comparison cannot prove placement, so no replay may skip review"
+    )
+
+
+def test_skill_runs_every_rebase_example_through_the_review_step() -> None:
+    """No rebase example gates a replay without stopping it for review."""
+    _, skill = _skill_frontmatter()
+
+    assert '--exec "$GATE"' not in skill, (
+        "an example that runs the gate alone lets a misplaced replay feed the next"
+    )
+    assert skill.count('--exec "$REPLAY_STEP"') >= 4, (
+        "the driver-override, stderr-capture, dogfooding, and procedure examples "
+        "must all carry the review step"
+    )
+    guarded = re.findall(
+        r'--no-reschedule-failed-exec(?: \\\n *| )--exec "\$REPLAY_STEP"', skill
+    )
+    assert len(guarded) == skill.count('--exec "$REPLAY_STEP"'), (
+        "a rescheduled review stop would stop again on every --continue"
+    )
+
+
+def test_skill_does_not_oversell_the_operation_fingerprint() -> None:
+    """The fingerprint compares state; it does not prevent a concurrent swap."""
+    _, skill = _skill_frontmatter()
+
+    assert "# Compare operation-state fingerprints around the checker." in skill
+    assert "cannot swap the state" not in skill
 
 
 def test_skill_requires_exclusive_worktree_ownership_and_location_checks() -> None:
@@ -629,7 +671,7 @@ def test_skill_keeps_operation_specific_global_fallbacks() -> None:
         "git rebase --abort",
         "git -c merge.conflictStyle=zdiff3 \\\n"
         f"    {driver_override} \\\n"
-        '    rebase "$TARGET"',
+        '    rebase --no-reschedule-failed-exec --exec "$REPLAY_STEP" "$TARGET"',
         "git merge --abort",
         f"git {driver_override} \\\n    merge <same-original-arguments>",
         "git cherry-pick --abort",
@@ -657,6 +699,9 @@ def test_skill_keeps_operation_specific_global_fallbacks() -> None:
         "that are not trusted to execute as the local user, run the retry, guard "
         "included, in an isolated checkout" in _prose(skill)
     ), "a retry must keep the guard and apply the same trust condition"
+    assert "plain rebase keeps its gate and review step" in skill, (
+        "a plain-rebase retry must not drop the per-replay gate and review stop"
+    )
     assert "keeps its recorded boundaries and its guard" in skill, (
         "the --onto example must qualify its guard in place"
     )
