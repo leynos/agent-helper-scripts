@@ -23,6 +23,7 @@ from scrutineer_actions_support import (
     PR_CHECKS_TSV_DUPLICATED,
     Assignment,
     GhDouble,
+    GhDoubleOptions,
     assert_gh_is_doubled,
     child_environment,
     preamble,
@@ -43,14 +44,14 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
         allow_module_level=True,
     )
 
-PUBLISHED_SNIPPET_COUNT = 7
+PUBLISHED_SNIPPET_COUNT = 9
 
 # Each procedure is selected by a fragment unique to it, so reordering the
 # manifest cannot silently swap one procedure for another.
-PR_RESOLUTION = "gh pr checks"
+PR_RESOLUTION = "pr-checks.tsv"
 COMMIT_RESOLUTION = "gh run list"
 VERIFICATION = "candidate_state="
-RECHECK = "attempt.superseded"
+RECHECK = "--json attempt,status,conclusion,headSha"
 
 scenarios("features/scrutineer_actions_discovery.feature")
 
@@ -77,8 +78,8 @@ def _execute(context: dict[str, typ.Any], procedure: str) -> None:
     bundle_dir = typ.cast("Path", context["bundle_dir"])
     double = GhDouble(
         context["double_assignment"] or assignment,
+        GhDoubleOptions(**context["options"]),
         bundle_dir=bundle_dir,
-        **context["options"],
     )
     manager = EnvironmentManager()
     with CmdMox(environment=manager) as mox:

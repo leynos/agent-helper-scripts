@@ -276,6 +276,31 @@ See the [users' guide](users-guide.md#what-to-expect) and the
 [`pr-babysitting` rebase reference](../skills/pr-babysitting/references/rebase.md)
 for the procedure.
 
+## PR CI waits prefer GitHub Event Streams
+
+`pr-babysitting` now selects a stream-first wait for hosted pull-request CI.
+When the PR is on github.com, `gh` is 2.105.0 or later, Event Streams preview
+access is enabled for the account, and the runtime can run the joined
+foreground observer loop, the scrutineer runs `gh event listen` for
+`com.github.pull_request.check_suite.status.changed.v1`. The observer
+reconciles the live head and complete check set on every attach or reconnect
+notice, every event, and each status checkpoint, treats exit 8 as an
+observation checkpoint, and stops when every applicable check is terminal. It
+reads the complete `statusCheckRollup`, not the deduplicated `gh pr checks`
+view, and each bounded call writes its own `stream-call-*` evidence directory.
+It never treats one suite event as proof that all CI passed.
+
+`comenq-coderabbit` links to the same procedure but keeps the CodeRabbit commit
+status, substantive replies, and queue delivery as separate evidence. A suite
+event is not a completed review and authorizes no readiness, dispatch, or merge.
+
+The bounded `gh run watch` fallback remains for standalone Actions runs,
+exact-commit or post-merge jobs, older CLIs, non-github.com hosts, accounts
+without preview access, runtimes that cannot run the joined observer loop, and
+commit statuses the stream does not carry. Refresh the skills with
+`install-skills` to pick up the change; no installer, review-policy, or
+readiness-model change is required.
+
 ## Repository scratch sidecars
 
 The `scratch` skill standardizes repository-specific experiments, recovery

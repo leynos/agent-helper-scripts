@@ -43,14 +43,373 @@ CodeRabbit's progress is the `CodeRabbit` commit status on the head, read
 through `repos/OWNER/REPO/commits/HEAD_SHA/status`, not a check run; see
 [formal review observation](awaiting-coderabbit.md#formal-review-after-readiness).
 
+## Wait for PR CI
+
+Use one transport-selection procedure for hosted pull-request checks. Prefer
+GitHub Event Streams when the pull request is on github.com, `gh` is 2.105.0 or
+later, Event Streams preview access is enabled for the authenticated account,
+and the runtime can run the joined background observer loop below, read its
+local logs, and stop the listener during the call. Use the
+[bounded polling fallback](#bounded-ci-polling-fallback) for standalone Actions
+runs, exact-commit or post-merge jobs, older CLIs, non-github.com hosts,
+accounts without preview access, runtimes that cannot run the joined observer
+loop, and required commit statuses, which the stream does not carry. Check
+`gh --version` before selecting the stream; an older CLI uses the fallback.
+
+### Prefer the event stream
+
+Record the live PR URL, base, head, and the complete applicable check set
+before listening. The set includes non-required, skipped, and non-Actions
+checks; do not reduce it to `gh pr checks --required`.
+
+```bash
+gh pr view PR_NUMBER --repo OWNER/REPO \
+  --json state,isDraft,headRefOid,baseRefOid,url
+gh pr checks PR_NUMBER --repo OWNER/REPO
+```
+
+Record `execution_allowance_seconds` from the runtime's foreground limit
+(default 1800), `status_checkpoint_seconds` from the assignment (default 60),
+and `reconcile_timeout_seconds` (default 30). Record the expected check or
+workflow names for this candidate in `$bundle_dir/expected-checks.txt`, one per
+line, and capture the expected head and base. Run the listener as a joined
+background child of one foreground observer call; the call does not return
+until that child is joined. The observer reads the child's local logs,
+reconciles after every attach or reconnect notice and every event, and performs
+an independent status checkpoint at each interval. Each call writes to its own
+`stream-call-*` directory:
+
+```bash
+call_start=$(date +%s)
+execution_allowance_seconds=${execution_allowance_seconds:-1800}
+status_checkpoint_seconds=${status_checkpoint_seconds:-60}
+reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
+expected_checks_file=${expected_checks_file:-$bundle_dir/expected-checks.txt}
+remaining_assignment=$(( deadline_epoch - call_start ))
+call_seconds=$execution_allowance_seconds
+if [ "$remaining_assignment" -le 0 ]; then
+  call_seconds=0
+elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
+  call_seconds=$remaining_assignment
+fi
+if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi
+call_deadline=$(( call_start + call_seconds ))
+if [ "$call_seconds" -gt 0 ]; then
+  url_timeout=$call_seconds
+  if [ "$url_timeout" -gt 30 ]; then url_timeout=30; fi
+  pr_url_status=0
+  pr_url=$(timeout "${url_timeout}s" \
+    gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
+    || pr_url_status=$?
+  if [ "$pr_url_status" -ne 0 ]; then
+    pr_url=""
+  fi
+else
+  pr_url=""
+fi
+remaining_seconds=$(( call_deadline - $(date +%s) ))
+listen_seconds=$remaining_seconds
+if [ "$listen_seconds" -gt 1800 ]; then listen_seconds=1800; fi
+if [ "$listen_seconds" -lt 1 ]; then listen_seconds=1; fi
+cleanup_margin=5
+if [ "$listen_seconds" -gt "$cleanup_margin" ]; then
+  listener_seconds=$(( listen_seconds - cleanup_margin ))
+else
+  listener_seconds=$listen_seconds
+fi
+
+call_dir=$(mktemp -d "$bundle_dir/stream-call-XXXXXX")
+call_expected_checks="$call_dir/expected-checks.txt"
+cp "$expected_checks_file" "$call_expected_checks" 2>/dev/null \
+  || : > "$call_expected_checks"
+checkpoint=0
+reconcile_failed=0
+reconcile() {
+  reconcile_failed=0
+  now=$(date +%s)
+  remaining_call=$(( call_deadline - now ))
+  if [ "$remaining_call" -le 0 ]; then
+    reconcile_failed=1
+    return
+  fi
+  view_timeout=$remaining_call
+  if [ "$view_timeout" -gt "$reconcile_timeout_seconds" ]; then
+    view_timeout=$reconcile_timeout_seconds
+  fi
+  view_status=0
+  timeout "${view_timeout}s" \
+    gh pr view "$pr_number" --repo "$repo" \
+      --json state,isDraft,headRefOid,baseRefOid,url,statusCheckRollup \
+      > "$call_dir/reconcile-$checkpoint.json" \
+      2> "$call_dir/reconcile-$checkpoint.stderr" || view_status=$?
+  now=$(date +%s)
+  remaining_call=$(( call_deadline - now ))
+  checks_timeout=0
+  if [ "$remaining_call" -gt 0 ]; then
+    checks_timeout=$remaining_call
+    if [ "$checks_timeout" -gt "$reconcile_timeout_seconds" ]; then
+      checks_timeout=$reconcile_timeout_seconds
+    fi
+  fi
+  checks_status=0
+  if [ "$checks_timeout" -gt 0 ]; then
+    timeout "${checks_timeout}s" \
+      gh pr checks "$pr_number" --repo "$repo" \
+        > "$call_dir/reconcile-$checkpoint.tsv" \
+        2> "$call_dir/reconcile-$checkpoint-checks.stderr" || checks_status=$?
+  else
+    checks_status=124
+    : > "$call_dir/reconcile-$checkpoint.tsv"
+  fi
+  printf 'view=%s checks=%s view_timeout=%s checks_timeout=%s\n' \
+    "$view_status" "$checks_status" "$view_timeout" "$checks_timeout" \
+    > "$call_dir/reconcile-$checkpoint.status"
+  checks_stderr_file="$call_dir/reconcile-$checkpoint-checks.stderr"
+  checkpoint=$(( checkpoint + 1 ))
+  if [ "$view_status" -ne 0 ] \
+    || { [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 1 ] \
+      && [ "$checks_status" -ne 8 ] && [ "$checks_status" -ne 124 ]; } \
+    || grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+      "$checks_stderr_file" 2>/dev/null; then
+    reconcile_failed=1
+  fi
+}
+
+expected_checks_present() {
+  latest=$(( checkpoint - 1 ))
+  latest_json="$call_dir/reconcile-$latest.json"
+  [ -s "$latest_json" ] || return 1
+  [ -s "$call_expected_checks" ] || return 0
+  while IFS= read -r expected; do
+    [ -n "$expected" ] || continue
+    jq -e --arg name "$expected" \
+      '.statusCheckRollup[] | select(
+        .name == $name or .context == $name or .workflowName == $name
+      )' \
+      "$latest_json" >/dev/null || return 1
+  done < "$call_expected_checks"
+  return 0
+}
+
+all_terminal() {
+  latest=$(( checkpoint - 1 ))
+  latest_json="$call_dir/reconcile-$latest.json"
+  [ -s "$latest_json" ] || return 1
+  jq -e '
+    (.statusCheckRollup | length) > 0
+    and ([.statusCheckRollup[] | select(
+      (.__typename == "CheckRun" and .status != "COMPLETED")
+      or (.__typename == "StatusContext"
+        and (.state == "PENDING" or .state == "EXPECTED"))
+    )] | length == 0)
+  ' "$latest_json" >/dev/null || return 1
+  expected_checks_present
+}
+
+checkpoint_cycle() {
+  reconcile
+  if [ "$reconcile_failed" -ne 0 ]; then
+    stop_reason=observation-error
+    return 1
+  fi
+  latest=$(( checkpoint - 1 ))
+  live_head=$(jq -r '.headRefOid // ""' \
+    "$call_dir/reconcile-$latest.json") || live_head=""
+  live_base=$(jq -r '.baseRefOid // ""' \
+    "$call_dir/reconcile-$latest.json") || live_base=""
+  if [ -z "$live_head" ] || [ -z "$live_base" ]; then
+    stop_reason=observation-error
+    return 1
+  fi
+  if [ "$live_head" != "$expected_head" ] \
+    || [ "$live_base" != "$expected_base" ]; then
+    stop_reason=superseded
+    return 1
+  fi
+  if all_terminal; then
+    stop_reason=terminal
+    return 1
+  fi
+  return 0
+}
+
+stream_status=0
+stop_reason=none
+if [ "$remaining_seconds" -le 0 ]; then
+  stop_reason=deadline
+  stream_status=124
+elif [ -z "$pr_url" ]; then
+  stop_reason=pr-url-unavailable
+  stream_status=1
+else
+  stdout_log="$call_dir/event-stream.jsonl"
+  stderr_log="$call_dir/event-stream.stderr"
+  : > "$stdout_log"
+  : > "$stderr_log"
+  gh event listen --resource "$pr_url" \
+    --event com.github.pull_request.check_suite.status.changed.v1 \
+    --follow --timeout "${listener_seconds}s" \
+    > "$stdout_log" 2> "$stderr_log" &
+  listen_pid=$!
+  seen_stdout=0
+  seen_stderr=0
+  last_status_check=$(date +%s)
+  while kill -0 "$listen_pid" 2>/dev/null; do
+    if [ "$(date +%s)" -ge "$call_deadline" ]; then
+      stop_reason=deadline
+      break
+    fi
+    stderr_lines=$(wc -l < "$stderr_log") || stderr_lines=0
+    if [ "$stderr_lines" -gt "$seen_stderr" ]; then
+      new_notices=$(sed -n "$(( seen_stderr + 1 )),$(( stderr_lines ))p" \
+        "$stderr_log") || new_notices=""
+      seen_stderr=$stderr_lines
+      case "$new_notices" in
+        *"Listening for events"*)
+          if checkpoint_cycle; then :; else break; fi
+          last_status_check=$(date +%s)
+          ;;
+      esac
+    fi
+    stdout_lines=$(wc -l < "$stdout_log") || stdout_lines=0
+    if [ "$stdout_lines" -gt "$seen_stdout" ]; then
+      seen_stdout=$stdout_lines
+      if checkpoint_cycle; then :; else break; fi
+      last_status_check=$(date +%s)
+    fi
+    now=$(date +%s)
+    if [ $(( now - last_status_check )) -ge "$status_checkpoint_seconds" ]; then
+      if checkpoint_cycle; then :; else break; fi
+      last_status_check=$now
+    fi
+    sleep 1
+  done
+  if [ "$stop_reason" != none ]; then
+    kill "$listen_pid" 2>/dev/null || true
+  fi
+  wait "$listen_pid" || stream_status=$?
+fi
+printf '%s %s %s\n' "$stop_reason" "$stream_status" "$(date +%s)" \
+  >> "$call_dir/event-stream.exit"
+printf '%s\n' "$call_dir" > "$bundle_dir/stream-latest"
+```
+
+The listener's own timeout leaves a five-second cleanup margin inside the
+selected bound. Each reconciliation reads the complete `statusCheckRollup` from
+`gh pr view`, not the deduplicated `gh pr checks` view, so duplicate names from
+different providers and optional failures remain visible. If
+`$bundle_dir/expected-checks.txt` is non-empty, every named check or context
+must appear before the set can be terminal. Each read is bounded by
+`reconcile_timeout_seconds` and the remaining call deadline. A failed or
+timed-out `gh pr view` records `observation-error`, as does a `gh pr checks`
+exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
+standard error. A `124` is the bounded read itself, not a transport failure. A
+changed head or base records `superseded`, never `terminal`.
+
+The observer polls only local log files between GitHub reads; the independent
+status checkpoint is the only periodic API read. Each call writes its own
+`stream-call-*` directory and points `stream-latest` at it, so a later call
+does not overwrite earlier notices, events, reconciliation files, or exit
+records. `wait "$listen_pid" || stream_status=$?` preserves the listener status
+under `set -e`. Let `gh event listen` handle its own reconnects and
+`Retry-After` backoff; do not replace them with a tight retry loop.
+
+The listener prints `Listening for events.` when it attaches, and
+`Listening for events on a new subscription.` when it recreates an expired or
+missing subscription. Treat both as attachment notices. Events appear on stdout
+as one CloudEvent JSON object per line. GitHub does not replay events. An
+intentional stop and a transport error are different outcomes: the former
+records `stop_reason=terminal`, while the latter preserves the listener's exit
+status for the hand-off.
+
+The foreground observer, not the listener, decides when to stop:
+
+1. On every attach or reconnect notice, reconcile the live base/head and the
+   complete check set before waiting for another event.
+2. If every applicable check is terminal, every expected check is present, and
+   the live head/base still match the recorded candidate, stop the listener and
+   report the observed results. Do not wait for a suite event that may never
+   arrive.
+3. If the head or base changed, stop with `stop_reason=superseded` and reassess
+   the new candidate from its own live state.
+4. On every event, repeat the same live reconciliation. An event is a prompt to
+   refresh, never a verdict: one suite completion says nothing about the other
+   suites or checks on the PR.
+5. The independent status checkpoint covers commit statuses that produce no
+   suite event; it is the bounded wake-up when only such a status remains.
+6. Treat listener exit status `8` as an observation checkpoint, not a failed
+   check or a reason to abandon the assignment. Re-read live state and start
+   another bounded call while work remains pending and budget remains.
+7. Treat an outer `timeout` status `124` as the observation deadline only when
+   the chosen bound was the remaining assignment budget. If the execution
+   allowance or the 30-minute cap expired first, record a bounded-call
+   checkpoint, re-read live state, and continue while assignment budget remains.
+8. A failed or timed-out `gh pr view` records `stop_reason=observation-error`;
+   it is a read failure, not a check conclusion. Treat any other listener or
+   API error as a transport failure, not a check conclusion, and preserve it
+   separately. A `403` naming Event Streams enablement means preview access is
+   unavailable: record that and use the fallback. Do not retry it.
+
+Creating or reusing the subscription is only part of observation. Do not delete
+subscriptions, edit the PR, or mutate checks as part of this wait. GitHub's
+check-suite events do not cover REST commit statuses, and the absence of an
+event does not mean every check completed.
+
+### Bounded CI polling fallback
+
+Use the scrutineer's published Actions monitoring procedure in
+[`agents/subagents.yml`](../../../agents/subagents.yml) when the stream does
+not apply, and to capture run and attempt evidence after a stream event. That
+procedure resolves candidates, verifies every run identity, watches with
+`gh run watch --exit-status`, snapshots the observed attempt, and captures
+private failure logs. When a pull request has no candidate Actions run, it
+reads the complete `statusCheckRollup` directly on the same bounded schedule,
+without a watcher, revalidates the live head and base, requires every expected
+check, and stops on a terminal observation, supersession, a block, or the
+deadline.
+
+Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
+by the smaller of the runtime's foreground allowance, the remaining assignment
+budget, and `status_checkpoint_seconds` (default 60). A due status refresh runs
+before the watcher, within the remaining call deadline; if it cannot fit, a
+`status-check.due` marker defers it to the start of the next call, before the
+next watcher. Only exit `0`, `1`, or `8` with a non-empty `gh pr checks` table
+counts as a completed read; exit `1` is a failed check, not a read error. Any
+other failure preserves a `status-check-<call>-*.error`, leaves
+`status-check.due` set, and records `status-check.backoff` from the later of
+`x-ratelimit-reset` and `Retry-After`. If a rate-limit response names neither,
+`status-check.blocked` stops further API calls and the evidence is incomplete.
+A call under an active backoff or block skips the watcher and records the
+bounded-call checkpoint; it also writes `status-check.deferred`, which defers
+the attempt snapshot, latest-attempt recheck, and failure-log read so no
+further GitHub request is made until the backoff expires or a reset is
+available. Those deferred reads record `view.deferred`, `recheck.deferred`, or
+`failed-log.deferred` and leave the evidence incomplete. A post-watcher refresh
+runs only when the watcher did not time out and the status checkpoint has
+elapsed again. If all work is terminal, stop rather than restarting the
+watcher. Each call writes its own `watch-call-*` directory, so a later
+checkpoint cannot overwrite an earlier watcher log or bound. Read those
+statuses no more often than every 60 seconds while pending, and use the same
+observation budget. For mixed checks, keep suite events for the covered CI and
+give the uncovered commit statuses their own bounded refresh checkpoints.
+Respect `Retry-After` and rate-limit reset; do not switch transports to bypass
+backoff. If the wait extends past the deadline, record incomplete evidence
+rather than a pass.
+
+The fallback preserves the exact run ID, attempt, tested commit, workflow
+event, conclusion, and failure logs. A PR-level suite event is transport
+evidence: it does not identify a workflow run or attempt. Re-resolve and verify
+the candidate after an event before attributing any outcome to a run or attempt.
+
 ## Scrutineer assignment
 
 ```text
-Observe hosted CI for <repository/PR>, published head <SHA>, base <SHA>.
-Identify every relevant run/check, event, tested commit, and attempt. Watch the
-runs using the established watcher and gh run watch --exit-status; retrieve
-failing-step logs. Do not mutate the repository, rerun/cancel CI, post comments,
-request reviews, or merge.
+Observe hosted CI for <repository/PR>, published head <SHA>, base <SHA>, with
+observation budget <DURATION>. Use the PR CI wait procedure above: prefer the
+Event Streams path when eligible and use bounded gh run watch polling
+otherwise. Identify every relevant run/check, event, tested commit, and attempt;
+retrieve failing-step logs. Do not mutate the repository, rerun/cancel CI, post
+comments, request reviews, or merge.
 
 Return the candidate, run/check URLs, conclusions, failed job/step summaries,
 redacted log extracts, superseded-run mappings, missing/pending checks, and
@@ -58,7 +417,7 @@ watcher/API failures separately from actual CI failures. Preserve the evidence
 bundle and identify the next observation or supervisor decision needed.
 ```
 
-Typical watcher operations:
+Fallback watcher operations:
 
 ```bash
 gh run watch RUN_ID --repo OWNER/REPO --exit-status
@@ -68,7 +427,8 @@ gh run view RUN_ID --repo OWNER/REPO --attempt ATTEMPT --log-failed
 If failed-step logs are unavailable, preserve that error and obtain the
 relevant job log using the supported fallback in the scrutineer workflow. Do
 not report an empty log as a passing run. On a rerun, refresh the attempt and
-candidate metadata; the watcher alone is not an immutable run-attempt receipt.
+candidate metadata; neither the watcher nor a stream event is an immutable
+run-attempt receipt.
 
 For repair validation, provide a separate assignment naming focused tests,
 required Makefile gates, exact candidate/worktree, sequential resource

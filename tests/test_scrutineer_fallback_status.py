@@ -1,0 +1,388 @@
+"""Error handling for the fallback commit-status checkpoint.
+
+The fallback publishes a `gh run watch` snippet that refreshes commit statuses
+around each bounded watcher call. These tests execute that snippet against the
+argument-validating `gh` double with failed reads, failing checks, and
+rate-limit responses, so a missing status result cannot be recorded as a
+completed checkpoint and a complete failed-check table is not mistaken for one.
+"""
+
+from __future__ import annotations
+
+import time
+import typing as typ
+from pathlib import Path
+
+import pytest
+from cmd_mox import CmdMox, EnvironmentManager, skip_if_unsupported
+from scrutineer_actions_support import (
+    MISSING_PREREQUISITES,
+    PENDING_ROLLUP,
+    TERMINAL_ROLLUP,
+    Assignment,
+    GhDouble,
+    GhDoubleOptions,
+    assert_gh_is_doubled,
+    child_environment,
+    preamble,
+    run_script,
+    snippet_containing,
+)
+
+skip_if_unsupported()
+
+if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
+    pytest.skip(
+        f"{', '.join(MISSING_PREREQUISITES)} are required to run the fallback "
+        "status tests",
+        allow_module_level=True,
+    )
+
+
+def _run_fallback(
+    tmp_path: Path,
+    options: dict[str, typ.Any],
+    *,
+    bundle: Path | None = None,
+    budget: int = 300,
+    snippets: typ.Sequence[str] = ("gh run watch",),
+    bindings: str = "",
+) -> tuple[GhDouble, Path]:
+    """Run the selected published fallback snippets once, in order."""
+    assignment = Assignment()
+    bundle = bundle or (tmp_path / "bundle")
+    bundle.mkdir(parents=True, exist_ok=True)
+    double = GhDouble(
+        assignment,
+        GhDoubleOptions(**options),
+        bundle_dir=bundle,
+    )
+    manager = EnvironmentManager()
+    with CmdMox(environment=manager) as mox:
+        mox.stub("gh").runs(double.handler())
+        mox.replay()
+        environment = child_environment(bundle)
+        shim_dir = manager.shim_dir
+        assert shim_dir is not None, "cmd-mox must expose its shim directory"
+        assert_gh_is_doubled(environment, shim_dir)
+        run_script(
+            bindings
+            + preamble(assignment, deadline_offset=budget)
+            + "\n".join(snippet_containing(name) for name in snippets),
+            bundle_dir=bundle,
+            environment=environment,
+        )
+    assert double.violations == [], double.violations
+    return double, bundle
+
+
+def test_failed_status_read_keeps_the_checkpoint_due(tmp_path: Path) -> None:
+    """A failed read preserves an error and does not advance the checkpoint."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 1,
+            "pr_checks_stderr": "HTTP 500: server error\n",
+        },
+    )
+
+    assert double.calls("run", "watch"), "the watcher still runs after a 500"
+    assert (bundle / "status-check.due").is_file()
+    assert not (bundle / "status-check.last").exists()
+    errors = list(bundle.glob("status-check-*.error"))
+    assert errors, "the failed read must be preserved"
+    assert "HTTP 500" in errors[0].read_text()
+
+
+def test_failed_check_table_is_a_valid_read(tmp_path: Path) -> None:
+    """Exit 1 with a complete table is a failed check, not a read error."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "Makefile gates\tfail\t1m11s\t\t\n",
+            "pr_checks_exit": 1,
+        },
+    )
+
+    assert (bundle / "status-check.last").is_file()
+    assert not (bundle / "status-check.due").exists()
+    assert not list(bundle.glob("status-check-*.error")), (
+        "a complete table with a failing check is a successful read"
+    )
+
+
+def test_rate_limit_backs_off_before_the_watcher(tmp_path: Path) -> None:
+    """A rate-limited refresh defers the watcher and retries after backoff."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 1,
+            "pr_checks_stderr": (
+                "HTTP 403: API rate limit exceeded. Retry-After: 1\n"
+            ),
+        },
+    )
+
+    assert double.calls("run", "watch") == [], (
+        "an active backoff must defer the next API call"
+    )
+    assert (bundle / "status-check.backoff").is_file()
+    watch_dir = Path(
+        (bundle / "watch-latest").read_text(encoding="utf-8").strip()
+    )
+    assert (watch_dir / "backoff").is_file()
+    assert (watch_dir / "watch.bound").read_text().split()[0] == "124"
+
+    time.sleep(1.1)
+    retry, _ = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "Makefile gates\tpass\t1s\t\t\n",
+            "pr_checks_exit": 8,
+        },
+        bundle=bundle,
+    )
+
+    assert retry.calls("run", "watch"), "the watcher resumes after backoff"
+    assert (bundle / "status-check.last").is_file()
+    assert not (bundle / "status-check.due").exists()
+
+
+def test_primary_rate_limit_uses_the_reset(tmp_path: Path) -> None:
+    """A primary rate limit backs off until `x-ratelimit-reset`."""
+    reset_at = int(time.time()) + 120
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 8,
+            "pr_checks_stderr": (
+                "HTTP 403: API rate limit exceeded. x-ratelimit-remaining: 0\n"
+                f"x-ratelimit-reset: {reset_at}\n"
+            ),
+        },
+        snippets=(
+            "gh run watch",
+            "--json status,conclusion",
+            "--json attempt,status,conclusion,headSha",
+            "--log-failed",
+        ),
+    )
+
+    assert double.calls("run", "watch") == [], (
+        "a primary rate limit must defer the next API call"
+    )
+    assert int((bundle / "status-check.backoff").read_text()) == reset_at
+    watch_dir = Path(
+        (bundle / "watch-latest").read_text(encoding="utf-8").strip()
+    )
+    assert (watch_dir / "backoff").is_file()
+    assert (watch_dir / "watch.bound").read_text().split()[0] == "124"
+    assert double.calls("run", "view") == [], (
+        "an active backoff must defer every later API read"
+    )
+    assert "backoff" in (bundle / "view.deferred").read_text()
+    assert (bundle / "recheck.deferred").is_file()
+    assert (bundle / "failed-log.deferred").is_file()
+
+    before_reset, _ = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "Makefile gates\tpass\t1s\t\t\n",
+            "pr_checks_exit": 8,
+        },
+        bundle=bundle,
+    )
+
+    assert before_reset.calls("pr", "checks") == [], (
+        "the reset must suppress API reads, not only the watcher"
+    )
+    assert before_reset.calls("run", "watch") == []
+    assert not (bundle / "status-check.last").exists()
+
+
+def test_backoff_uses_the_later_limit(tmp_path: Path) -> None:
+    """A Retry-After later than the primary reset sets the backoff."""
+    started = int(time.time())
+    reset_at = started + 60
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 8,
+            "pr_checks_stderr": (
+                "HTTP 403: API rate limit exceeded.\n"
+                f"x-ratelimit-reset: {reset_at}\n"
+                "Retry-After: 600\n"
+            ),
+        },
+    )
+
+    backoff = int((bundle / "status-check.backoff").read_text())
+    assert backoff >= started + 600
+    assert backoff <= started + 630
+
+
+def test_rate_limit_without_reset_blocks_retries(tmp_path: Path) -> None:
+    """A rate limit with no reset or Retry-After stops further API calls."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 8,
+            "pr_checks_stderr": "HTTP 403: API rate limit exceeded.\n",
+        },
+        snippets=(
+            "gh run watch",
+            "--json status,conclusion",
+            "--json attempt,status,conclusion,headSha",
+            "--log-failed",
+        ),
+    )
+
+    assert double.calls("run", "view") == [], (
+        "an unresolved block must defer every later API read"
+    )
+    assert "blocked" in (bundle / "view.deferred").read_text()
+    assert (bundle / "recheck.deferred").is_file()
+    assert (bundle / "failed-log.deferred").is_file()
+    assert (bundle / "status-check.blocked").is_file()
+    assert not (bundle / "status-check.backoff").exists()
+    errors = list(bundle.glob("status-check-*.error"))
+    assert errors, "the unusable rate-limit response must be preserved"
+    assert "without a usable reset" in errors[0].read_text()
+    watch_dir = Path(
+        (bundle / "watch-latest").read_text(encoding="utf-8").strip()
+    )
+    assert (watch_dir / "blocked").is_file()
+    assert (watch_dir / "watch.bound").read_text().split()[0] == "124"
+
+    blocked, _ = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "Makefile gates\tpass\t1s\t\t\n",
+            "pr_checks_exit": 8,
+        },
+        bundle=bundle,
+    )
+
+    assert blocked.calls("pr", "checks") == [], (
+        "a blocked status read must not spend further API calls"
+    )
+    assert blocked.calls("run", "watch") == []
+    assert (bundle / "status-check.due").is_file()
+
+_PENDING_DUPLICATE_ROLLUP = [
+    {
+        "__typename": "CheckRun",
+        "name": "Makefile gates",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "workflowName": "CI",
+    },
+    {
+        "__typename": "CheckRun",
+        "name": "Makefile gates",
+        "status": "IN_PROGRESS",
+        "conclusion": "",
+        "workflowName": "Other",
+    },
+]
+_TERMINAL_OTHER_ROLLUP = [
+    {
+        "__typename": "CheckRun",
+        "name": "Other",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "workflowName": "Other CI",
+    },
+]
+
+
+def test_status_only_refresh_reconciles_the_complete_rollup(
+    tmp_path: Path,
+) -> None:
+    """A pending duplicate provider keeps the status-only wait open."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup_sequence": [
+                list(_PENDING_DUPLICATE_ROLLUP),
+                list(TERMINAL_ROLLUP),
+            ],
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert len(double.calls("pr", "view")) == 2
+    assert (bundle / "status-check.last").is_file()
+    assert (bundle / "status-only.stop").read_text().strip() == "terminal"
+    assert "reads=2" in (bundle / "status-only.bound").read_text()
+
+
+def test_status_only_refresh_requires_the_expected_check(
+    tmp_path: Path,
+) -> None:
+    """A terminal table without the expected check does not stop the wait."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    expected = bundle / "expected-checks.txt"
+    expected.write_text("Makefile gates\n", encoding="utf-8")
+    _, bundle = _run_fallback(
+        tmp_path,
+        {"status_check_rollup": list(_TERMINAL_OTHER_ROLLUP)},
+        bundle=bundle,
+        budget=2,
+        snippets=("Status-only pull requests",),
+        bindings=(
+            "status_checkpoint_seconds=1\n"
+            f"expected_checks_file={expected}\n"
+        ),
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "deadline"
+    assert "reads=" in (bundle / "status-only.bound").read_text()
+
+
+def test_status_only_refresh_records_supersession(tmp_path: Path) -> None:
+    """A changed head during the wait is recorded before any terminal stop."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_view_head_sequence": [Assignment().expected_sha, "head2"],
+            "status_check_rollup_sequence": [
+                list(PENDING_ROLLUP),
+                list(TERMINAL_ROLLUP),
+            ],
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert len(double.calls("pr", "view")) == 2
+    assert (bundle / "attempt.superseded").is_file()
+    assert (bundle / "status-only.stop").read_text().strip() == "superseded"
+
+
+def test_status_only_refresh_stops_on_a_block(tmp_path: Path) -> None:
+    """An unresolved block ends a status-only refresh without another read."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_view_exit": 1,
+            "pr_view_stderr": "HTTP 403: API rate limit exceeded.\n",
+        },
+        budget=30,
+        snippets=("Status-only pull requests",),
+    )
+
+    assert len(double.calls("pr", "view")) == 1
+    assert (bundle / "status-check.blocked").is_file()
+    assert (bundle / "status-check.deferred").is_file()
+    assert (bundle / "status-only.stop").read_text().strip() == "blocked"
+    assert (bundle / "status-only.bound").read_text().startswith("reads=1")

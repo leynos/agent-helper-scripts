@@ -422,6 +422,8 @@ def test_scrutineer_monitoring_rule_is_global_and_foreground_only() -> None:
     for required in (
         "Hard rule for all monitoring",
         "Never start background or detached monitoring",
+        "A listener started as a child of one foreground observer call",
+        "stops, and joins before it returns",
         "this rule applies even if an assignment brief suggests otherwise",
         "Do not hand off, return, end the turn, or go idle",
         "report every pending or missing item as incomplete",
@@ -534,6 +536,7 @@ def test_scrutineer_report_marks_logs_as_canonical_evidence() -> None:
         "deterministic commit gates",
         "CodeRabbit review monitoring",
         "GitHub Actions",
+        "GitHub Event Streams",
         "gh run watch",
         "summary bundle",
     ],
@@ -548,13 +551,142 @@ def test_scrutineer_description_advertises_monitoring(capability: str) -> None:
     )
 
 
+def test_scrutineer_description_puts_event_streams_before_polling() -> None:
+    """The advertised default must be the stream, with polling as fallback."""
+    entry = load_subagent_entry("scrutineer")
+    description = _normalized(cast("str", entry["description"]))
+
+    stream = description.index("GitHub Event Streams")
+    polling = description.index("gh run watch")
+    assert stream < polling, (
+        "Scrutineer's description must name Event Streams before the fallback "
+        "watcher, so polling is not advertised as the default"
+    )
+
+
+@pytest.mark.parametrize(
+    "required",
+    [
+        "gh event listen",
+        "--event com.github.pull_request.check_suite.status.changed.v1",
+        "--follow",
+        "gh --version",
+        "2.105.0",
+        "Event Streams preview access",
+        "joined background observer loop",
+        "Listening for events.",
+        "Listening for events on a new subscription.",
+        "does not replay events",
+        "attach race",
+        "not proof that all CI passed",
+        "status `8`",
+        "observation checkpoint",
+        "assignment deadline",
+        "remaining assignment budget",
+        "execution_allowance_seconds",
+        "status_checkpoint_seconds",
+        "reconcile_timeout_seconds",
+        "five-second cleanup margin",
+        "expected-checks.txt",
+        "call_expected_checks",
+        "statusCheckRollup",
+        "workflowName",
+        "checks_stderr_file",
+        "call_start",
+        "remaining_assignment",
+        "call_seconds",
+        'if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi',
+        "call_deadline",
+        "fallback_start",
+        "url_timeout",
+        "pr_url_status",
+        "view_timeout",
+        "checks_timeout",
+        "watch-call-",
+        "watch-latest",
+        "refresh_seconds",
+        "status_due_file",
+        "status_last_file",
+        "status_backoff_file",
+        "status_blocked_file",
+        "status_tsv",
+        "status_error",
+        "retry_after",
+        "reset_at",
+        "x-ratelimit-reset",
+        "the later of `x-ratelimit-reset`",
+        "backoff_until",
+        "call_tag",
+        "event-stream.jsonl",
+        "event-stream.stderr",
+        "event-stream.exit",
+        "reconcile-",
+        "stream-call-",
+        "stop_reason=terminal",
+        "observation-error",
+        "superseded",
+        'wait "$listen_pid" || stream_status=$?',
+        "watch.bound",
+        "status-check-",
+        "status-check.deferred",
+        "write_deferral",
+        "view.deferred",
+        "recheck.deferred",
+        "failed-log.deferred",
+        "EXPECTED",
+        "Status-only pull requests",
+        "status_only_deadline",
+        "status_only_stop",
+        "status-only.bound",
+        "status-only.stop",
+        "bounded-call checkpoint",
+        "runtimes that cannot run the joined observer loop",
+        "Bounded CI polling fallback",
+        "30 seconds",
+        "60 seconds",
+        "Retry-After",
+        "transport evidence, not run identity",
+        "recorded attempt",
+        "latest-attempt recheck",
+    ],
+)
+def test_scrutineer_prefers_event_streams_for_pr_ci(required: str) -> None:
+    """The stream path is bounded and reconciled, and polling is the fallback."""
+    instructions = _normalized(_scrutineer_instructions())
+
+    assert required in instructions, (
+        f"Scrutineer's PR CI wait must retain {required!r}"
+    )
+
+
+def test_scrutineer_actions_wait_is_not_polling_by_default() -> None:
+    """A return to default `gh run watch` polling must fail the contract."""
+    instructions = _normalized(_scrutineer_instructions())
+    actions = instructions.split("GitHub Actions monitoring (when requested):", 1)[1]
+
+    stream = actions.index("gh event listen")
+    fallback = actions.index("Bounded CI polling fallback")
+    watch = actions.index("gh run watch")
+    assert stream < fallback < watch, (
+        "the stream procedure must precede the explicitly named fallback, "
+        f"which must precede the fallback watcher: {stream}, {fallback}, {watch}"
+    )
+    assert "In the polling fallback, watch each selected run" in actions, (
+        "`gh run watch` must be introduced as the polling fallback, not as the "
+        "default PR CI wait"
+    )
+    assert "Watch each selected run with `gh run watch`" not in actions, (
+        "the manifest must not retain the old default-polling instruction"
+    )
+
+
 @pytest.mark.parametrize(
     "required",
     [
         'gh run watch "$run_id" --repo "$repo" --exit-status',
         "--interval 30",
-        'timeout "${remaining_seconds}s"',
-        "remaining_seconds=$(( deadline_epoch - $(date +%s) ))",
+        'timeout "${watch_seconds}s"',
+        "remaining_assignment=$(( deadline_epoch - fallback_start ))",
         'gh run view "$run_id" --repo "$repo" --attempt "$attempt"',
         "--json status,conclusion,headSha,attempt,jobs,url",
         "--log-failed",

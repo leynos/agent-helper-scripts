@@ -19,6 +19,7 @@ FAILURE_MODES_LINK = (
 EVIDENCE_LINK = (
     "../skills/comenq-coderabbit/references/evidence-and-rehearsal.md"
 )
+CI_WAIT_LINK = "../pr-babysitting/references/operations.md#wait-for-pr-ci"
 
 REQUIRED_ROUTING_CASES = (
     "review requests",
@@ -128,6 +129,10 @@ REQUIRED_SKILL_RULES = {
     "uncertainty handling": (
         "Uncertainty is not a reason to mark a finding resolved or silently "
         "discard it: keep it pending"
+    ),
+    "ci wait evidence separation": (
+        "A check-suite event is not a completed review and does not authorize "
+        "dispatch, readiness, or merge."
     ),
 }
 

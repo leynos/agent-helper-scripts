@@ -53,10 +53,18 @@ if typ.TYPE_CHECKING:
 BASH = shutil.which("bash")
 TIMEOUT = shutil.which("timeout")
 JQ = shutil.which("jq")
+TEE = shutil.which("tee")
+MKFIFO = shutil.which("mkfifo")
 
 MISSING_PREREQUISITES = [
     name
-    for name, path in (("bash", BASH), ("timeout", TIMEOUT), ("jq", JQ))
+    for name, path in (
+        ("bash", BASH),
+        ("timeout", TIMEOUT),
+        ("jq", JQ),
+        ("tee", TEE),
+        ("mkfifo", MKFIFO),
+    )
     if path is None
 ]
 
@@ -84,6 +92,60 @@ PR_CHECKS_TSV_DUPLICATED = PR_CHECKS_TSV + (
 
 ACTIONS_RUN_IDS = ("34537498828", "34537499940")
 NON_ACTIONS_CHECKS = ("Kody Code Review", "Sourcery review", "CodeRabbit")
+CHECK_SUITE_EVENT = "com.github.pull_request.check_suite.status.changed.v1"
+#: One CloudEvent line shaped after `gh event listen` stdout.
+STREAM_EVENT = (
+    '{"id":"evt-1","type":"com.github.pull_request.check_suite.status.changed.v1",'
+    '"data":{"conclusion":"success","api_url":"https://api.github.com/repos/'
+    'octo/example/check-suites/1"}}\n'
+)
+TERMINAL_ROLLUP: tuple[dict[str, object], ...] = (
+    {
+        "__typename": "CheckRun",
+        "name": "Makefile gates",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "workflowName": "CI",
+    },
+)
+PENDING_ROLLUP: tuple[dict[str, object], ...] = (
+    {
+        "__typename": "CheckRun",
+        "name": "Makefile gates",
+        "status": "IN_PROGRESS",
+        "conclusion": "",
+        "workflowName": "CI",
+    },
+)
+
+
+@dc.dataclass(frozen=True)
+class GhDoubleOptions:
+    """Optional canned responses and failure settings for the doubled `gh`."""
+
+    pr_checks: str = PR_CHECKS_TSV
+    pr_checks_sequence: list[str] | None = None
+    pr_checks_delay: float = 0.0
+    pr_checks_exit: int = 8
+    pr_checks_stderr: str = ""
+    pr_checks_output: str | None = None
+    status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
+    status_check_rollup_sequence: list[list[dict[str, object]]] | None = None
+    pr_view_head_sequence: list[str] | None = None
+    pr_view_exit: int = 0
+    pr_view_stderr: str = ""
+    run_list: Sequence[dict[str, object]] | None = None
+    candidate: dict[str, object] | None = None
+    latest_attempt: str | None = None
+    watch_exit: int = 0
+    watch_delay: float = 0.0
+    logs_exit: int = 0
+    event_exit: int = 0
+    event_delay: float = 0.0
+    event_notices: Sequence[str] | None = None
+    event_events: Sequence[str] | None = None
+    watcher_marker: str = "watcher-started.marker"
+    event_marker: str = "event-listener.marker"
 
 
 class GhContractViolation(RuntimeError):
@@ -149,28 +211,37 @@ class GhDouble:
     def __init__(
         self,
         assignment: Assignment,
+        options: GhDoubleOptions | None = None,
         *,
-        pr_checks: str = PR_CHECKS_TSV,
-        run_list: Sequence[dict[str, object]] | None = None,
-        candidate: dict[str, object] | None = None,
-        latest_attempt: str | None = None,
-        watch_exit: int = 0,
-        watch_delay: float = 0.0,
-        logs_exit: int = 0,
         bundle_dir: Path | None = None,
-        watcher_marker: str = "watcher-started.marker",
     ) -> None:
-        """Store the assignment and the canned responses and failure settings."""
+        """Store the assignment, canned responses, and evidence bundle."""
+        settings = options or GhDoubleOptions()
         self.assignment = assignment
-        self.pr_checks = pr_checks
-        self.run_list = run_list
-        self.candidate = candidate
-        self.latest_attempt = latest_attempt or assignment.attempt
-        self.watch_exit = watch_exit
-        self.watch_delay = watch_delay
-        self.logs_exit = logs_exit
+        self.pr_checks = settings.pr_checks
+        self.pr_checks_sequence = settings.pr_checks_sequence
+        self.pr_checks_delay = settings.pr_checks_delay
+        self.pr_checks_exit = settings.pr_checks_exit
+        self.pr_checks_stderr = settings.pr_checks_stderr
+        self.pr_checks_output = settings.pr_checks_output
+        self.status_check_rollup = settings.status_check_rollup
+        self.status_check_rollup_sequence = settings.status_check_rollup_sequence
+        self.pr_view_head_sequence = settings.pr_view_head_sequence
+        self.pr_view_exit = settings.pr_view_exit
+        self.pr_view_stderr = settings.pr_view_stderr
+        self.run_list = settings.run_list
+        self.candidate = settings.candidate
+        self.latest_attempt = settings.latest_attempt or assignment.attempt
+        self.watch_exit = settings.watch_exit
+        self.watch_delay = settings.watch_delay
+        self.logs_exit = settings.logs_exit
+        self.event_exit = settings.event_exit
+        self.event_delay = settings.event_delay
+        self.event_notices = settings.event_notices
+        self.event_events = settings.event_events
         self.bundle_dir = bundle_dir
-        self.watcher_marker = watcher_marker
+        self.watcher_marker = settings.watcher_marker
+        self.event_marker = settings.event_marker
         self.violations: list[str] = []
         self.invocations: list[list[str]] = []
 
@@ -258,26 +329,69 @@ class GhDouble:
             for run_id in ACTIONS_RUN_IDS
         ]
 
+    def _pr_url(self) -> str:
+        """Return the web URL of the assigned pull request."""
+        return (
+            f"https://github.com/{self.assignment.repo}/pull/"
+            f"{self.assignment.pr_number}"
+        )
+
+    def _next_pr_checks(self) -> str:
+        """Return the next canned `gh pr checks` output."""
+        sequence = self.pr_checks_sequence
+        if not sequence:
+            return self.pr_checks
+        if len(sequence) > 1:
+            return sequence.pop(0)
+        return sequence[0]
+
+    def _next_status_rollup(self) -> Sequence[dict[str, object]]:
+        """Return the next canned status rollup."""
+        sequence = self.status_check_rollup_sequence
+        if not sequence:
+            return self.status_check_rollup
+        if len(sequence) > 1:
+            return sequence.pop(0)
+        return sequence[0]
+
+    def _next_view_head(self) -> str:
+        """Return the next canned PR head read by `gh pr view`."""
+        sequence = self.pr_view_head_sequence
+        if not sequence:
+            return self.assignment.expected_sha
+        if len(sequence) > 1:
+            return sequence.pop(0)
+        return sequence[0]
+
     def _handle_pr(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh pr view`` with the PR identity and ``gh pr checks`` with the table."""
         self._check_repo(args)
         self._check_positional(args, self.assignment.pr_number, "PR number")
         if args[1] == "view":
             self._check_flags(args, ["--json"])
-            return (
-                json.dumps(
-                    {
-                        "number": int(self.assignment.pr_number),
-                        "headRefOid": self.assignment.expected_sha,
-                        "baseRefName": self.assignment.base_ref,
-                    }
-                ),
-                "",
-                0,
-            )
+            if _flag_value(args, "--jq") == ".url":
+                return (f"{self._pr_url()}\n", "", 0)
+            if self.pr_view_exit != 0:
+                return ("", self.pr_view_stderr, self.pr_view_exit)
+            payload = {
+                "number": int(self.assignment.pr_number),
+                "headRefOid": self._next_view_head(),
+                "baseRefName": self.assignment.base_ref,
+                "baseRefOid": self.assignment.base_ref,
+                "url": self._pr_url(),
+                "statusCheckRollup": list(self._next_status_rollup()),
+            }
+            return (json.dumps(payload), "", 0)
         # `gh pr checks` exits nonzero whenever a check is failing or pending;
         # the procedure must not gate its parse on that.
-        return (self.pr_checks, "", 8)
+        if self.pr_checks_delay:
+            time.sleep(self.pr_checks_delay)
+        output = (
+            self.pr_checks_output
+            if self.pr_checks_output is not None
+            else self._next_pr_checks()
+        )
+        return (output, self.pr_checks_stderr, self.pr_checks_exit)
 
     def _handle_run_list(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh run list`` after checking the commit filter and flags."""
@@ -328,6 +442,40 @@ class GhDouble:
             candidate["attempt"] = int(self.latest_attempt)
         return (json.dumps(candidate), "", 0)
 
+    def _handle_event_listen(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer ``gh event listen`` with recorded notices, events, and status."""
+        self._check_flags(args, ["--resource", "--event", "--timeout"])
+        resource = _flag_value(args, "--resource")
+        self._require(
+            resource == self._pr_url(),
+            f"--resource must be {self._pr_url()!r}, got {resource!r}",
+        )
+        event = _flag_value(args, "--event")
+        self._require(
+            event == CHECK_SUITE_EVENT,
+            f"--event must be {CHECK_SUITE_EVENT!r}, got {event!r}",
+        )
+        timeout = _flag_value(args, "--timeout")
+        self._require(
+            bool(timeout),
+            f"--timeout must bound the listener, got {timeout!r}",
+        )
+        if self.bundle_dir is not None:
+            (self.bundle_dir / self.event_marker).touch()
+        if self.event_delay:
+            time.sleep(self.event_delay)
+        notices = (
+            ("Listening for events.\n",)
+            if self.event_notices is None
+            else tuple(self.event_notices)
+        )
+        events = (
+            (STREAM_EVENT,)
+            if self.event_events is None
+            else tuple(self.event_events)
+        )
+        return ("".join(events), "".join(notices), self.event_exit)
+
     def handler(self) -> Callable[[Invocation], tuple[str, str, int]]:
         """Return the cmd-mox handler for the doubled `gh`."""
 
@@ -344,6 +492,8 @@ class GhDouble:
                     return self._handle_run_watch(args)
                 case ["run", "view"]:
                     return self._handle_run_view(args)
+                case ["event", "listen"]:
+                    return self._handle_event_listen(args)
                 case _:
                     self.violations.append(f"unexpected gh invocation: {args}")
                     return ("", f"unexpected gh invocation: {args}\n", 2)
@@ -414,6 +564,8 @@ def preamble(assignment: Assignment, *, deadline_offset: int = 300) -> str:
         run_id="{assignment.run_id}"
         attempt="{assignment.attempt}"
         expected_sha="{assignment.expected_sha}"
+        expected_head="{assignment.expected_sha}"
+        expected_base="{assignment.base_ref}"
         bundle_dir="$BUNDLE_DIR"
         deadline_epoch=$(( $(date +%s) + ({deadline_offset}) ))
         """

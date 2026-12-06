@@ -1,0 +1,554 @@
+"""Behavioural tests for the published foreground stream observer.
+
+The scrutineer manifest publishes the stream wait as one foreground shell
+procedure. These tests extract that procedure verbatim and run it against a
+fake `gh` that streams an attach notice before sleeping, so reconciliation must
+happen while the listener is still attached. The fake also exercises the
+complete check rollup, expected-check validation, candidate changes, read
+failures, bounded reconciliation, per-call evidence, and a transport failure.
+
+No real GitHub request or preview stream is involved.
+"""
+
+from __future__ import annotations
+
+import dataclasses as dc
+import os
+import shutil
+import subprocess
+import textwrap
+import time
+from pathlib import Path
+
+from scrutineer_actions_support import snippet_containing
+
+BASH = shutil.which("bash")
+if BASH is None:  # pragma: no cover - environment guard.
+    raise RuntimeError("bash is required for the stream observer tests")
+
+FAKE_GH = """\
+#!/usr/bin/env bash
+set -u
+case "$1 $2" in
+  "pr view")
+    if printf '%s\\n' "$*" | grep -q -- '--jq .url'; then
+      if [ "${FAKE_URL_FAIL:-0}" = 1 ]; then
+        printf 'url resolution failed\\n' >&2
+        exit 1
+      fi
+      if [ "${FAKE_URL_STALL:-0}" = 1 ]; then
+        sleep 30 &
+        sleeper=$!
+        trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
+        wait "$sleeper"
+      fi
+      printf '%s\\n' 'https://github.com/octo/example/pull/124'
+      exit 0
+    fi
+    if [ "${FAKE_VIEW_FAIL:-0}" = 1 ]; then
+      printf 'pr view failed\\n' >&2
+      exit 1
+    fi
+    if [ "${FAKE_VIEW_STALL:-0}" = 1 ]; then
+      sleep 30 &
+      sleeper=$!
+      trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
+      wait "$sleeper"
+    fi
+    if [ "${FAKE_VIEW_DELAY:-0}" -gt 0 ]; then
+      sleep "$FAKE_VIEW_DELAY"
+    fi
+    count_file="$FAKE_DIR/view-count"
+    count=$(cat "$count_file" 2>/dev/null || echo 0)
+    count=$(( count + 1 ))
+    printf '%s' "$count" > "$count_file"
+    head="head1"
+    if [ "${FAKE_HEAD_CHANGE:-0}" = 1 ]; then
+      head="head2"
+    fi
+    pending=0
+    if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ]; then
+      if [ "$count" -eq 1 ]; then
+        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
+"state":"EXPECTED"}]'
+      else
+        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
+"state":"SUCCESS"}]'
+      fi
+    elif [ "${FAKE_STATUS_CONTEXT_PENDING:-0}" = 1 ]; then
+      if [ "$count" -eq 1 ]; then
+        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
+"state":"PENDING"}]'
+      else
+        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
+"state":"SUCCESS"}]'
+      fi
+    elif [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
+      rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
+"status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI"},\
+{"__typename":"CheckRun","name":"Makefile gates","status":"IN_PROGRESS",\
+"conclusion":"","workflowName":"Other"}]'
+    elif [ "$pending" -eq 1 ]; then
+      rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
+"status":"IN_PROGRESS","conclusion":"","workflowName":"CI"}]'
+    else
+      rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
+"status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI"}]'
+    fi
+    printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s",\
+"baseRefOid":"base1","url":"https://github.com/octo/example/pull/124",\
+"statusCheckRollup":%s}\\n' "$head" "$rollup"
+    ;;
+  "pr checks")
+    if [ "${FAKE_CHECKS_STALL:-0}" = 1 ]; then
+      sleep 30 &
+      sleeper=$!
+      trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
+      wait "$sleeper"
+    fi
+    count=$(cat "$FAKE_DIR/view-count" 2>/dev/null || echo 0)
+    pending=0
+    if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_STATUS_CONTEXT_PENDING:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
+      printf 'Makefile gates\\tpass\\t1s\\t\\t\\nMakefile gates\\tpending\\t0\\t\\t\\n'
+    elif [ "$pending" -eq 1 ]; then
+      printf 'Makefile gates\\tpending\\t0\\t\\t\\n'
+    else
+      printf 'Makefile gates\\tpass\\t1s\\t\\t\\n'
+    fi
+    ;;
+  "event listen")
+    if [ "${FAKE_FAIL:-0}" = 1 ]; then
+      printf 'event stream failed\\n' >&2
+      exit 1
+    fi
+    if [ "${FAKE_LISTEN_EXIT:-0}" -ne 0 ]; then
+      printf '%s\\n' "${FAKE_NOTICE:-}" >&2
+      exit "$FAKE_LISTEN_EXIT"
+    fi
+    sleeper=''
+    trap 'kill "${sleeper:-}" 2>/dev/null || true; printf terminated > "$FAKE_DIR/listener-terminated"; exit 143' TERM
+    printf '%s\\n' "${FAKE_NOTICE:-}" >&2
+    sleep 30 &
+    sleeper=$!
+    wait "$sleeper"
+    ;;
+  *)
+    printf 'unexpected gh invocation: %s\\n' "$*" >&2
+    exit 2
+    ;;
+esac
+"""
+
+
+@dc.dataclass(frozen=True)
+class ObserverOptions:
+    """Options for one observer rehearsal."""
+
+    notice: str = ""
+    pending_first: bool = False
+    always_pending: bool = False
+    duplicate_pending: bool = False
+    status_context_pending: bool = False
+    status_context_expected: bool = False
+    head_change: bool = False
+    view_fail: bool = False
+    view_stall: bool = False
+    view_delay: int = 0
+    checks_stall: bool = False
+    url_stall: bool = False
+    url_fail: bool = False
+    fail: bool = False
+    listen_exit: int = 0
+    status_checkpoint: int = 60
+    allowance: int = 60
+    reconcile_timeout: int = 30
+    expected_checks: str | None = None
+    bundle: Path | None = None
+
+
+@dc.dataclass(frozen=True)
+class Outcome:
+    """A completed observer rehearsal."""
+
+    completed: subprocess.CompletedProcess[str]
+    elapsed: float
+    bundle: Path
+
+
+def _write_fake_gh(tmp_path: Path) -> Path:
+    """Write the streaming fake `gh` and return its directory."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake_gh = bin_dir / "gh"
+    fake_gh.write_text(FAKE_GH, encoding="utf-8")
+    fake_gh.chmod(0o755)
+    return bin_dir
+
+
+def _environment(
+    tmp_path: Path,
+    bundle: Path,
+    options: ObserverOptions,
+) -> dict[str, str]:
+    """Return the child environment for the fake and the observer."""
+    bin_dir = _write_fake_gh(tmp_path)
+    environment = os.environ.copy()
+    environment.pop("BASH_ENV", None)
+    environment.update(
+        {
+            "PATH": f"{bin_dir}:{environment.get('PATH', '')}",
+            "BUNDLE_DIR": str(bundle),
+            "FAKE_DIR": str(tmp_path),
+            "FAKE_NOTICE": options.notice,
+            "FAKE_PENDING_FIRST": "1" if options.pending_first else "0",
+            "FAKE_ALWAYS_PENDING": "1" if options.always_pending else "0",
+            "FAKE_DUPLICATE_PENDING": "1" if options.duplicate_pending else "0",
+            "FAKE_STATUS_CONTEXT_PENDING": (
+                "1" if options.status_context_pending else "0"
+            ),
+            "FAKE_STATUS_CONTEXT_EXPECTED": (
+                "1" if options.status_context_expected else "0"
+            ),
+            "FAKE_HEAD_CHANGE": "1" if options.head_change else "0",
+            "FAKE_VIEW_FAIL": "1" if options.view_fail else "0",
+            "FAKE_VIEW_STALL": "1" if options.view_stall else "0",
+            "FAKE_VIEW_DELAY": str(options.view_delay),
+            "FAKE_CHECKS_STALL": "1" if options.checks_stall else "0",
+            "FAKE_URL_STALL": "1" if options.url_stall else "0",
+            "FAKE_URL_FAIL": "1" if options.url_fail else "0",
+            "FAKE_FAIL": "1" if options.fail else "0",
+            "FAKE_LISTEN_EXIT": str(options.listen_exit),
+            "STATUS_CHECKPOINT": str(options.status_checkpoint),
+        },
+    )
+    return environment
+
+
+def _preamble(options: ObserverOptions) -> str:
+    """Return the observer's bound variable prelude."""
+    return textwrap.dedent(
+        f"""\
+        set -eu
+        repo="octo/example"
+        pr_number="124"
+        pr_url="https://github.com/octo/example/pull/124"
+        bundle_dir="$BUNDLE_DIR"
+        deadline_epoch=$(( $(date +%s) + 120 ))
+        execution_allowance_seconds={options.allowance}
+        status_checkpoint_seconds="$STATUS_CHECKPOINT"
+        reconcile_timeout_seconds={options.reconcile_timeout}
+        expected_head="head1"
+        expected_base="base1"
+        """,
+    )
+
+
+def _run_observer(
+    tmp_path: Path,
+    options: ObserverOptions | None = None,
+) -> Outcome:
+    """Run the published observer against the streaming fake `gh`."""
+    settings = options or ObserverOptions()
+    bundle = settings.bundle or (tmp_path / "bundle")
+    bundle.mkdir(parents=True, exist_ok=True)
+    if settings.expected_checks is not None:
+        (bundle / "expected-checks.txt").write_text(
+            settings.expected_checks + "\n", encoding="utf-8"
+        )
+    started = time.monotonic()
+    completed = subprocess.run(  # noqa: S603 - fixed arguments.
+        [BASH, "-c", _preamble(settings) + snippet_containing("gh event listen")],
+        env=_environment(tmp_path, bundle, settings),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+    )
+    return Outcome(
+        completed=completed,
+        elapsed=time.monotonic() - started,
+        bundle=bundle,
+    )
+
+
+def _latest_call(bundle: Path) -> Path:
+    """Return the call directory named by the bundle's `stream-latest`."""
+    return Path((bundle / "stream-latest").read_text(encoding="utf-8").strip())
+
+
+def _exit_fields(bundle: Path) -> list[str]:
+    """Return the stop reason, listener status, and timestamp fields."""
+    return (_latest_call(bundle) / "event-stream.exit").read_text().split()
+
+
+def _assert_stop(
+    tmp_path: Path,
+    outcome: Outcome,
+    *,
+    reason: str,
+    terminated: bool = True,
+) -> None:
+    """Assert the observer completed with the expected stop outcome."""
+    assert outcome.completed.returncode == 0, outcome.completed.stderr
+    assert outcome.elapsed < 15
+    assert _exit_fields(outcome.bundle)[0] == reason, _exit_fields(outcome.bundle)
+    assert (tmp_path / "listener-terminated").is_file() is terminated
+
+
+def test_attach_notice_reconciles_before_listener_exit(tmp_path: Path) -> None:
+    """The observer reads live checks while the listener is still attached."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(notice="Listening for events."),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "pass" in (call / "reconcile-0.tsv").read_text()
+    assert "Listening for events." in (call / "event-stream.stderr").read_text()
+
+
+def test_resubscription_notice_reconciles(tmp_path: Path) -> None:
+    """The resubscription notice is an attachment notice too."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(notice="Listening for events on a new subscription."),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    assert "Listening for events on a new subscription." in (
+        _latest_call(outcome.bundle) / "event-stream.stderr"
+    ).read_text()
+
+
+def test_status_checkpoint_wakes_without_a_suite_event(tmp_path: Path) -> None:
+    """A commit status that completes without an event still ends the wait."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(pending_first=True, status_checkpoint=1),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "pending" in (call / "reconcile-0.tsv").read_text()
+    assert "pass" in (call / "reconcile-1.tsv").read_text()
+
+
+def test_status_context_transition_ends_the_wait(tmp_path: Path) -> None:
+    """A StatusContext pending-to-success transition ends the wait."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            status_context_pending=True,
+            status_checkpoint=1,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "PENDING" in (call / "reconcile-0.json").read_text()
+    assert "SUCCESS" in (call / "reconcile-1.json").read_text()
+
+
+def test_expected_status_context_stays_pending(tmp_path: Path) -> None:
+    """An EXPECTED commit status is pending, not a terminal success."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            status_context_expected=True,
+            status_checkpoint=1,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "EXPECTED" in (call / "reconcile-0.json").read_text()
+    assert "SUCCESS" in (call / "reconcile-1.json").read_text()
+
+
+def test_expected_workflow_name_is_matched(tmp_path: Path) -> None:
+    """A workflow name in the expected list matches its check run."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            expected_checks="CI",
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+
+
+def test_slow_first_read_and_stalled_second_read_are_bounded(
+    tmp_path: Path,
+) -> None:
+    """Each read recomputes its bound, so the second cannot overrun the call."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            view_delay=1,
+            checks_stall=True,
+            reconcile_timeout=2,
+            allowance=10,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    status = (_latest_call(outcome.bundle) / "reconcile-0.status").read_text()
+    assert "view=0" in status, status
+    assert "checks=124" in status, status
+
+
+def test_duplicate_provider_names_do_not_hide_pending_checks(
+    tmp_path: Path,
+) -> None:
+    """The complete rollup keeps a same-name pending check visible."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            duplicate_pending=True,
+            allowance=3,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_missing_expected_check_prevents_terminal_stop(tmp_path: Path) -> None:
+    """A named expected check must appear before the set is terminal."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            expected_checks="Missing check",
+            allowance=3,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_candidate_head_change_records_superseded(tmp_path: Path) -> None:
+    """A moved head stops the observer before it can call the checks terminal."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(notice="Listening for events.", head_change=True),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="superseded")
+
+
+def test_failed_pr_read_records_observation_error(tmp_path: Path) -> None:
+    """A failed PR read is not a terminal or a check verdict."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(notice="Listening for events.", view_fail=True),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="observation-error")
+
+
+def test_stalled_reconciliation_is_bounded(tmp_path: Path) -> None:
+    """A stalled PR read is bounded and still cleans up the listener."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            view_stall=True,
+            reconcile_timeout=2,
+            allowance=10,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="observation-error")
+
+
+def test_url_resolution_at_the_deadline_is_bounded(tmp_path: Path) -> None:
+    """A stalled URL resolution cannot outlive a short foreground allowance."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(url_stall=True, allowance=1),
+    )
+
+    _assert_stop(
+        tmp_path,
+        outcome,
+        reason="deadline",
+        terminated=False,
+    )
+    assert outcome.elapsed < 5
+
+
+def test_url_resolution_failure_records_transport_error(tmp_path: Path) -> None:
+    """A failed URL resolution with budget left is a transport outcome."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(url_fail=True, allowance=10),
+    )
+
+    _assert_stop(
+        tmp_path,
+        outcome,
+        reason="pr-url-unavailable",
+        terminated=False,
+    )
+    assert _exit_fields(outcome.bundle)[1] == "1"
+
+
+def test_transport_error_is_recorded_separately(tmp_path: Path) -> None:
+    """A listener error is not reported as a terminal or a check verdict."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(fail=True),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="none", terminated=False)
+    assert _exit_fields(outcome.bundle)[1] == "1"
+
+
+def test_bounded_calls_preserve_evidence(tmp_path: Path) -> None:
+    """Two exit-8 calls keep separate evidence directories."""
+    first = _run_observer(
+        tmp_path,
+        ObserverOptions(notice="Listening for events.", listen_exit=8),
+    )
+    assert first.completed.returncode == 0, first.completed.stderr
+
+    second = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            listen_exit=8,
+            bundle=first.bundle,
+        ),
+    )
+    assert second.completed.returncode == 0, second.completed.stderr
+
+    calls = sorted(second.bundle.glob("stream-call-*"))
+    assert len(calls) == 2, calls
+    for call in calls:
+        assert (call / "event-stream.stderr").read_text()
+        assert (call / "event-stream.exit").read_text().split()[1] == "8"
