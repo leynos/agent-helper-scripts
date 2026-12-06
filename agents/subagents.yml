@@ -1342,28 +1342,56 @@ agent_tools_subagents:
           call_seconds=$remaining_assignment
         fi
         call_deadline=$(( fallback_start + call_seconds ))
-        watch_seconds=$call_seconds
+        status_last_file="$bundle_dir/status-check.last"
+        status_due_file="$bundle_dir/status-check.due"
+        refresh_status() {
+          [ -n "${pr_number:-}" ] || return 0
+          refresh_seconds=$(( call_deadline - $(date +%s) ))
+          if [ "$refresh_seconds" -gt "$reconcile_timeout_seconds" ]; then
+            refresh_seconds=$reconcile_timeout_seconds
+          fi
+          if [ "$refresh_seconds" -le 0 ]; then
+            : > "$status_due_file"
+            return 1
+          fi
+          refresh_status_code=0
+          timeout "${refresh_seconds}s" \
+            gh pr checks "$pr_number" --repo "$repo" \
+            > "$bundle_dir/status-check-$(date +%s%N).tsv" 2>&1 \
+            || refresh_status_code=$?
+          if [ "$refresh_status_code" -eq 124 ]; then
+            : > "$status_due_file"
+            return 1
+          fi
+          date +%s > "$status_last_file"
+          rm -f "$status_due_file"
+          return 0
+        }
+        now=$(date +%s)
+        last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
+        if [ -f "$status_due_file" ] \
+          || [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
+          refresh_status || true
+        fi
+        watch_seconds=$(( call_deadline - $(date +%s) ))
         if [ "$watch_seconds" -gt "$status_checkpoint_seconds" ]; then
           watch_seconds=$status_checkpoint_seconds
         fi
         if [ "$watch_seconds" -lt 1 ]; then watch_seconds=1; fi
         watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
         watch_status=0
-        if [ "$remaining_assignment" -le 0 ]; then
+        if [ "$remaining_assignment" -le 0 ] \
+          || [ "$call_deadline" -le "$(date +%s)" ]; then
           watch_status=124
         else
           timeout "${watch_seconds}s" \
             gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 \
             > "$watch_call/watch.log" 2>&1 || watch_status=$?
         fi
-        status_seconds=$(( call_deadline - $(date +%s) ))
-        if [ "$status_seconds" -gt "$reconcile_timeout_seconds" ]; then
-          status_seconds=$reconcile_timeout_seconds
-        fi
-        if [ "$status_seconds" -gt 0 ] && [ -n "${pr_number:-}" ]; then
-          timeout "${status_seconds}s" \
-            gh pr checks "$pr_number" --repo "$repo" \
-            > "$bundle_dir/status-check-$(date +%s%N).tsv" 2>&1 || true
+        now=$(date +%s)
+        last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
+        if [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
+          refresh_status || true
         fi
         printf '%s %s\n' "$watch_status" "$watch_seconds" \
           > "$watch_call/watch.bound"
@@ -1377,12 +1405,14 @@ agent_tools_subagents:
         checkpoint, re-read the run state and the refreshed commit statuses,
         and continue while assignment budget remains. The status refresh after
         each call is the bounded wake-up for a commit status that completes
-        while the run remains pending; it is bounded by the remaining fallback
-        call deadline and skipped once that deadline has expired. If the
-        watcher consumed the foreground allowance, the refresh is deferred to
-        the next call. Each call writes its own `watch-call-*` directory and
-        points `watch-latest` at it, so a later checkpoint cannot overwrite an
-        earlier watcher log or bound. Treat a
+        while the run remains pending. A due refresh runs before the watcher,
+        within the remaining call deadline. If it cannot fit, a
+        `status-check.due` marker defers it to the start of the next call,
+        before the next watcher. A post-watcher refresh runs only when the
+        status checkpoint has elapsed again and call time remains. Each call
+        writes its own `watch-call-*` directory and points `watch-latest` at
+        it, so a later checkpoint cannot overwrite an earlier watcher log or
+        bound. Treat a
         `timeout` stop as an observation outcome, not as a workflow failure.
         Leave the run's own status as observed. Reaching a bound stops only the
         local watcher; never cancel the hosted run.

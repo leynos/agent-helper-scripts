@@ -263,6 +263,7 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
         )
         capture["journal"] = list(mox.journal)
     capture["elapsed"] = time.monotonic() - started
+    capture.setdefault("elapsed_runs", []).append(capture["elapsed"])
     capture["statuses"] = _statuses(completed.stdout)
     capture["stderr"] = completed.stderr
     capture["double"] = double
@@ -341,9 +342,9 @@ def _assert_watch_status(capture: dict[str, typ.Any], status: int) -> None:
     )
 
 
-@then(parsers.parse("the watcher bound is recorded as {seconds:d}"))
+@then(parsers.parse("the watcher bound is at most {seconds:d} seconds"))
 def _assert_watch_bound(capture: dict[str, typ.Any], seconds: int) -> None:
-    """The watcher bound is the smaller of the allowance and the budget."""
+    """The watcher bound stays within the allowance and the budget."""
     bundle_dir = typ.cast("Path", capture["bundle_dir"])
     watch_dir = Path(
         (bundle_dir / "watch-latest").read_text(encoding="utf-8").strip()
@@ -351,8 +352,8 @@ def _assert_watch_bound(capture: dict[str, typ.Any], seconds: int) -> None:
     fields = (watch_dir / "watch.bound").read_text().split()
 
     assert len(fields) == 2, f"expected watch status and bound, got {fields}"
-    assert int(fields[1]) == seconds, (
-        f"expected watcher bound {seconds}, got {fields[1]}"
+    assert 0 < int(fields[1]) <= seconds, (
+        f"expected watcher bound at most {seconds}, got {fields[1]}"
     )
 
 
@@ -363,6 +364,16 @@ def _assert_status_checkpoint(capture: dict[str, typ.Any]) -> None:
     files = list(bundle_dir.glob("status-check-*.tsv"))
 
     assert files, "the fallback must refresh commit statuses after the watch"
+
+
+@then("the fallback calls stayed within the execution allowance")
+def _assert_calls_bounded(capture: dict[str, typ.Any]) -> None:
+    """Each bounded fallback call completes inside the foreground allowance."""
+    allowance = typ.cast("int", capture["execution_allowance_seconds"])
+    runs = typ.cast("list[float]", capture.get("elapsed_runs", []))
+
+    assert runs, "the fallback calls must have run"
+    assert all(elapsed < allowance for elapsed in runs), (runs, allowance)
 
 
 @then("both watcher records are preserved")

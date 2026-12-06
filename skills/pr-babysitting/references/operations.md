@@ -354,17 +354,19 @@ private failure logs.
 
 Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment
-budget, and `status_checkpoint_seconds` (default 60). After each bounded call,
-refresh `gh pr checks` to capture commit statuses the stream does not cover; if
-all work is terminal, stop rather than restarting the watcher. That refresh is
-bounded by the remaining deadline and skipped once it expires. Each call writes
-its own `watch-call-*` directory, so a later checkpoint cannot overwrite an
-earlier watcher log or bound. Read those statuses no more often than every 60
-seconds while pending, and use the same observation budget. For mixed checks,
-keep suite events for the covered CI and give the uncovered commit statuses
-their own bounded refresh checkpoints. Respect `Retry-After` and rate-limit
-reset; do not switch transports to bypass backoff. If the wait extends past the
-deadline, record incomplete evidence rather than a pass.
+budget, and `status_checkpoint_seconds` (default 60). A due status refresh runs
+before the watcher, within the remaining call deadline; if it cannot fit, a
+`status-check.due` marker defers it to the start of the next call, before the
+next watcher. A post-watcher refresh runs only when the status checkpoint has
+elapsed again and call time remains. If all work is terminal, stop rather than
+restarting the watcher. Each call writes its own `watch-call-*` directory, so a
+later checkpoint cannot overwrite an earlier watcher log or bound. Read those
+statuses no more often than every 60 seconds while pending, and use the same
+observation budget. For mixed checks, keep suite events for the covered CI and
+give the uncovered commit statuses their own bounded refresh checkpoints.
+Respect `Retry-After` and rate-limit reset; do not switch transports to bypass
+backoff. If the wait extends past the deadline, record incomplete evidence
+rather than a pass.
 
 The fallback preserves the exact run ID, attempt, tested commit, workflow
 event, conclusion, and failure logs. A PR-level suite event is transport
