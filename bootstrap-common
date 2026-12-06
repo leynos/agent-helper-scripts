@@ -54,6 +54,7 @@ function needs()
 
 HELPER_TOOLS_SPARSE_PATHS=(
   add-repositories
+  adr-serial-sweep
   agents
   apt-update-if-stale
   bootstrap-common
@@ -74,6 +75,12 @@ HELPER_TOOLS_SPARSE_PATHS=(
   rust-entrypoint-home
   rust-entrypoint-system
   rust-setup
+  scripts/adr_serial_sweep.py
+  scripts/adr_serial_sweep_cli.py
+  scripts/adr_serial_sweep_git.py
+  scripts/adr_serial_sweep_model.py
+  scripts/adr_serial_sweep_order.py
+  scripts/adr_serial_sweep_report.py
   skills
 )
 
@@ -160,6 +167,37 @@ function install_helper_script()
 
   fs_install -d "$(dirname "${destination}")"
   fs_install -m 0755 "${source_path}" "${destination}"
+}
+
+# Purpose:
+#   Install a repository-owned helper script as a symlink into a destination.
+# Parameters:
+#   $1 - Script name relative to HELPER_TOOLS_REPO_DIR.
+#   $2 - Optional destination path; defaults to ~/.local/bin/<script_name>.
+# Returns:
+#   0 when the script is present and the symlink is created.
+# Side effects:
+#   Creates the destination directory and writes a symbolic link.
+function install_helper_symlink()
+{
+  local script_name=$1
+  local destination=${2:-"${HOME}/.local/bin/${script_name}"}
+  local helper_root
+  local source_path
+
+  if ! helper_root=$(cd -- "${HELPER_TOOLS_REPO_DIR}" 2>/dev/null && pwd); then
+    bootstrap_log "Error: HELPER_TOOLS_REPO_DIR is not a directory: ${HELPER_TOOLS_REPO_DIR}"
+    exit 1
+  fi
+  source_path="${helper_root}/${script_name}"
+
+  if [[ ! -f "${source_path}" ]]; then
+    bootstrap_log "Error: expected ${source_path} from the cloned agent-helper-scripts repo"
+    exit 1
+  fi
+
+  fs_install -d "$(dirname "${destination}")"
+  fs_symlink "${source_path}" "${destination}"
 }
 
 # Purpose:

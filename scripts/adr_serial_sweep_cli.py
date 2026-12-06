@@ -1,0 +1,108 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.14"
+# dependencies = ["cyclopts>=4.3,<5", "cuprum==0.2.0b2"]
+# ///
+"""Check every visible Git ref for shared ADR serial collisions.
+
+The sweep is read-only and works offline. Run it from a repository after a
+``git fetch --all --prune`` so the refs it sees are current:
+
+    adr-serial-sweep --repository .
+
+In a ``--single-branch`` clone, ``git fetch --all --prune`` updates only the
+configured branches. Add fetch refspecs for every relevant branch, or use a
+clone that tracks them, before treating a clean result as estate-wide. A remote
+with ``remote.<name>.skipFetchAll=true`` is skipped by ``git fetch --all``;
+fetch it explicitly. The sweep reads ``refs/heads/`` and ``refs/remotes/``; a
+remote whose fetch refspec writes to another namespace is not visible.
+
+The installed ``adr-serial-sweep`` launcher uses the managed helper checkout.
+A contributor without the helper bootstrap can run this file directly from an
+``agent-helper-scripts`` checkout:
+
+    uv run --script scripts/adr_serial_sweep_cli.py --repository /path/to/repo
+
+Exit status ``0`` means the visible namespace is clean, ``1`` means at least one
+serial is held by two or more distinct ADR paths, and ``2`` means the scan was
+incomplete or a Git command failed. Status ``2`` takes precedence over ``1``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+from typing import Annotated
+
+import cyclopts
+from cyclopts import App, Parameter
+
+# A symlinked launcher must still import the modules beside the real script.
+_SCRIPT_DIRECTORY = Path(__file__).resolve().parent
+if str(_SCRIPT_DIRECTORY) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIRECTORY))
+
+import adr_serial_sweep
+import adr_serial_sweep_git
+
+#: Environment-variable prefix for command parameters.
+ENVIRONMENT_PREFIX = "ADR_SERIAL_SWEEP_"
+
+
+def run_command(
+    *,
+    repository: Annotated[
+        Path,
+        Parameter(
+            help="Git repository to scan; defaults to the current directory.",
+        ),
+    ] = Path("."),
+) -> int:
+    """Scan one repository and print the serial namespace report.
+
+    Parameters
+    ----------
+    repository
+        Git repository to inspect. Relative paths resolve from the current
+        working directory.
+
+    Returns
+    -------
+    int
+        The documented scan status: ``0`` for clean, ``1`` for collisions, or
+        ``2`` for an incomplete scan.
+    """
+    try:
+        reader = adr_serial_sweep_git.CuprumGitReader(repository)
+        report = adr_serial_sweep.sweep(reader)
+    except adr_serial_sweep.SweepError as error:
+        print(f"adr-serial-sweep: error: {error}", file=sys.stderr)
+        return adr_serial_sweep.EXIT_ERROR
+    print(adr_serial_sweep.format_report(report))
+    return report.exit_code
+
+
+def build_app() -> App:
+    """Build the Cyclopts application for the sweep command.
+
+    Returns
+    -------
+    App
+        An application whose default command is `run_command`.
+    """
+    app = App(
+        name="adr-serial-sweep",
+        config=cyclopts.config.Env(ENVIRONMENT_PREFIX, command=False),
+        help="Check every visible Git ref for shared ADR serial collisions.",
+    )
+    app.default(run_command)
+    return app
+
+
+def cli() -> None:
+    """Run the command-line interface and exit with the documented status."""
+    raise SystemExit(build_app()(result_action="return_value"))
+
+
+if __name__ == "__main__":
+    cli()

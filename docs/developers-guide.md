@@ -201,6 +201,12 @@ distinction visible when adding new bootstrap behaviour.
 - `install_helper_script`
   - Installs repository-owned helper executables from the managed checkout into
     `${HOME}/.local/bin`.
+- `install_helper_symlink`
+  - Installs a repository-owned helper as an absolute symlink into
+    `${HOME}/.local/bin`.
+  - Resolves a relative `HELPER_TOOLS_REPO_DIR` before creating the link.
+- `fs_symlink` (from `bootstrap-adapters`)
+  - The guarded `ln -sfn` adapter used by `install_helper_symlink`.
 - `build_selected_tools`
   - Builds the home helper list.
   - Adds `get-ai-tooling` when `WITH_AI_TOOLING=1`.
@@ -209,6 +215,15 @@ distinction visible when adding new bootstrap behaviour.
 - `needs`
   - Returns true when the named command is absent from `PATH`.
   - Used as a lightweight guard: `if needs <cmd>; then ...; fi`.
+
+### `get-python-tooling`
+
+- Installs Python tools with `uv tool install`.
+- Installs the `adr-serial-sweep` symlink with `install_helper_symlink`.
+- Warms the sweep's PEP 723 interpreter and dependencies with
+  `uv run --script ... --help` before installing the launcher.
+- Runs with `set -euo pipefail`, so a failed warm-up or symlink creation fails
+  a direct invocation instead of leaving a broken command visible.
 
 ### `rust-entrypoint-system`
 
@@ -2325,9 +2340,77 @@ absent; in CI, where `CI` is set, it fails with a prerequisite message so the
 required gate cannot silently lose the coverage. The workflow installs a stable
 toolchain before `make ci` for this reason.
 
-The style guide is not yet covered by the document-wide tested-example marker
-contract described above, so this focused section contract is the only
-automated check on the guide's Rust example.
+The style guide is now covered by the document-wide tested-example marker
+contract described above: `tests/test_tested_example_contract.py` loads its
+seven marked fences. The focused section contract remains because it checks the
+Rust example's resolvable shape rather than only its marker.
+
+## ADR serial namespace sweep
+
+`adr-serial-sweep` reports the ADR serial namespace visible from every fetched
+ref. It is delivered by these files:
+
+- `adr-serial-sweep` is the launcher symlinked into
+  `${HOME}/.local/bin/adr-serial-sweep`.
+- `scripts/adr_serial_sweep_cli.py` is the Cyclopts front end with the PEP 723
+  runtime metadata.
+- `scripts/adr_serial_sweep_model.py` holds the path parser, report
+  vocabulary, and `GitReader` protocol.
+- `scripts/adr_serial_sweep_git.py` implements the cuprum Git adapter.
+- `scripts/adr_serial_sweep_order.py` collects evidence and applies the
+  tie-break.
+- `scripts/adr_serial_sweep.py` orchestrates the scan.
+- `scripts/adr_serial_sweep_report.py` renders the deterministic report.
+
+`bootstrap-common` adds the launcher and all six modules to
+`HELPER_TOOLS_SPARSE_PATHS`, and `get-python-tooling` calls
+`install_helper_symlink adr-serial-sweep`. The symlink keeps the installed
+command bound to the checkout the bootstrap used; the launcher resolves its own
+real path, so a later shell does not need `HELPER_TOOLS_REPO_DIR`. The CLI runs
+with `uv run --script`, so a consumer repository never needs a copy of the
+implementation.
+
+The modules follow the scripting standards: Python 3.14, Cyclopts parameters,
+cuprum for every Git process, and `pathlib` for filesystem paths. `sweep()`
+depends only on the `GitReader` protocol; `CuprumGitReader` implements it with
+read-only Git commands (`for-each-ref`, `symbolic-ref`, `rev-parse`, `ls-tree`,
+`log --full-history`, `show`, and `merge-base`). Each command runs with a
+replacement environment that removes inherited repository selectors such as
+`GIT_DIR` and `GIT_WORK_TREE`, strips `GIT_EXEC_PATH` and ambient
+`GIT_CONFIG_*` injection, sets `GIT_OPTIONAL_LOCKS=0` and
+`GIT_NO_LAZY_FETCH=1`, and therefore stays read-only and offline in a partial
+clone.
+
+The exit statuses are `0` for a clean visible scan, `1` for a collision, and
+`2` for an incomplete scan. Evidence failures are recorded in the report and
+force status `2`, so a clean result is never reported after a Git command
+fails. A shallow clone still inventories committed trees, but introduction
+evidence is reported as unresolved rather than guessed.
+
+The tests are:
+
+- `tests/test_adr_serial_sweep.py` exercises parsing, numeric ordering, and the
+  tie-break with an in-memory `GitReader`.
+- `tests/test_adr_serial_sweep_properties.py` states the tie-break, serial
+  ordering, and collision-grouping invariants with Hypothesis.
+- `tests/test_adr_serial_sweep_report.py` pins the report variants with syrupy
+  snapshots.
+- `tests/test_adr_serial_sweep_git.py` builds isolated temporary repositories
+  and local bare remotes for the inventory and collision cases.
+- `tests/test_adr_serial_sweep_delivery.py` covers refresh, read-only
+  operation, failure statuses, shallow history, merge history, inherited
+  repository selectors, offline reuse, and launcher delivery.
+- `tests/test_adr_serial_sweep_example.py` executes the marked `sh` examples
+  from the shipped style guide and the migration guide, and proves a failed
+  refresh stops the sweep. `tests/tested_example_test_support.py` provides the
+  focused `load_marked_example` loader for a document not yet under the
+  whole-document marker contract.
+- `tests/test_bootstrap_common.py` covers the sparse-checkout paths, the
+  absolute symlink installation, the environment warm-up, and the direct
+  invocation failure paths.
+
+Do not add mandatory CI enforcement for the sweep. An ordinary CI checkout
+cannot establish estate-wide visibility of open branches and forks.
 
 ## Validation expectations
 

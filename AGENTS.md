@@ -94,6 +94,25 @@ To check one skill or a fixture while iterating:
 make skill-manifest-check SKILL_DIRS=skills/rebase/
 ```
 
+## ADRs
+
+When a change adds or renumbers an ADR under `docs/adrs/`, refresh every remote
+and run the shared serial namespace sweep after the final rebase and before
+publication:
+
+```bash
+git fetch --all --prune &&
+adr-serial-sweep --repository .
+```
+
+`adr-serial-sweep` is installed by the helper bootstrap. A contributor without
+the bootstrap runs
+`uv run --script scripts/adr_serial_sweep_cli.py --repository .` from an
+`agent-helper-scripts` checkout. Exit status `2` means the scan was incomplete,
+not that the namespace is clean. See the
+[documentation style guide](documentation-library/documentation-style-guide.md#checking-the-adr-serial-namespace-before-publication)
+for the tie-break and the visibility limits.
+
 ## Documentation
 
 Changes that alter skill discovery, installation, or naming belong in

@@ -1,0 +1,186 @@
+"""Deterministic text rendering for the ADR serial namespace sweep."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from adr_serial_sweep_model import (
+    Collision,
+    PathEvidence,
+    SerialEntry,
+    SweepReport,
+    TieBreak,
+)
+
+
+def format_report(report: SweepReport) -> str:
+    """Render a report as deterministic, human-readable text."""
+    lines = _header_lines(report)
+    lines.extend(_warning_lines(report.warnings))
+    lines.append("")
+    lines.append("serials:")
+    lines.extend(_serial_lines(report.serials))
+    lines.append("")
+    lines.append("collisions:")
+    lines.extend(_collision_lines(report.collisions))
+    lines.append("")
+    lines.append(_highest_line(report))
+    lines.extend(_error_lines(report.errors))
+    return "\n".join(lines)
+
+
+def _header_lines(report: SweepReport) -> list[str]:
+    """Return the report header before warnings and inventory."""
+    inventory = report.inventory
+    detached = "yes" if inventory.detached_head is not None else "no"
+    remotes = (
+        ", ".join(inventory.remote_names)
+        if inventory.remote_names
+        else "none"
+    )
+    return [
+        "ADR serial namespace sweep",
+        f"repository: {report.repository}",
+        (
+            f"refs scanned: {report.ref_count} "
+            f"(local branches: {inventory.local_count}, "
+            f"remote-tracking: {inventory.remote_count}, "
+            f"detached HEAD: {detached})"
+        ),
+        f"remotes: {remotes}",
+        f"history: {'shallow' if report.shallow else 'complete'}",
+    ]
+
+
+def _warning_lines(warnings: Sequence[str]) -> list[str]:
+    """Return the warning block, or nothing when there are no warnings."""
+    if not warnings:
+        return []
+    return ["warnings:", *(f"  - {warning}" for warning in warnings)]
+
+
+def _serial_lines(serials: Sequence[SerialEntry]) -> list[str]:
+    """Return the serial inventory block."""
+    if not serials:
+        return ["  (empty namespace)"]
+    lines: list[str] = []
+    for entry in serials:
+        for index, holder in enumerate(entry.holders):
+            if index == 0:
+                lines.append(f"  {entry.serial:04d}  {holder.adr.path}")
+            else:
+                lines.append(f"        {holder.adr.path}")
+            lines.append(f"        refs: {', '.join(holder.refs)}")
+    return lines
+
+
+def _collision_lines(collisions: Sequence[Collision]) -> list[str]:
+    """Return the collision block, or the explicit none line."""
+    if not collisions:
+        return ["  none"]
+    lines: list[str] = []
+    for collision in collisions:
+        lines.extend(_format_collision(collision))
+    return lines
+
+
+def _highest_line(report: SweepReport) -> str:
+    """Return the highest-visible-serial summary line."""
+    if report.highest_serial is None:
+        return "highest visible serial: none (empty namespace)"
+    return f"highest visible serial: {report.highest_serial:04d}"
+
+
+def _error_lines(errors: Sequence[str]) -> list[str]:
+    """Return the trailing errors block, or nothing when the scan was clean."""
+    if not errors:
+        return []
+    return ["", "errors:", *(f"  - {error}" for error in errors)]
+
+
+def _format_collision(collision: Collision) -> list[str]:
+    """Render one collision and its tie-break evidence."""
+    lines = [
+        f"  {collision.serial:04d}: {len(collision.paths)} distinct ADR paths"
+    ]
+    for evidence in collision.paths:
+        lines.extend(_format_evidence(evidence))
+    lines.extend(_format_tie_break(collision.tie_break))
+    return lines
+
+
+def _format_evidence(evidence: PathEvidence) -> list[str]:
+    """Render one path's holders, introduction evidence, and retrieval hints."""
+    lines = [
+        f"    {evidence.adr.path}",
+        f"      refs: {', '.join(evidence.refs)}",
+    ]
+    lines.extend(_format_introduction(evidence))
+    lines.extend(_format_title(evidence))
+    lines.append(
+        "      retrieve: git log --diff-filter=A --no-renames "
+        "--full-history --root --format='%H %aI %cI' <REF> -- "
+        f"{evidence.adr.path}"
+    )
+    lines.append(
+        "      merge check: git log -m --diff-filter=A --no-renames "
+        "--full-history --root --format='%H %aI %cI' <REF> -- "
+        f"{evidence.adr.path}"
+    )
+    return lines
+
+
+def _format_introduction(evidence: PathEvidence) -> list[str]:
+    """Render the introduction-evidence lines for one path."""
+    if evidence.error is not None:
+        return [f"      introduction: unavailable ({evidence.error})"]
+    if not evidence.introductions:
+        return [
+            "      introduction: not determinable from the visible history"
+        ]
+    if len(evidence.introductions) == 1:
+        introduction = evidence.introductions[0]
+        return [
+            f"      introduction: {introduction.commit} "
+            f"{introduction.author_datetime.isoformat()} "
+            f"(author date; seen on {', '.join(introduction.refs)})"
+        ]
+    lines = [
+        "      introduction: multiple additions visible; evidence is "
+        "ambiguous"
+    ]
+    lines.extend(
+        f"        - {introduction.commit} "
+        f"{introduction.author_datetime.isoformat()} "
+        f"(seen on {', '.join(introduction.refs)})"
+        for introduction in evidence.introductions
+    )
+    return lines
+
+
+def _format_title(evidence: PathEvidence) -> list[str]:
+    """Render a missing or unreadable title note, when applicable."""
+    if evidence.title_error is not None:
+        return [f"      title: unavailable ({evidence.title_error})"]
+    if not evidence.title_from_heading:
+        return ["      title: not determinable (no level-one heading)"]
+    return []
+
+
+def _format_tie_break(tie_break: TieBreak) -> list[str]:
+    """Render the resolved or unresolved tie-break result."""
+    if tie_break.ambiguous:
+        return [
+            "    tie-break: unresolved",
+            *(f"      reason: {reason}" for reason in tie_break.reasons),
+            (
+                "      action: resolve the order by hand before publication; "
+                "the sweep does not renumber files"
+            ),
+        ]
+    return [
+        f"    tie-break: {tie_break.retain} is earlier",
+        *(f"      reason: {reason}" for reason in tie_break.reasons),
+        f"      retain: {tie_break.retain}",
+        f"      renumber: {', '.join(tie_break.renumber)}",
+    ]

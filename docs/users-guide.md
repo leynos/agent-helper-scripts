@@ -463,6 +463,100 @@ word is open, because custom properties are named freely, so a misspelling in
 the prefix of a flag that also contains the colour word is still hidden. A
 repository never needs a local exemption for these forms.
 
+## ADR serial namespace sweep
+
+ADR serial numbers are a namespace shared by every open branch. The
+`adr-serial-sweep` command reads the committed trees of every visible local and
+remote-tracking ref and reports which serials are held, which distinct ADR
+paths share a serial, and the highest visible serial. It is read-only, works
+offline, and never checks out or renumbers anything.
+
+### Install and invoke
+
+The home-phase helper bootstrap installs a symlink at
+`~/.local/bin/adr-serial-sweep` that resolves into the managed helper checkout.
+The launcher runs `scripts/adr_serial_sweep_cli.py` from that checkout, so it
+keeps working when `HELPER_TOOLS_REPO_DIR` is unset in a later shell. The
+default checkout is
+
+```text
+${HOME}/git/agent-helper-scripts
+```
+
+Run the bootstrap as usual, or rerun `get-python-tooling` on a host that
+already has the managed checkout. The bootstrap warms the command's Python 3.14
+dependency environment, so a later offline invocation can reuse the cache. A
+contributor without the bootstrap runs the same implementation from an
+`agent-helper-scripts` checkout while online:
+
+```bash
+uv run --script scripts/adr_serial_sweep_cli.py --repository /path/to/repo
+```
+
+Refresh every configured remote, then run the sweep from the repository being
+checked:
+
+```bash
+git fetch --all --prune &&
+adr-serial-sweep --repository .
+```
+
+`--repository` defaults to the current directory. The
+`ADR_SERIAL_SWEEP_REPOSITORY` environment variable supplies the same value. See
+the
+[documentation style guide](../documentation-library/documentation-style-guide.md#checking-the-adr-serial-namespace-before-publication)
+for when to run the sweep and how to apply the tie-break.
+
+### Output
+
+The report lists each serial in numeric order, every distinct ADR path that
+holds it, and every ref that holds that path. A serial is a collision only when
+two or more distinct paths share it; one ADR inherited by many branches is not
+a collision. Collision entries add the introduction commit and author date
+where Git can determine them, a command that retrieves each path's addition
+history, and the tie-break result.
+
+```text
+serials:
+  0084  docs/adrs/adr-0084-alpha.md
+        refs: refs/heads/topic, refs/remotes/origin/topic
+collisions:
+  0084: 2 distinct ADR paths
+    ...
+highest visible serial: 0088
+```
+
+An empty namespace is reported explicitly as `(empty namespace)`, and the
+highest serial line says `none (empty namespace)`.
+
+### Exit statuses
+
+- `0` means the visible namespace is clean.
+- `1` means at least one serial is held by two or more distinct paths.
+- `2` means the scan was incomplete because a Git command failed, or because a
+  collision's evidence could not be retrieved. Status `2` takes precedence over
+  `1`.
+
+### Limits
+
+The sweep sees fetched refs only. It never fetches, so run
+`git fetch --all --prune` before allocating a serial, after every rebase, and
+immediately before publication. If the refresh fails, a stale report is not a
+valid publication check. In a `--single-branch` clone, that fetch updates only
+the configured branches; add fetch refspecs for every relevant branch, or use a
+clone that tracks them, before treating a clean result as estate-wide. A remote
+with `remote.<name>.skipFetchAll=true` is skipped by `git fetch --all`; run
+`git fetch --prune <name>` for it explicitly. The sweep reads `refs/heads/` and
+`refs/remotes/`; a remote whose fetch refspec writes elsewhere is not visible.
+
+The sweep cannot see unfetched branches, forks that are not configured as
+remotes, prose-only reservations, uncommitted changes, or an allocation made
+after it runs. A path first added in a merge resolution may be reported as
+having no determinable introduction; inspect the merge before applying the
+tie-break. The sweep is not an atomic reservation. It is a contributor-side
+pre-publication gate, not a CI job, because an ordinary CI checkout cannot see
+every open branch or fork.
+
 ## Stacked pull requests
 
 The `github-stacks` skill covers GitHub's native stacked pull requests through
