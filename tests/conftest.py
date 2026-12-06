@@ -10,7 +10,7 @@ sibling ``*_test_support`` module, so a test module names the fixture without
 importing the support module's other contents.
 """
 
-import sys
+from collections.abc import Iterator
 
 import pytest
 
@@ -18,30 +18,33 @@ from gate_runner_test_support import gate_fixture
 from scripting_standards_example_support import EXECUTED_EXAMPLES
 from vendor_tagged_guides_test_support import vendor_fixture
 
-pytest_plugins = ("cmd_mox.pytest_plugin",)
+pytest_plugins = ("cmd_mox.pytest_plugin", "pytester")
 __all__ = ("gate_fixture", "vendor_fixture")
 
 
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Fail the run when a collected example marker never executed.
+@pytest.fixture(autouse=True)
+def _marked_examples_must_execute(
+    request: pytest.FixtureRequest,
+) -> Iterator[None]:
+    """Fail a marked test when its example did not run during that test.
 
     ``test_tested_example_contract.py`` proves that the document's tested
-    identifiers and the collected ``executes_example`` markers agree. This hook
-    adds the other half: every collected marker must name an example that
-    actually ran, so deleting the execution while keeping the marker fails.
+    identifiers and the collected ``executes_example`` markers agree. This
+    fixture proves the other half: each marked test must record the example it
+    claims, while that test runs, so an import or another test's execution
+    cannot satisfy a stale marker. Collection-only runs never reach fixture
+    teardown, so they are excluded naturally.
     """
+    before = len(EXECUTED_EXAMPLES)
+    yield
     declared = {
         identifier
-        for item in session.items
-        for mark in item.iter_markers("executes_example")
+        for mark in request.node.iter_markers("executes_example")
         for identifier in mark.args
     }
-    missing = declared - EXECUTED_EXAMPLES
-    if not missing:
-        return
-    session.exitstatus = pytest.ExitCode.TESTS_FAILED
-    print(
-        "executes_example markers without a matching execution: "
-        f"{sorted(missing)}",
-        file=sys.stderr,
-    )
+    missing = declared - set(EXECUTED_EXAMPLES[before:])
+    if missing:
+        raise AssertionError(
+            "executes_example markers without a matching execution: "
+            f"{sorted(missing)}"
+        )

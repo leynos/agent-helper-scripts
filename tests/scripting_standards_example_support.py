@@ -24,16 +24,18 @@ EXAMPLES = {
     for example in load_tested_examples(SCRIPTING_STANDARDS_PATH, include_illustrative=True)
 }
 
-#: Identifiers whose shipped source has run in this test session. The session
-#: hook in ``conftest.py`` compares this set with the ``executes_example``
-#: markers actually collected, so a marker cannot outlive the execution it
-#: describes.
-EXECUTED_EXAMPLES: set[str] = set()
+#: An append-only log of example identifiers whose behaviour has run in this
+#: test session. A test records an identifier only after invoking the example
+#: under test, and the autouse fixture in ``conftest.py`` compares the slice
+#: added during that test with the ``executes_example`` markers on the item, so
+#: an import, an earlier test, or a repeated parametrization cannot satisfy a
+#: marker by accident.
+EXECUTED_EXAMPLES: list[str] = []
 
 
 def record_executed_example(identifier: str) -> None:
-    """Record that ``identifier``'s shipped source has executed."""
-    EXECUTED_EXAMPLES.add(identifier)
+    """Record that ``identifier``'s example behaviour has run."""
+    EXECUTED_EXAMPLES.append(identifier)
 
 
 def example_source(identifier: str) -> str:
@@ -96,5 +98,4 @@ def execute_example(
         namespace=namespace,
         module_filename=f"{identifier}.py",
     )
-    record_executed_example(identifier)
     return namespace

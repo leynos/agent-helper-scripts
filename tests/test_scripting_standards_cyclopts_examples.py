@@ -22,6 +22,7 @@ from scripting_standards_example_support import (
     example_source,
     execute_example,
     execute_source,
+    record_executed_example,
 )
 
 DRY_RUN_SCRIPT_EXAMPLES = ("cyclopts-cli", "reference-script")
@@ -93,6 +94,7 @@ VERSION_CASES = tuple(
     pytest.param(
         (identifier, version),
         id=f"{identifier}-{version}",
+        marks=pytest.mark.executes_example(identifier),
     )
     for identifier in DRY_RUN_SCRIPT_EXAMPLES
     for version in ("1.2.3", "9.9.9")
@@ -116,7 +118,6 @@ def _run_app_and_parse_json(
 
 
 @pytest.mark.parametrize("case", VERSION_CASES)
-@pytest.mark.executes_example(*DRY_RUN_SCRIPT_EXAMPLES)
 def test_reference_scripts_read_the_version_from_the_environment(
     case: tuple[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -136,6 +137,7 @@ def test_reference_scripts_read_the_version_from_the_environment(
     )
 
     payload = _run_app_and_parse_json(namespace, [], outdir, capsys)
+    record_executed_example(identifier)
     assert payload["version"] == version, (
         "the script output must propagate the configured version exactly"
     )
@@ -162,6 +164,7 @@ def test_reference_scripts_accept_cli_version_tokens(
     # addressed with the equals form.
     tokens = ["--bin-name", "demo", f"--version={version}"]
     payload = _run_app_and_parse_json(namespace, tokens, outdir, capsys)
+    record_executed_example(identifier)
     assert payload["version"] == version, (
         "the script output must propagate the configured version exactly"
     )
@@ -191,6 +194,7 @@ def test_published_environment_example_accepts_the_reported_version(
     published_test = _load_published_environment_test(monkeypatch, tmp_path)
 
     published_test(monkeypatch, tmp_path, capsys)
+    record_executed_example("pytest-environment")
 
 
 def test_published_environment_example_rejects_a_different_version(

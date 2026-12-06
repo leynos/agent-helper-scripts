@@ -121,9 +121,10 @@ def test_the_rust_doctest_guide_marks_every_rust_fence() -> None:
 def test_scripting_example_markers_match_execution_tests() -> None:
     """Every tested marker is claimed by a runtime test and vice versa.
 
-    This checks the declaration side. The ``pytest_sessionfinish`` hook in
-    ``conftest.py`` checks the execution side for the collected tests, so a
-    marker cannot survive after its example stops running.
+    This checks the declaration side. The autouse fixture
+    ``_marked_examples_must_execute`` in ``conftest.py`` checks the execution
+    side per test item, so a marker cannot survive after its example stops
+    running.
     """
     import test_scripting_standards_cyclopts_examples as cyclopts_tests
     import test_scripting_standards_examples as scripting_tests
@@ -137,5 +138,12 @@ def test_scripting_example_markers_match_execution_tests() -> None:
         if mark.name == "executes_example"
         for identifier in mark.args
     }
+    covered.update(
+        identifier
+        for case in cyclopts_tests.VERSION_CASES
+        for mark in case.marks
+        if mark.name == "executes_example"
+        for identifier in mark.args
+    )
     examples = load_tested_examples(SCRIPTING_STANDARDS_PATH)
     assert covered == {example.identifier for example in examples}
