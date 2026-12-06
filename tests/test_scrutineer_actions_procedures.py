@@ -184,6 +184,18 @@ def _commit_status_transition(capture: dict[str, typ.Any]) -> None:
     ]
 
 
+@given(parsers.parse("the commit-status read stalls for {seconds:d} seconds"))
+def _commit_status_stalls(capture: dict[str, typ.Any], seconds: int) -> None:
+    """Make the doubled `gh pr checks` read outlive a bounded refresh."""
+    capture["options"]["pr_checks_delay"] = float(seconds)
+
+
+@given(parsers.parse("the reconciliation timeout is {seconds:d} seconds"))
+def _reconciliation_timeout(capture: dict[str, typ.Any], seconds: int) -> None:
+    """Bind the fallback's bounded status-read timeout."""
+    capture["reconcile_timeout_seconds"] = seconds
+
+
 @when(
     parsers.parse(
         "the capture procedures run with {budget:d} seconds of budget remaining"
@@ -238,6 +250,9 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
         checkpoint = capture.get("status_checkpoint_seconds")
         if checkpoint is not None:
             bindings += f"status_checkpoint_seconds={checkpoint}\n"
+        reconcile = capture.get("reconcile_timeout_seconds")
+        if reconcile is not None:
+            bindings += f"reconcile_timeout_seconds={reconcile}\n"
         completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
@@ -509,6 +524,18 @@ def _assert_bounded(capture: dict[str, typ.Any]) -> None:
     assert elapsed < delay, (
         "the deadline must stop the watcher, but the procedures took "
         f"{elapsed:.1f}s against a {delay:.0f}s watcher"
+    )
+
+
+@then("the fallback call finishes before the status read would have")
+def _assert_status_read_bounded(capture: dict[str, typ.Any]) -> None:
+    """A stalled status read is stopped by the fallback call deadline."""
+    elapsed = typ.cast("float", capture["elapsed"])
+    delay = typ.cast("float", capture["options"]["pr_checks_delay"])
+
+    assert elapsed < delay, (
+        "the status refresh must be bounded by the fallback call deadline, but "
+        f"the procedures took {elapsed:.1f}s against a {delay:.0f}s read"
     )
 
 

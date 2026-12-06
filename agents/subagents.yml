@@ -1321,36 +1321,42 @@ agent_tools_subagents:
         the run completes; neither `--exit-status` nor `--interval` bounds it,
         so a queued or long-running run would otherwise hold the assignment
         past its deadline. Set `execution_allowance_seconds` from the runtime's
-        foreground limit (default 1800), choose the smaller of it,
-        `remaining_seconds`, and `status_checkpoint_seconds` (default 60), and
-        bound the watcher with `timeout`. After each bounded call, refresh
-        `gh pr checks` to capture commit statuses not represented in the
-        stream. Capture both output streams and preserve the exit status even
-        under shell errexit:
+        foreground limit (default 1800), derive a fallback call deadline from
+        the smaller of that allowance and the remaining assignment budget, and
+        cap the watcher at the smaller of the call deadline and
+        `status_checkpoint_seconds` (default 60). After each bounded call,
+        refresh `gh pr checks` within the remaining call deadline to capture
+        commit statuses not represented in the stream. Capture both output
+        streams and preserve the exit status even under shell errexit:
 
         ```bash
-        remaining_seconds=$(( deadline_epoch - $(date +%s) ))
+        fallback_start=$(date +%s)
+        remaining_assignment=$(( deadline_epoch - fallback_start ))
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
         status_checkpoint_seconds=${status_checkpoint_seconds:-60}
         reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
-        watch_seconds=$execution_allowance_seconds
-        if [ "$remaining_seconds" -lt "$watch_seconds" ]; then
-          watch_seconds=$remaining_seconds
+        call_seconds=$execution_allowance_seconds
+        if [ "$remaining_assignment" -le 0 ]; then
+          call_seconds=0
+        elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
+          call_seconds=$remaining_assignment
         fi
+        call_deadline=$(( fallback_start + call_seconds ))
+        watch_seconds=$call_seconds
         if [ "$watch_seconds" -gt "$status_checkpoint_seconds" ]; then
           watch_seconds=$status_checkpoint_seconds
         fi
         if [ "$watch_seconds" -lt 1 ]; then watch_seconds=1; fi
         watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
         watch_status=0
-        if [ "$remaining_seconds" -le 0 ]; then
+        if [ "$remaining_assignment" -le 0 ]; then
           watch_status=124
         else
           timeout "${watch_seconds}s" \
             gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 \
             > "$watch_call/watch.log" 2>&1 || watch_status=$?
         fi
-        status_seconds=$(( deadline_epoch - $(date +%s) ))
+        status_seconds=$(( call_deadline - $(date +%s) ))
         if [ "$status_seconds" -gt "$reconcile_timeout_seconds" ]; then
           status_seconds=$reconcile_timeout_seconds
         fi
@@ -1371,10 +1377,12 @@ agent_tools_subagents:
         checkpoint, re-read the run state and the refreshed commit statuses,
         and continue while assignment budget remains. The status refresh after
         each call is the bounded wake-up for a commit status that completes
-        while the run remains pending; it is bounded by the remaining deadline
-        and skipped once that deadline has expired. Each call writes its own
-        `watch-call-*` directory and points `watch-latest` at it, so a later
-        checkpoint cannot overwrite an earlier watcher log or bound. Treat a
+        while the run remains pending; it is bounded by the remaining fallback
+        call deadline and skipped once that deadline has expired. If the
+        watcher consumed the foreground allowance, the refresh is deferred to
+        the next call. Each call writes its own `watch-call-*` directory and
+        points `watch-latest` at it, so a later checkpoint cannot overwrite an
+        earlier watcher log or bound. Treat a
         `timeout` stop as an observation outcome, not as a workflow failure.
         Leave the run's own status as observed. Reaching a bound stops only the
         local watcher; never cancel the hosted run.

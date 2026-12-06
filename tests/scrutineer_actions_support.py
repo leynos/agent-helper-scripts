@@ -125,6 +125,7 @@ class GhDoubleOptions:
 
     pr_checks: str = PR_CHECKS_TSV
     pr_checks_sequence: Sequence[str] | None = None
+    pr_checks_delay: float = 0.0
     status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
     run_list: Sequence[dict[str, object]] | None = None
     candidate: dict[str, object] | None = None
@@ -212,6 +213,7 @@ class GhDouble:
         self.assignment = assignment
         self.pr_checks = settings.pr_checks
         self.pr_checks_sequence = settings.pr_checks_sequence
+        self.pr_checks_delay = settings.pr_checks_delay
         self.status_check_rollup = settings.status_check_rollup
         self.run_list = settings.run_list
         self.candidate = settings.candidate
@@ -348,6 +350,8 @@ class GhDouble:
             return (json.dumps(payload), "", 0)
         # `gh pr checks` exits nonzero whenever a check is failing or pending;
         # the procedure must not gate its parse on that.
+        if self.pr_checks_delay:
+            time.sleep(self.pr_checks_delay)
         return (self._next_pr_checks(), "", 8)
 
     def _handle_run_list(self, args: Sequence[str]) -> tuple[str, str, int]:

@@ -70,6 +70,26 @@ Feature: Scrutineer captures GitHub Actions evidence
     When the capture procedures run twice with 300 seconds of budget remaining
     Then the second status checkpoint is pass
 
+  Scenario: The fallback refresh is skipped when the foreground allowance is spent
+    Given a run that completed with conclusion "failure"
+    And the execution allowance is 5 seconds
+    And the watcher hangs for 30 seconds
+    When the capture procedures run with 300 seconds of budget remaining
+    Then the watcher status is recorded as 124
+    And the watcher bound is recorded as 5
+    And no commit-status checkpoint was refreshed
+
+  Scenario: A stalled fallback status refresh is bounded
+    Given a run that completed with conclusion "failure"
+    And the status checkpoint is 1 seconds
+    And the watcher hangs for 5 seconds
+    And the commit-status read stalls for 30 seconds
+    And the reconciliation timeout is 2 seconds
+    When the capture procedures run with 300 seconds of budget remaining
+    Then the watcher status is recorded as 124
+    And the watcher bound is recorded as 1
+    And the fallback call finishes before the status read would have
+
   Scenario: A log retrieval failure stays separate from the run's conclusion
     Given a run that completed with conclusion "failure"
     And the watcher exits with status 1

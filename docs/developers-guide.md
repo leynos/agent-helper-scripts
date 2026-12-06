@@ -1415,18 +1415,20 @@ read; the whole call is bounded by the lesser of 30 minutes, the execution
 allowance, and the remaining observation budget, and each read is further
 bounded by `reconcile_timeout_seconds`. `gh run watch` blocks until the run
 completes, and neither `--exit-status` nor `--interval` bounds it, so the
-fallback watcher is wrapped in `timeout`, using the smaller of the execution
-allowance, the remaining observation budget, and `status_checkpoint_seconds`.
-After each bounded watcher call, the fallback refreshes `gh pr checks` so a
-commit status that completes without a suite event is observed at the next
-checkpoint; the refresh is bounded by the remaining deadline and skipped once
-it has expired. A `124` from assignment-budget expiry is recorded as a distinct
-`deadline-reached` outcome; one from the execution allowance or status
-checkpoint is a bounded-call checkpoint. Neither is a workflow failure. A
-stream listener's own `8` is an observation checkpoint rather than a deadline
-or a failure. An observation deadline stops only local observation; hosted runs
-are never cancelled. The assignment never reruns, dispatches, approves, merges,
-or edits a workflow.
+fallback watcher is wrapped in `timeout`, using a fallback call deadline
+derived from the smaller of the execution allowance and the remaining
+observation budget, with the watcher capped at `status_checkpoint_seconds`
+inside that deadline. After each bounded watcher call, the fallback refreshes
+`gh pr checks` so a commit status that completes without a suite event is
+observed at the next checkpoint; the refresh is bounded by the remaining call
+deadline and skipped once it has expired, so a watcher that consumes the
+foreground allowance defers the refresh to the next call. A `124` from
+assignment-budget expiry is recorded as a distinct `deadline-reached` outcome;
+one from the execution allowance or status checkpoint is a bounded-call
+checkpoint. Neither is a workflow failure. A stream listener's own `8` is an
+observation checkpoint rather than a deadline or a failure. An observation
+deadline stops only local observation; hosted runs are never cancelled. The
+assignment never reruns, dispatches, approves, merges, or edits a workflow.
 
 Only `status=completed` with `conclusion=success` counts as success. Every
 other conclusion, and any pending, missing, or inaccessible requested work, is
