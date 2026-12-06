@@ -130,6 +130,10 @@ class GhDoubleOptions:
     pr_checks_stderr: str = ""
     pr_checks_output: str | None = None
     status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
+    status_check_rollup_sequence: list[list[dict[str, object]]] | None = None
+    pr_view_head_sequence: list[str] | None = None
+    pr_view_exit: int = 0
+    pr_view_stderr: str = ""
     run_list: Sequence[dict[str, object]] | None = None
     candidate: dict[str, object] | None = None
     latest_attempt: str | None = None
@@ -221,6 +225,10 @@ class GhDouble:
         self.pr_checks_stderr = settings.pr_checks_stderr
         self.pr_checks_output = settings.pr_checks_output
         self.status_check_rollup = settings.status_check_rollup
+        self.status_check_rollup_sequence = settings.status_check_rollup_sequence
+        self.pr_view_head_sequence = settings.pr_view_head_sequence
+        self.pr_view_exit = settings.pr_view_exit
+        self.pr_view_stderr = settings.pr_view_stderr
         self.run_list = settings.run_list
         self.candidate = settings.candidate
         self.latest_attempt = settings.latest_attempt or assignment.attempt
@@ -337,22 +345,42 @@ class GhDouble:
             return sequence.pop(0)
         return sequence[0]
 
+    def _next_status_rollup(self) -> Sequence[dict[str, object]]:
+        """Return the next canned status rollup."""
+        sequence = self.status_check_rollup_sequence
+        if not sequence:
+            return self.status_check_rollup
+        if len(sequence) > 1:
+            return sequence.pop(0)
+        return sequence[0]
+
+    def _next_view_head(self) -> str:
+        """Return the next canned PR head read by `gh pr view`."""
+        sequence = self.pr_view_head_sequence
+        if not sequence:
+            return self.assignment.expected_sha
+        if len(sequence) > 1:
+            return sequence.pop(0)
+        return sequence[0]
+
     def _handle_pr(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh pr view`` with the PR identity and ``gh pr checks`` with the table."""
         self._check_repo(args)
         self._check_positional(args, self.assignment.pr_number, "PR number")
         if args[1] == "view":
             self._check_flags(args, ["--json"])
+            if _flag_value(args, "--jq") == ".url":
+                return (f"{self._pr_url()}\n", "", 0)
+            if self.pr_view_exit != 0:
+                return ("", self.pr_view_stderr, self.pr_view_exit)
             payload = {
                 "number": int(self.assignment.pr_number),
-                "headRefOid": self.assignment.expected_sha,
+                "headRefOid": self._next_view_head(),
                 "baseRefName": self.assignment.base_ref,
                 "baseRefOid": self.assignment.base_ref,
                 "url": self._pr_url(),
-                "statusCheckRollup": list(self.status_check_rollup),
+                "statusCheckRollup": list(self._next_status_rollup()),
             }
-            if _flag_value(args, "--jq") == ".url":
-                return (f"{payload['url']}\n", "", 0)
             return (json.dumps(payload), "", 0)
         # `gh pr checks` exits nonzero whenever a check is failing or pending;
         # the procedure must not gate its parse on that.

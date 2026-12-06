@@ -1424,19 +1424,20 @@ observed at the next checkpoint; the refresh is bounded by the remaining call
 deadline and skipped once it has expired, so a watcher that consumes the
 foreground allowance defers the refresh to the next call. A pull request with
 no candidate Actions run uses a status-only loop instead, with the same
-60-second interval, backoff, block, and evidence rules, stopping when the table
-has no pending row or at the deadline. A `124` from assignment-budget expiry is
-recorded as a distinct `deadline-reached` outcome; one from the execution
-allowance or status checkpoint is a bounded-call checkpoint. Neither is a
-workflow failure. A stream listener's own `8` is an observation checkpoint
-rather than a deadline or a failure. While a status refresh records a future
-rate-limit reset or an unresolved block, `status-check.deferred` carries that
-decision to the attempt snapshot, latest-attempt recheck, and failure-log
-retrieval: those steps make no API call and write `view.deferred`,
-`recheck.deferred`, or `failed-log.deferred` so the evidence stays visibly
-incomplete until a reset is available. An observation deadline stops only local
-observation; hosted runs are never cancelled. The assignment never reruns,
-dispatches, approves, merges, or edits a workflow.
+60-second interval, backoff, block, and evidence rules; it reads the complete
+`statusCheckRollup`, revalidates the candidate and expected checks, and stops
+on a terminal observation, supersession, a block, or the deadline. A `124` from
+assignment-budget expiry is recorded as a distinct `deadline-reached` outcome;
+one from the execution allowance or status checkpoint is a bounded-call
+checkpoint. Neither is a workflow failure. A stream listener's own `8` is an
+observation checkpoint rather than a deadline or a failure. While a status
+refresh records a future rate-limit reset or an unresolved block,
+`status-check.deferred` carries that decision to the attempt snapshot,
+latest-attempt recheck, and failure-log retrieval: those steps make no API call
+and write `view.deferred`, `recheck.deferred`, or `failed-log.deferred` so the
+evidence stays visibly incomplete until a reset is available. An observation
+deadline stops only local observation; hosted runs are never cancelled. The
+assignment never reruns, dispatches, approves, merges, or edits a workflow.
 
 Only `status=completed` with `conclusion=success` counts as success. Every
 other conclusion, and any pending, missing, or inaccessible requested work, is
@@ -1463,24 +1464,24 @@ and `candidate-runs.txt` for PR-scoped resolution, with
 `candidate.json` plus `candidate-identity.txt` for verification. The bundle
 also holds `run.json` and a `watch-call-*` directory per bounded watch call;
 each holds `watch.log` and `watch.bound`, and `watch-latest` points at the
-newest. A status-only wait writes `status-only.bound` with its read count,
-elapsed time, and end timestamp. Each refreshed commit-status view is retained
-as `status-check-<timestamp>.tsv`, and `recheck.json` covers the attempt
-recheck before hand-off, with `attempt.superseded` written only when the latest
-attempt differs from the one the evidence covers. `failed.log` and
-`failed-log.stderr` are conditional: they are captured only for a run that has
-reached `status=completed` with a non-success conclusion. The procedure
-enforces this condition itself, reading `status` and `conclusion` from the
-already-captured `run.json` with `jq` rather than making a second API call. A
-successful, still-pending, missing, or inaccessible run legitimately has no
-failure-log artefacts; the procedure instead writes a `failed-log.omitted` note
-recording the observed status and conclusion, so the omission is
-self-describing. The root `summary.md` manifest records the reason for any
-expected artefact's absence, so an omission is never ambiguous between "not
-applicable" and "retrieval failed". Failed-step log capture is never gated on
-watcher success with `&&`, and retrieval exit codes are recorded separately
-from the observed Actions conclusion. Logs stay private, and secrets are
-redacted from any excerpts.
+newest. A status-only wait writes `status-only.stop` with its outcome and
+`status-only.bound` with its read count, elapsed time, and end timestamp. Each
+refreshed commit-status view is retained as `status-check-<timestamp>.tsv`, and
+`recheck.json` covers the attempt recheck before hand-off, with
+`attempt.superseded` written only when the latest attempt differs from the one
+the evidence covers. `failed.log` and `failed-log.stderr` are conditional: they
+are captured only for a run that has reached `status=completed` with a
+non-success conclusion. The procedure enforces this condition itself, reading
+`status` and `conclusion` from the already-captured `run.json` with `jq` rather
+than making a second API call. A successful, still-pending, missing, or
+inaccessible run legitimately has no failure-log artefacts; the procedure
+instead writes a `failed-log.omitted` note recording the observed status and
+conclusion, so the omission is self-describing. The root `summary.md` manifest
+records the reason for any expected artefact's absence, so an omission is never
+ambiguous between "not applicable" and "retrieval failed". Failed-step log
+capture is never gated on watcher success with `&&`, and retrieval exit codes
+are recorded separately from the observed Actions conclusion. Logs stay
+private, and secrets are redacted from any excerpts.
 
 `agents/subagents.yml` is the single authoritative copy of these procedures.
 `tests/test_scrutineer_actions_discovery.py` and

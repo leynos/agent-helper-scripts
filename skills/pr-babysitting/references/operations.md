@@ -363,9 +363,10 @@ not apply, and to capture run and attempt evidence after a stream event. That
 procedure resolves candidates, verifies every run identity, watches with
 `gh run watch --exit-status`, snapshots the observed attempt, and captures
 private failure logs. When a pull request has no candidate Actions run, it
-observes the uncovered commit statuses directly on the same bounded schedule,
-without a watcher, and stops at the assignment deadline or when the table has
-no pending row.
+reads the complete `statusCheckRollup` directly on the same bounded schedule,
+without a watcher, revalidates the live head and base, requires every expected
+check, and stops on a terminal observation, supersession, a block, or the
+deadline.
 
 Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment

@@ -17,6 +17,8 @@ import pytest
 from cmd_mox import CmdMox, EnvironmentManager, skip_if_unsupported
 from scrutineer_actions_support import (
     MISSING_PREREQUISITES,
+    PENDING_ROLLUP,
+    TERMINAL_ROLLUP,
     Assignment,
     GhDouble,
     GhDoubleOptions,
@@ -272,14 +274,43 @@ def test_rate_limit_without_reset_blocks_retries(tmp_path: Path) -> None:
     assert blocked.calls("run", "watch") == []
     assert (bundle / "status-check.due").is_file()
 
-def test_status_only_refresh_observes_pending_statuses(tmp_path: Path) -> None:
-    """A PR with no candidate run reads commit statuses on a bounded schedule."""
+_PENDING_DUPLICATE_ROLLUP = [
+    {
+        "__typename": "CheckRun",
+        "name": "Makefile gates",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "workflowName": "CI",
+    },
+    {
+        "__typename": "CheckRun",
+        "name": "Makefile gates",
+        "status": "IN_PROGRESS",
+        "conclusion": "",
+        "workflowName": "Other",
+    },
+]
+_TERMINAL_OTHER_ROLLUP = [
+    {
+        "__typename": "CheckRun",
+        "name": "Other",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "workflowName": "Other CI",
+    },
+]
+
+
+def test_status_only_refresh_reconciles_the_complete_rollup(
+    tmp_path: Path,
+) -> None:
+    """A pending duplicate provider keeps the status-only wait open."""
     double, bundle = _run_fallback(
         tmp_path,
         {
-            "pr_checks_sequence": [
-                "legacy-status\tpending\t0\t\t\n",
-                "legacy-status\tpass\t1s\t\t\n",
+            "status_check_rollup_sequence": [
+                list(_PENDING_DUPLICATE_ROLLUP),
+                list(TERMINAL_ROLLUP),
             ],
         },
         budget=10,
@@ -287,9 +318,55 @@ def test_status_only_refresh_observes_pending_statuses(tmp_path: Path) -> None:
         bindings="status_checkpoint_seconds=1\n",
     )
 
-    assert len(double.calls("pr", "checks")) == 2
+    assert len(double.calls("pr", "view")) == 2
     assert (bundle / "status-check.last").is_file()
+    assert (bundle / "status-only.stop").read_text().strip() == "terminal"
     assert "reads=2" in (bundle / "status-only.bound").read_text()
+
+
+def test_status_only_refresh_requires_the_expected_check(
+    tmp_path: Path,
+) -> None:
+    """A terminal table without the expected check does not stop the wait."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    expected = bundle / "expected-checks.txt"
+    expected.write_text("Makefile gates\n", encoding="utf-8")
+    _, bundle = _run_fallback(
+        tmp_path,
+        {"status_check_rollup": list(_TERMINAL_OTHER_ROLLUP)},
+        bundle=bundle,
+        budget=2,
+        snippets=("Status-only pull requests",),
+        bindings=(
+            "status_checkpoint_seconds=1\n"
+            f"expected_checks_file={expected}\n"
+        ),
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "deadline"
+    assert "reads=" in (bundle / "status-only.bound").read_text()
+
+
+def test_status_only_refresh_records_supersession(tmp_path: Path) -> None:
+    """A changed head during the wait is recorded before any terminal stop."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_view_head_sequence": [Assignment().expected_sha, "head2"],
+            "status_check_rollup_sequence": [
+                list(PENDING_ROLLUP),
+                list(TERMINAL_ROLLUP),
+            ],
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert len(double.calls("pr", "view")) == 2
+    assert (bundle / "attempt.superseded").is_file()
+    assert (bundle / "status-only.stop").read_text().strip() == "superseded"
 
 
 def test_status_only_refresh_stops_on_a_block(tmp_path: Path) -> None:
@@ -297,15 +374,15 @@ def test_status_only_refresh_stops_on_a_block(tmp_path: Path) -> None:
     double, bundle = _run_fallback(
         tmp_path,
         {
-            "pr_checks_output": "",
-            "pr_checks_exit": 8,
-            "pr_checks_stderr": "HTTP 403: API rate limit exceeded.\n",
+            "pr_view_exit": 1,
+            "pr_view_stderr": "HTTP 403: API rate limit exceeded.\n",
         },
         budget=30,
         snippets=("Status-only pull requests",),
     )
 
-    assert len(double.calls("pr", "checks")) == 1
+    assert len(double.calls("pr", "view")) == 1
     assert (bundle / "status-check.blocked").is_file()
     assert (bundle / "status-check.deferred").is_file()
+    assert (bundle / "status-only.stop").read_text().strip() == "blocked"
     assert (bundle / "status-only.bound").read_text().startswith("reads=1")

@@ -44,14 +44,14 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
         allow_module_level=True,
     )
 
-PUBLISHED_SNIPPET_COUNT = 8
+PUBLISHED_SNIPPET_COUNT = 9
 
 # Each procedure is selected by a fragment unique to it, so reordering the
 # manifest cannot silently swap one procedure for another.
 PR_RESOLUTION = "pr-checks.tsv"
 COMMIT_RESOLUTION = "gh run list"
 VERIFICATION = "candidate_state="
-RECHECK = "attempt.superseded"
+RECHECK = "--json attempt,status,conclusion,headSha"
 
 scenarios("features/scrutineer_actions_discovery.feature")
 

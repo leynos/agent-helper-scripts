@@ -1285,11 +1285,13 @@ agent_tools_subagents:
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
         status_checkpoint_seconds=${status_checkpoint_seconds:-60}
         reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
+        expected_checks_file=${expected_checks_file:-$bundle_dir/expected-checks.txt}
         status_last_file="$bundle_dir/status-check.last"
         status_due_file="$bundle_dir/status-check.due"
         status_backoff_file="$bundle_dir/status-check.backoff"
         status_blocked_file="$bundle_dir/status-check.blocked"
         status_deferred_file="$bundle_dir/status-check.deferred"
+        status_only_stop=deadline
         status_only_seconds=$(( deadline_epoch - status_only_start ))
         if [ "$status_only_seconds" -gt "$execution_allowance_seconds" ]; then
           status_only_seconds=$execution_allowance_seconds
@@ -1302,6 +1304,7 @@ agent_tools_subagents:
           if [ -f "$status_blocked_file" ]; then
             printf 'blocked: status read needs a reset\n' \
               > "$status_deferred_file"
+            status_only_stop=blocked
             break
           fi
           backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
@@ -1319,21 +1322,19 @@ agent_tools_subagents:
             refresh_seconds=$reconcile_timeout_seconds
           fi
           if [ "$refresh_seconds" -le 0 ]; then break; fi
-          status_tsv="$bundle_dir/status-check-status-only-$(date +%s%N).tsv"
-          status_stderr="$bundle_dir/status-check-status-only-$(date +%s%N).stderr"
-          status_error="$bundle_dir/status-check-status-only-$(date +%s%N).error"
-          refresh_status_code=0
+          status_stamp=$(date +%s%N)
+          status_view="$bundle_dir/status-check-status-only-$status_stamp.json"
+          status_stderr="$bundle_dir/status-check-status-only-$status_stamp.stderr"
+          status_error="$bundle_dir/status-check-status-only-$status_stamp.error"
+          status_only_code=0
           timeout "${refresh_seconds}s" \
-            gh pr checks "$pr_number" --repo "$repo" \
-            > "$status_tsv" 2> "$status_stderr" || refresh_status_code=$?
+            gh pr view "$pr_number" --repo "$repo" \
+              --json headRefOid,baseRefOid,url,statusCheckRollup \
+            > "$status_view" 2> "$status_stderr" || status_only_code=$?
           status_only_reads=$(( status_only_reads + 1 ))
-          if [ "$refresh_status_code" -eq 124 ] \
-            || [ ! -s "$status_tsv" ] \
-            || { [ "$refresh_status_code" -ne 0 ] \
-              && [ "$refresh_status_code" -ne 1 ] \
-              && [ "$refresh_status_code" -ne 8 ]; }; then
+          if [ "$status_only_code" -ne 0 ] || [ ! -s "$status_view" ]; then
             {
-              printf 'status read incomplete: exit=%s\n' "$refresh_status_code"
+              printf 'status read incomplete: exit=%s\n' "$status_only_code"
               cat "$status_stderr" 2>/dev/null || true
             } > "$status_error"
             : > "$status_due_file"
@@ -1361,14 +1362,58 @@ agent_tools_subagents:
               : > "$status_blocked_file"
               printf 'blocked: status read needs a reset\n' \
                 > "$status_deferred_file"
-              printf '\nrate limited without a usable reset\n' \
-                >> "$status_error"
+              status_only_stop=blocked
+              break
+            else
+              status_only_stop=observation-error
+              break
             fi
-            if [ -f "$status_blocked_file" ]; then break; fi
           else
             date +%s > "$status_last_file"
             rm -f "$status_due_file" "$status_deferred_file"
-            if ! grep -qiE 'pending|in_progress|queued' "$status_tsv"; then
+            live_head=$(jq -r '.headRefOid // ""' "$status_view" 2>/dev/null) \
+              || live_head=""
+            live_base=$(jq -r '.baseRefOid // ""' "$status_view" 2>/dev/null) \
+              || live_base=""
+            if [ -z "$live_head" ] || [ -z "$live_base" ]; then
+              printf 'status view lacks head or base\n' > "$status_error"
+              status_only_stop=observation-error
+              break
+            fi
+            if [ "$live_head" != "$expected_head" ] \
+              || [ "$live_base" != "$expected_base" ]; then
+              printf 'superseded: live %s/%s, expected %s/%s\n' \
+                "$live_head" "$live_base" "$expected_head" "$expected_base" \
+                > "$bundle_dir/attempt.superseded"
+              status_only_stop=superseded
+              break
+            fi
+            expected_present=1
+            if [ -s "$expected_checks_file" ]; then
+              while IFS= read -r expected; do
+                [ -n "$expected" ] || continue
+                if ! jq -e --arg name "$expected" \
+                  '.statusCheckRollup[] | select(
+                    .name == $name or .context == $name or .workflowName == $name
+                  )' "$status_view" >/dev/null; then
+                  expected_present=0
+                  break
+                fi
+              done < "$expected_checks_file"
+            fi
+            all_terminal=0
+            if jq -e '
+              (.statusCheckRollup | length) > 0
+              and ([.statusCheckRollup[] | select(
+                (.__typename == "CheckRun" and .status != "COMPLETED")
+                or (.__typename == "StatusContext"
+                  and (.state == "PENDING" or .state == "EXPECTED"))
+              )] | length == 0)
+            ' "$status_view" >/dev/null; then
+              all_terminal=1
+            fi
+            if [ "$expected_present" -eq 1 ] && [ "$all_terminal" -eq 1 ]; then
+              status_only_stop=terminal
               break
             fi
           fi
@@ -1379,15 +1424,20 @@ agent_tools_subagents:
           fi
           if [ "$sleep_for" -gt 0 ]; then sleep "$sleep_for"; fi
         done
+        printf '%s\n' "$status_only_stop" > "$bundle_dir/status-only.stop"
         printf 'reads=%s elapsed=%s end=%s\n' "$status_only_reads" \
           "$(( $(date +%s) - status_only_start ))" "$(date +%s)" \
           > "$bundle_dir/status-only.bound"
         ```
 
-        Record every read's TSV, stderr, and error in the bundle. Stop when
-        the table has no pending, in-progress, or queued row, when a block is
-        unresolved, or at the deadline; never request during an active backoff
-        or block. An empty candidate run list is not success.
+        Each checkpoint reads the complete `statusCheckRollup` from
+        `gh pr view`, compares the live head and base with the assigned
+        candidate, and requires every name in `expected-checks.txt` before it
+        can stop. A changed head or base writes `attempt.superseded`; a read
+        failure, unresolved block, terminal observation, or the deadline writes
+        its reason to `status-only.stop`. Never reduce the set to the
+        deduplicated `gh pr checks` table, and never request during an active
+        backoff or block. An empty candidate run list is not success.
 
       - For an explicit commit, resolve candidates by exact commit instead.
         This resolution stays authoritative for commit-scoped assignments.
