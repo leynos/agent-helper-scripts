@@ -10,12 +10,22 @@ import pytest
 from scripting_standards_example_support import (
     COLLECTED_EXAMPLE_MARKERS,
     COLLECTED_TEST_MODULES,
+    COMPLETED_MARKED_EXAMPLES,
     EXECUTED_EXAMPLES,
+    RunSelection,
     invoke_example,
+    is_full_test_run,
+    missing_runtime_modules,
 )
 
 CONFTEST_PATH = Path(__file__).with_name("conftest.py")
 CONTRACT_PATH = Path(__file__).with_name("test_tested_example_contract.py")
+SCRIPTING_EXAMPLES_PATH = Path(__file__).with_name(
+    "test_scripting_standards_examples.py"
+)
+CYCLOPTS_EXAMPLES_PATH = Path(__file__).with_name(
+    "test_scripting_standards_cyclopts_examples.py"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -23,11 +33,14 @@ def _preserve_collection_state() -> Iterator[None]:
     """Restore the outer collection registries after pytester runs."""
     saved_markers = set(COLLECTED_EXAMPLE_MARKERS)
     saved_modules = set(COLLECTED_TEST_MODULES)
+    saved_completed = set(COMPLETED_MARKED_EXAMPLES)
     yield
     COLLECTED_EXAMPLE_MARKERS.clear()
     COLLECTED_EXAMPLE_MARKERS.update(saved_markers)
     COLLECTED_TEST_MODULES.clear()
     COLLECTED_TEST_MODULES.update(saved_modules)
+    COMPLETED_MARKED_EXAMPLES.clear()
+    COMPLETED_MARKED_EXAMPLES.update(saved_completed)
 
 
 def _prepare_session(pytester: pytest.Pytester) -> None:
@@ -132,7 +145,7 @@ def test_a_skipped_marker_fails_the_session(
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     result.stderr.fnmatch_lines(
         [
-            "*executes_example markers without a completed execution*"
+            "*executes_example markers without a completed marked execution*"
             "skipped-example*"
         ]
     )
@@ -144,6 +157,99 @@ def test_the_contract_test_runs_when_selected_alone(
     """A selective contract run skips the collection comparison."""
     result = pytester.runpytest_subprocess(str(CONTRACT_PATH))
     result.assert_outcomes(passed=4, skipped=1)
+
+
+def test_a_partial_selection_from_both_runtime_modules_skips_the_comparison(
+    pytester: pytest.Pytester,
+) -> None:
+    """Node IDs from both runtime modules still count as a selective run."""
+    result = pytester.runpytest_subprocess(
+        str(CONTRACT_PATH),
+        f"{SCRIPTING_EXAMPLES_PATH}::"
+        "test_capture_output_example_keeps_nonzero_results_explicit",
+        f"{CYCLOPTS_EXAMPLES_PATH}::"
+        "test_scripts_declare_their_standalone_runtime[cyclopts-cli]",
+    )
+    result.assert_outcomes(passed=6, skipped=1)
+
+
+def test_a_skipped_marker_with_an_unmarked_execution_still_fails(
+    pytester: pytest.Pytester,
+) -> None:
+    """An unmarked record cannot cover a skipped marked test."""
+    _prepare_session(pytester)
+    pytester.makepyfile(
+        test_a_unmarked=(
+            "from scripting_standards_example_support import invoke_example\n\n"
+            "def test_unmarked_execution():\n"
+            "    invoke_example('skipped-shared-probe', lambda: None)\n"
+        ),
+        test_b_marked=(
+            "import pytest\n\n"
+            "@pytest.mark.skip(reason='probe')\n"
+            "@pytest.mark.executes_example('skipped-shared-probe')\n"
+            "def test_skipped():\n"
+            "    pass\n"
+        ),
+    )
+    result = pytester.runpytest_inprocess()
+    result.assert_outcomes(passed=1, skipped=1)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    result.stderr.fnmatch_lines(
+        [
+            "*executes_example markers without a completed marked execution*"
+            "skipped-shared-probe*"
+        ]
+    )
+
+
+def test_full_run_detection_requires_every_on_disk_test_module(
+    tmp_path: Path,
+) -> None:
+    """A full run names every on-disk test module and no selector."""
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    first = tests_dir / "test_first.py"
+    second = tests_dir / "test_second.py"
+    first.write_text("", encoding="utf-8")
+    second.write_text("", encoding="utf-8")
+
+    assert is_full_test_run(
+        RunSelection(
+            args=(str(first), str(second)),
+            invocation_dir=tmp_path,
+            tests_dir=tests_dir,
+        )
+    )
+    assert not is_full_test_run(
+        RunSelection(
+            args=(str(first),),
+            invocation_dir=tmp_path,
+            tests_dir=tests_dir,
+        )
+    )
+    assert not is_full_test_run(
+        RunSelection(
+            args=(f"{first}::test_one", f"{second}::test_two"),
+            invocation_dir=tmp_path,
+            tests_dir=tests_dir,
+        )
+    )
+    assert not is_full_test_run(
+        RunSelection(
+            args=(str(first), str(second)),
+            invocation_dir=tmp_path,
+            keyword="capture",
+            tests_dir=tests_dir,
+        )
+    )
+
+
+def test_missing_runtime_modules_are_reported() -> None:
+    """A full run can name the runtime module the collection lost."""
+    assert missing_runtime_modules({"test_scripting_standards_examples"}) == {
+        "test_scripting_standards_cyclopts_examples"
+    }
 
 
 def test_a_marked_constant_that_no_test_uses_declares_nothing(

@@ -428,7 +428,7 @@ def test_concurrent_example_generated_batches_keep_order_and_bounds(
             exit_codes=exit_codes,
             delays_ms=delays_ms,
         )
-        namespace = execute_example("concurrent-commands")
+        namespace = load_example("concurrent-commands")
         aggregate = _run_concurrent_example_batch(
             namespace,
             len(exit_codes),
@@ -480,7 +480,7 @@ def test_concurrent_example_fail_fast_maps_compacted_results_to_submissions(
             exit_codes=exit_codes,
             delays_ms=delays_ms,
         )
-        namespace = execute_example("concurrent-commands")
+        namespace = load_example("concurrent-commands")
         aggregate = _run_concurrent_example_batch(
             namespace,
             command_count,

@@ -19,7 +19,11 @@ from gate_runner_test_support import gate_fixture
 from scripting_standards_example_support import (
     COLLECTED_EXAMPLE_MARKERS,
     COLLECTED_TEST_MODULES,
+    COMPLETED_MARKED_EXAMPLES,
     EXECUTED_EXAMPLES,
+    RunSelection,
+    is_full_test_run,
+    missing_runtime_modules,
 )
 from vendor_tagged_guides_test_support import vendor_fixture
 
@@ -53,12 +57,22 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """
     if session.config.getoption("collectonly"):
         return
-    missing = COLLECTED_EXAMPLE_MARKERS - set(EXECUTED_EXAMPLES)
+    if is_full_test_run(RunSelection.from_config(session.config)):
+        missing_modules = missing_runtime_modules(COLLECTED_TEST_MODULES)
+        if missing_modules:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+            print(
+                "scripting runtime test modules were not collected in a full "
+                f"run: {sorted(missing_modules)}",
+                file=sys.stderr,
+            )
+            return
+    missing = COLLECTED_EXAMPLE_MARKERS - COMPLETED_MARKED_EXAMPLES
     if not missing:
         return
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
     print(
-        "executes_example markers without a completed execution: "
+        "executes_example markers without a completed marked execution: "
         f"{sorted(missing)}",
         file=sys.stderr,
     )
@@ -90,3 +104,4 @@ def _marked_examples_must_execute(
             "executes_example markers without a matching execution: "
             f"{sorted(missing)}"
         )
+    COMPLETED_MARKED_EXAMPLES.update(declared)

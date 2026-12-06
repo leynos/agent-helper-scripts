@@ -8,11 +8,14 @@ document rather than a copied snippet.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 import importlib.util
 import tempfile
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from tested_example_test_support import load_tested_examples
 
@@ -37,10 +40,103 @@ EXECUTED_EXAMPLES: list[str] = []
 #: a constant that no collected test uses declares nothing.
 COLLECTED_EXAMPLE_MARKERS: set[str] = set()
 
-#: Module names of the tests pytest collected. The contract test uses this to
-#: skip its collection comparison when the scripting runtime tests were not
-#: collected, so a selective run neither fails nor claims coverage.
+#: Module names of the tests pytest collected. A full run uses this to detect
+#: a runtime test module that disappeared from the collection.
 COLLECTED_TEST_MODULES: set[str] = set()
+
+#: Identifiers whose markers belonged to a marked test that completed its
+#: per-test execution guard. The session check uses this, not the raw execution
+#: log, so an unmarked test's import cannot satisfy a skipped marker.
+COMPLETED_MARKED_EXAMPLES: set[str] = set()
+
+#: The test directory that defines a full run, and the module names whose
+#: collected markers the scripting contract requires.
+TESTS_DIR = Path(__file__).resolve().parent
+SCRIPTING_RUNTIME_MODULES = frozenset(
+    {
+        "test_scripting_standards_examples",
+        "test_scripting_standards_cyclopts_examples",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RunSelection:
+    """The parts of a pytest invocation that decide full versus selective."""
+
+    args: tuple[str, ...]
+    invocation_dir: Path
+    keyword: str = ""
+    markexpr: str = ""
+    deselect: tuple[str, ...] = ()
+    tests_dir: Path = TESTS_DIR
+
+    @classmethod
+    def from_config(cls, config: pytest.Config) -> "RunSelection":
+        """Build the selection from a pytest configuration."""
+        options = config.option
+        return cls(
+            args=tuple(config.args),
+            invocation_dir=config.invocation_params.dir,
+            keyword=options.keyword or "",
+            markexpr=options.markexpr or "",
+            deselect=tuple(options.deselect or ()),
+        )
+
+
+def invoked_test_modules(selection: RunSelection) -> set[Path]:
+    """Return the test module paths named by the invocation arguments."""
+    modules: set[Path] = set()
+    for argument in selection.args:
+        path = Path(argument.split("::", 1)[0])
+        resolved = (selection.invocation_dir / path).resolve()
+        if resolved.is_dir():
+            modules.update(
+                candidate.resolve() for candidate in resolved.glob("test_*.py")
+            )
+        else:
+            modules.add(resolved)
+    return modules
+
+
+def _has_selector(selection: RunSelection) -> bool:
+    """Return whether a selector or node ID narrows the invocation."""
+    if selection.keyword:
+        return True
+    if selection.markexpr:
+        return True
+    if selection.deselect:
+        return True
+    return any("::" in argument for argument in selection.args)
+
+
+def _covers_every_module(selection: RunSelection) -> bool:
+    """Return whether the arguments name every on-disk test module."""
+    on_disk = {
+        candidate.resolve() for candidate in selection.tests_dir.glob("test_*.py")
+    }
+    if not on_disk:
+        return False
+    return on_disk <= invoked_test_modules(selection)
+
+
+def is_full_test_run(selection: RunSelection) -> bool:
+    """Return whether the invocation selects every on-disk test module.
+
+    Node IDs, keyword and marker expressions, and deselections are selective
+    even when they happen to mention every module, so the contract comparison
+    skips rather than judging an incomplete marker set.
+    """
+    if _has_selector(selection):
+        return False
+    if not selection.args:
+        return True
+    return _covers_every_module(selection)
+
+
+def missing_runtime_modules(collected_modules: Iterable[str]) -> set[str]:
+    """Return the scripting runtime modules absent from a collection."""
+    return SCRIPTING_RUNTIME_MODULES - set(collected_modules)
 
 
 def _record_executed_example(identifier: str) -> None:
