@@ -67,9 +67,9 @@ moved to its own project. For installation, configuration, and support see
 Python, ReScript and TypeScript catalogues. It installs into `~/.agents/skills`
 when that directory exists, or `~/.codex/skills` otherwise. Claude receives the
 same skills in `~/.claude/skills`. Existing catalogue checkouts under `~/git`
-are moved to each catalogue's default branch; the installer refuses one with
-uncommitted tracked changes or commits that are not published on a remote
-branch.
+are moved to each catalogue's current default branch; the installer refuses one
+with uncommitted tracked changes, or commits that are neither on the remote
+default branch nor the tip of a current remote branch.
 
 Each skill is a directory containing a `SKILL.md` whose YAML frontmatter
 carries a required `name` field. That `name` is the discovery name a strict

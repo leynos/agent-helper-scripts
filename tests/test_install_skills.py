@@ -310,6 +310,34 @@ def run_installer_in(
     )
 
 
+def run_git(
+    env: dict[str, str], *arguments: str, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Run git with a prepared environment and capture its output.
+
+    Parameters
+    ----------
+    env : dict of str to str
+        Process environment that routes managed URLs to local fixtures.
+    arguments : str
+        Git arguments, including `-C` and a path where the command needs one.
+    check : bool
+        Whether a non-zero exit raises `subprocess.CalledProcessError`.
+
+    Returns
+    -------
+    subprocess.CompletedProcess
+        Completed git process with its exit code, stdout and stderr.
+    """
+    return subprocess.run(
+        ["git", *arguments],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=check,
+    )
+
+
 def test_installer_contacts_only_the_managed_repositories(tmp_path: Path) -> None:
     """The installer clones each managed source exactly once."""
     home = tmp_path / "home"
@@ -667,8 +695,8 @@ def test_installer_refuses_to_discard_catalogue_checkout_work(
     if damage == "tracked-change":
         assert "uncommitted changes" in result.stderr, result.stderr
     else:
-        assert "that are not" in result.stderr, result.stderr
-        assert "published on a remote branch" in result.stderr, result.stderr
+        assert "not on the remote" in result.stderr, result.stderr
+        assert "tip of a current remote branch" in result.stderr, result.stderr
         subject = subprocess.run(
             ["git", "-C", str(checkout), "log", "-1", "--format=%s"],
             env=local_installer_repositories,
@@ -683,3 +711,111 @@ def test_installer_refuses_to_discard_catalogue_checkout_work(
     assert not (home / ".codex" / "skills" / "rust-router").exists(), (
         "install-skills must not copy any skill after refusing a catalogue update"
     )
+
+
+def test_installer_refuses_a_checkout_whose_remote_branch_was_deleted(
+    tmp_path: Path, local_installer_repositories: dict[str, str]
+) -> None:
+    """A stale remote-tracking ref is not proof that work is published."""
+    fixture = tmp_path / "fixtures" / "rust-skill"
+    env = local_installer_repositories
+    run_git(env, "-C", str(fixture), "checkout", "--quiet", "-b", "retired")
+    marker = fixture / "skills" / "rust-router" / "retired.txt"
+    marker.write_text("retired work\n", encoding="utf-8")
+    run_git(env, "-C", str(fixture), "add", "--all")
+    run_git(
+        env,
+        "-C", str(fixture),
+        "-c", "user.name=Test User",
+        "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", "-m", "retired work",
+    )
+    run_git(env, "-C", str(fixture), "checkout", "--quiet", "main")
+
+    home = tmp_path / "home"
+    checkout = home / "git" / "rust-skill"
+    checkout.parent.mkdir(parents=True)
+    run_git(
+        env,
+        "clone", "--quiet",
+        "https://github.com/leynos/rust-skill.git", str(checkout),
+    )
+    run_git(env, "-C", str(checkout), "checkout", "--quiet", "retired")
+    head_before = run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip()
+    run_git(env, "-C", str(fixture), "branch", "--quiet", "-D", "retired")
+    stale_refs = run_git(
+        env, "-C", str(checkout), "branch", "--remotes", "--contains", head_before
+    ).stdout
+    assert "origin/retired" in stale_refs, (
+        "the fixture must leave a stale remote-tracking ref after the branch is gone"
+    )
+
+    result = run_installer_in(home, env)
+
+    assert result.returncode != 0, (
+        "install-skills must not treat a stale remote-tracking ref as published: "
+        f"expected a non-zero exit but got 0; stdout={result.stdout!r}"
+    )
+    assert str(checkout) in result.stderr, result.stderr
+    assert "tip of a current remote branch" in result.stderr, result.stderr
+    head_after = run_git(env, "-C", str(checkout), "rev-parse", "HEAD").stdout
+    assert head_after.strip() == head_before, (
+        "install-skills must leave the checkout work intact"
+    )
+    work = checkout / "skills" / "rust-router" / "retired.txt"
+    assert work.read_text(encoding="utf-8") == "retired work\n"
+    assert not (home / ".codex" / "skills" / "rust-router").exists()
+
+
+def test_installer_follows_the_current_remote_default_branch(
+    tmp_path: Path, local_installer_repositories: dict[str, str]
+) -> None:
+    """A stale local origin/HEAD does not pin the catalogue update."""
+    env = local_installer_repositories
+    home = tmp_path / "home"
+    checkout = home / "git" / "rust-skill"
+    checkout.parent.mkdir(parents=True)
+    run_git(
+        env,
+        "clone", "--quiet",
+        "https://github.com/leynos/rust-skill.git", str(checkout),
+    )
+    origin_head = run_git(
+        env, "-C", str(checkout), "symbolic-ref", "refs/remotes/origin/HEAD"
+    ).stdout.strip()
+    assert origin_head == "refs/remotes/origin/main", (
+        "the fixture must start with a local origin/HEAD on main"
+    )
+
+    fixture = tmp_path / "fixtures" / "rust-skill"
+    run_git(env, "-C", str(fixture), "checkout", "--quiet", "-b", "next")
+    source = fixture / "skills" / "rust-router" / "SKILL.md"
+    source.write_text(
+        source.read_text(encoding="utf-8") + "next default\n", encoding="utf-8"
+    )
+    run_git(env, "-C", str(fixture), "add", "--all")
+    run_git(
+        env,
+        "-C", str(fixture),
+        "-c", "user.name=Test User",
+        "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", "-m", "next default",
+    )
+
+    result = run_installer_in(home, env)
+
+    assert result.returncode == 0, result.stderr
+    branch = run_git(
+        env, "-C", str(checkout), "rev-parse", "--abbrev-ref", "HEAD"
+    ).stdout.strip()
+    assert branch == "next", (
+        "install-skills must follow the remote's current default branch: "
+        f"got {branch!r}"
+    )
+    installed = home / ".codex" / "skills" / "rust-router" / "SKILL.md"
+    assert "next default" in installed.read_text(encoding="utf-8")
+    assert installed.read_bytes() == (
+        checkout / "skills" / "rust-router" / "SKILL.md"
+    ).read_bytes()

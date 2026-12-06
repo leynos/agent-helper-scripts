@@ -34,33 +34,62 @@ if ! command -v "${FD_BIN}" >/dev/null 2>&1; then
 fi
 
 # Purpose:
-#   Report the default branch of a checkout's origin remote.
+#   Read the branches and default branch currently advertised by origin.
 # Parameters:
 #   $1 - Existing checkout directory.
 # Returns:
-#   0 when the default branch is known, printing its name to stdout.
+#   0 when the remote is reachable, printing `git ls-remote --symref` output.
 # Side effects:
-#   Reads refs/remotes/origin/HEAD, or queries the remote when that reference is
-#   missing, and exits non-zero with guidance when neither yields a branch.
-function catalogue_default_branch() {
+#   Queries the remote and exits non-zero with git's error when it is not
+#   readable.
+function read_remote_catalogue_refs() {
   local repo_dir=$1
-  local default_branch
-  default_branch=$(git -C "${repo_dir}" symbolic-ref --quiet --short \
-    refs/remotes/origin/HEAD 2>/dev/null || true)
-  default_branch=${default_branch#origin/}
-  if [[ -z "${default_branch}" ]]; then
-    default_branch=$(git -C "${repo_dir}" ls-remote --symref origin HEAD \
-      2>/dev/null \
-      | awk '$1 == "ref:" && $3 == "HEAD" {
-          sub("^refs/heads/", "", $2); print $2; exit
-        }')
+  local remote_refs
+  if ! remote_refs=$(git -C "${repo_dir}" ls-remote --symref origin 2>&1); then
+    echo "Error: cannot read the origin branches of ${repo_dir}." >&2
+    printf '%s\n' "${remote_refs}" >&2
+    exit 1
   fi
+  printf '%s\n' "${remote_refs}"
+}
+
+# Purpose:
+#   Report the default branch currently advertised by a checkout's origin.
+# Parameters:
+#   $1 - Output of `git ls-remote --symref origin`.
+# Returns:
+#   0 when the remote advertises a HEAD symref, printing the branch name.
+# Side effects:
+#   Exits non-zero with guidance when the remote advertises no HEAD.
+function advertised_default_branch() {
+  local remote_refs=$1
+  local default_branch
+  default_branch=$(printf '%s\n' "${remote_refs}" \
+    | awk '$1 == "ref:" && $3 == "HEAD" {
+        sub("^refs/heads/", "", $2); print $2; exit
+      }')
   if [[ -z "${default_branch}" ]]; then
-    echo "Error: cannot determine the default branch of ${repo_dir}." >&2
-    echo "Run 'git -C ${repo_dir} remote set-head origin --auto' and retry." >&2
+    echo "Error: the origin remote advertises no default branch." >&2
     exit 1
   fi
   printf '%s\n' "${default_branch}"
+}
+
+# Purpose:
+#   Report whether a commit is the tip of a branch currently on the remote.
+# Parameters:
+#   $1 - Commit to look for.
+#   $2 - Output of `git ls-remote --symref origin`.
+# Returns:
+#   0 when the commit is advertised as a current remote branch tip.
+# Side effects:
+#   None.
+function is_remote_branch_tip() {
+  local commit=$1
+  local remote_refs=$2
+  awk -v commit="${commit}" \
+    '$1 == commit && $2 ~ /^refs\/heads\// { found = 1 } END { exit !found }' \
+    <<<"${remote_refs}"
 }
 
 # Purpose:
@@ -68,14 +97,16 @@ function catalogue_default_branch() {
 # Parameters:
 #   $1 - Existing checkout directory, already fetched into FETCH_HEAD.
 #   $2 - Default branch the checkout is about to be moved to.
+#   $3 - Output of `git ls-remote --symref origin`.
 # Returns:
 #   0 when tracked content is committed and every local commit is either on the
-#   fetched default branch or published on another remote branch.
+#   fetched default branch or the tip of a current remote branch.
 # Side effects:
 #   Writes an actionable error to stderr and exits non-zero otherwise.
 function require_safe_catalogue_update() {
   local repo_dir=$1
   local default_branch=$2
+  local remote_refs=$3
   local dirty
   dirty=$(git -C "${repo_dir}" status --porcelain --untracked-files=no)
   if [[ -n "${dirty}" ]]; then
@@ -90,20 +121,20 @@ function require_safe_catalogue_update() {
     refs+=("refs/heads/${default_branch}")
   fi
 
-  local ref
+  local ref commit
   for ref in "${refs[@]}"; do
     if git -C "${repo_dir}" merge-base --is-ancestor "${ref}" FETCH_HEAD \
       2>/dev/null; then
       continue
     fi
-    if [[ -n "$(git -C "${repo_dir}" branch --remotes --contains "${ref}" \
-      2>/dev/null)" ]]; then
+    commit=$(git -C "${repo_dir}" rev-parse "${ref}")
+    if is_remote_branch_tip "${commit}" "${remote_refs}"; then
       continue
     fi
-    echo "Error: ${repo_dir} has commits reachable from ${ref} that are not" >&2
-    echo "published on a remote branch." >&2
-    echo "Push or remove them, or move the checkout aside before running" >&2
-    echo "install-skills." >&2
+    echo "Error: ${repo_dir}'s ${ref} has commits that are not on the remote" >&2
+    echo "default branch and are not the tip of a current remote branch." >&2
+    echo "Push them, switch to the default branch, or move the checkout aside" >&2
+    echo "before running install-skills." >&2
     exit 1
   done
 }
@@ -136,11 +167,12 @@ function clone_or_update_repo() {
       git -C "${repo_dir}" fetch --depth 1 origin "${repo_branch}"
       git -C "${repo_dir}" reset --hard FETCH_HEAD
     else
-      local default_branch
-      default_branch=$(catalogue_default_branch "${repo_dir}")
-      git -C "${repo_dir}" fetch --quiet origin
+      local remote_refs default_branch
+      remote_refs=$(read_remote_catalogue_refs "${repo_dir}")
+      default_branch=$(advertised_default_branch "${remote_refs}")
       git -C "${repo_dir}" fetch origin "${default_branch}"
-      require_safe_catalogue_update "${repo_dir}" "${default_branch}"
+      require_safe_catalogue_update \
+        "${repo_dir}" "${default_branch}" "${remote_refs}"
       git -C "${repo_dir}" checkout --quiet -B "${default_branch}" FETCH_HEAD
     fi
   else
