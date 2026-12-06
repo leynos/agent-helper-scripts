@@ -54,6 +54,11 @@ Employ Cyclopts when a script requires parameters, particularly under CI with
 Version 4.3 supports the `result_action` argument used to invoke the app in
 tests.
 
+Both reference scripts accept `--dry-run`. The contract tests execute them with
+that flag and an output directory under a temporary path, so a consumer can run
+the published examples without invoking external tools or writing into the
+checkout.
+
 <!-- tested-example: cyclopts-cli -->
 ```python
 #!/usr/bin/env -S uv run --script
@@ -582,8 +587,14 @@ def test_reads_env_and_defaults(monkeypatch, tmp_path, capsys):
     # Assert
     payload = json.loads(capsys.readouterr().out)
     assert payload["version"] == "1.2.3"
+```
 
+Patch a helper with `pytest-mock` when a dependency must be replaced. The
+following test needs a consumer project that provides `scripts.helpers` and the
+`pytest-mock` plugin:
 
+<!-- illustrative-example: pytest-mock | Needs a consumer project. -->
+```python
 def test_patch_python_dependency(mocker):
     # Example: patch a helper function used by the script
     from scripts import helpers

@@ -29,6 +29,7 @@ from scripting_standards_example_support import (
     SCRIPTING_STANDARDS_PATH,
     example_source,
     execute_example,
+    record_executed_example,
 )
 
 PARAMETER_EXAMPLES = {
@@ -218,6 +219,9 @@ def test_shared_catalogue_example_runs_a_registered_git_command(
     cmd_mox.replay()
 
     namespace = execute_example("catalogue-scoped-use")
+    # Importing the scoped example executes the catalogue definition written
+    # above, so record that the definition's shipped source has run.
+    record_executed_example("catalogue-definition")
 
     cmd_mox.verify()
     assert namespace["last_commit"] == "a1b2c3", (

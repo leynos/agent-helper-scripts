@@ -24,6 +24,17 @@ EXAMPLES = {
     for example in load_tested_examples(SCRIPTING_STANDARDS_PATH, include_illustrative=True)
 }
 
+#: Identifiers whose shipped source has run in this test session. The session
+#: hook in ``conftest.py`` compares this set with the ``executes_example``
+#: markers actually collected, so a marker cannot outlive the execution it
+#: describes.
+EXECUTED_EXAMPLES: set[str] = set()
+
+
+def record_executed_example(identifier: str) -> None:
+    """Record that ``identifier``'s shipped source has executed."""
+    EXECUTED_EXAMPLES.add(identifier)
+
 
 def example_source(identifier: str) -> str:
     """Return the shipped source for one marked scripting-standard example."""
@@ -85,4 +96,5 @@ def execute_example(
         namespace=namespace,
         module_filename=f"{identifier}.py",
     )
+    record_executed_example(identifier)
     return namespace
