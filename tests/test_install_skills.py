@@ -901,6 +901,55 @@ def test_installer_preserves_a_tracking_ref_when_it_refuses_a_rewritten_default(
     assert not (home / ".codex" / "skills" / "rust-router").exists()
 
 
+def test_installer_accepts_a_commit_at_a_live_remote_branch_tip(
+    tmp_path: Path, local_installer_repositories: dict[str, str]
+) -> None:
+    """A commit published on a live non-default branch authorizes the move."""
+    env = local_installer_repositories
+    home = tmp_path / "home"
+    checkout = home / "git" / "rust-skill"
+    checkout.parent.mkdir(parents=True)
+    run_git(
+        env,
+        "clone", "--quiet",
+        "https://github.com/leynos/rust-skill.git", str(checkout),
+    )
+    run_git(env, "-C", str(checkout), "checkout", "--quiet", "-B", "side")
+    skill = checkout / "skills" / "rust-router" / "SKILL.md"
+    skill.write_text(
+        skill.read_text(encoding="utf-8") + "side work\n", encoding="utf-8"
+    )
+    run_git(env, "-C", str(checkout), "add", "--all")
+    run_git(
+        env,
+        "-C", str(checkout),
+        "-c", "user.name=Test User",
+        "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", "-m", "side work",
+    )
+    run_git(env, "-C", str(checkout), "push", "--quiet", "origin", "side")
+    tip = run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip()
+
+    result = run_installer_in(home, env)
+
+    assert result.returncode == 0, result.stderr
+    branch = run_git(
+        env, "-C", str(checkout), "rev-parse", "--abbrev-ref", "HEAD"
+    ).stdout.strip()
+    assert branch == "main", (
+        f"install-skills must move the checkout to the default: got {branch!r}"
+    )
+    assert run_git(
+        env, "-C", str(checkout), "rev-parse", "refs/remotes/origin/side"
+    ).stdout.strip() == tip, "the live branch tip must remain reachable"
+    installed = home / ".codex" / "skills" / "rust-router" / "SKILL.md"
+    assert installed.read_bytes() == (
+        checkout / "skills" / "rust-router" / "SKILL.md"
+    ).read_bytes(), "the install must come from the default branch, not the side branch"
+
+
 def test_installer_keeps_a_stale_tracking_ref_that_retains_an_old_commit(
     tmp_path: Path, local_installer_repositories: dict[str, str]
 ) -> None:
