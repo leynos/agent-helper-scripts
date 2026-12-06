@@ -11,12 +11,14 @@ importing the support module's other contents.
 """
 
 from collections.abc import Iterator
+import sys
 
 import pytest
 
 from gate_runner_test_support import gate_fixture
 from scripting_standards_example_support import (
     COLLECTED_EXAMPLE_MARKERS,
+    COLLECTED_TEST_MODULES,
     EXECUTED_EXAMPLES,
 )
 from vendor_tagged_guides_test_support import vendor_fixture
@@ -37,6 +39,28 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         for item in session.items
         for mark in item.iter_markers("executes_example")
         for identifier in mark.args
+    )
+    COLLECTED_TEST_MODULES.clear()
+    COLLECTED_TEST_MODULES.update(item.module.__name__ for item in session.items)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Fail the run when a collected marker never completed an execution.
+
+    The per-test fixture cannot see a marked test that pytest skips during
+    setup, so this session check compares every collected marker with the
+    session's completed executions. Collection-only runs are exempt.
+    """
+    if session.config.getoption("collectonly"):
+        return
+    missing = COLLECTED_EXAMPLE_MARKERS - set(EXECUTED_EXAMPLES)
+    if not missing:
+        return
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    print(
+        "executes_example markers without a completed execution: "
+        f"{sorted(missing)}",
+        file=sys.stderr,
     )
 
 

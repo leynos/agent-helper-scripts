@@ -2294,12 +2294,19 @@ a selected case declares only the example it runs. `conftest.py` records those
 markers from the items pytest actually collected, and
 `test_scripting_example_markers_match_execution_tests` compares that set with
 the guide's tested identifiers, so a marker on an unused constant declares
-nothing. The autouse `_marked_examples_must_execute` fixture checks each marked
-test's per-test execution slice, so a stale marker or an earlier test's
-execution cannot satisfy it; collection-only runs never reach fixture teardown.
-`tests/test_executes_example_guard.py` uses `pytester` to prove the guard
-errors the run for an unexecuted marker and for a marker satisfied only by an
-earlier test, and that an unused marked constant declares nothing.
+nothing. That comparison skips when a selective run does not collect the
+scripting runtime tests, rather than reporting them as missing; the rest of the
+contract still loads and checks each document. The autouse
+`_marked_examples_must_execute` fixture checks each marked test's per-test
+execution slice, so a stale marker or an earlier test's execution cannot
+satisfy it. The `pytest_sessionfinish` hook then compares every collected
+marker with the completed executions, catching a marked test that pytest
+skipped during setup; collection-only runs are exempt. Both checks look at
+completed executions, not declarations. `tests/test_executes_example_guard.py`
+uses `pytester` to prove the guard errors the run for an unexecuted marker, a
+skipped marker, and a marker satisfied only by an earlier test, that an unused
+marked constant declares nothing, and that a selective contract run skips the
+comparison.
 
 The Rust doctest guide adds a compiler-backed check.
 `tests/test_rust_doctest_dry_guide_examples.py` takes the Section 4.2

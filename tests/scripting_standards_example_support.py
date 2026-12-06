@@ -37,6 +37,11 @@ EXECUTED_EXAMPLES: list[str] = []
 #: a constant that no collected test uses declares nothing.
 COLLECTED_EXAMPLE_MARKERS: set[str] = set()
 
+#: Module names of the tests pytest collected. The contract test uses this to
+#: skip its collection comparison when the scripting runtime tests were not
+#: collected, so a selective run neither fails nor claims coverage.
+COLLECTED_TEST_MODULES: set[str] = set()
+
 
 def _record_executed_example(identifier: str) -> None:
     """Record that ``identifier``'s example behaviour has run."""

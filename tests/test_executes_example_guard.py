@@ -9,20 +9,25 @@ import pytest
 
 from scripting_standards_example_support import (
     COLLECTED_EXAMPLE_MARKERS,
+    COLLECTED_TEST_MODULES,
     EXECUTED_EXAMPLES,
     invoke_example,
 )
 
 CONFTEST_PATH = Path(__file__).with_name("conftest.py")
+CONTRACT_PATH = Path(__file__).with_name("test_tested_example_contract.py")
 
 
 @pytest.fixture(autouse=True)
-def _preserve_collected_markers() -> Iterator[None]:
-    """Restore the outer collection registry after in-process pytester runs."""
-    saved = set(COLLECTED_EXAMPLE_MARKERS)
+def _preserve_collection_state() -> Iterator[None]:
+    """Restore the outer collection registries after pytester runs."""
+    saved_markers = set(COLLECTED_EXAMPLE_MARKERS)
+    saved_modules = set(COLLECTED_TEST_MODULES)
     yield
     COLLECTED_EXAMPLE_MARKERS.clear()
-    COLLECTED_EXAMPLE_MARKERS.update(saved)
+    COLLECTED_EXAMPLE_MARKERS.update(saved_markers)
+    COLLECTED_TEST_MODULES.clear()
+    COLLECTED_TEST_MODULES.update(saved_modules)
 
 
 def _prepare_session(pytester: pytest.Pytester) -> None:
@@ -40,6 +45,7 @@ def _prepare_session(pytester: pytest.Pytester) -> None:
         "real = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(real)\n"
         "pytest_collection_finish = real.pytest_collection_finish\n"
+        "pytest_sessionfinish = real.pytest_sessionfinish\n"
         "_marked_examples_must_execute = real._marked_examples_must_execute\n"
     )
 
@@ -105,6 +111,39 @@ def test_collection_only_does_not_run_the_guard(
     result = pytester.runpytest_inprocess("--collect-only", "-q")
     assert result.ret == pytest.ExitCode.OK
     result.assert_outcomes()
+
+
+def test_a_skipped_marker_fails_the_session(
+    pytester: pytest.Pytester,
+) -> None:
+    """A marked test skipped during setup cannot claim execution coverage."""
+    _prepare_session(pytester)
+    pytester.makepyfile(
+        test_probe=(
+            "import pytest\n\n"
+            "@pytest.mark.skip(reason='probe')\n"
+            "@pytest.mark.executes_example('skipped-example')\n"
+            "def test_skipped():\n"
+            "    pass\n"
+        )
+    )
+    result = pytester.runpytest_inprocess()
+    result.assert_outcomes(skipped=1)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    result.stderr.fnmatch_lines(
+        [
+            "*executes_example markers without a completed execution*"
+            "skipped-example*"
+        ]
+    )
+
+
+def test_the_contract_test_runs_when_selected_alone(
+    pytester: pytest.Pytester,
+) -> None:
+    """A selective contract run skips the collection comparison."""
+    result = pytester.runpytest_subprocess(str(CONTRACT_PATH))
+    result.assert_outcomes(passed=4, skipped=1)
 
 
 def test_a_marked_constant_that_no_test_uses_declares_nothing(

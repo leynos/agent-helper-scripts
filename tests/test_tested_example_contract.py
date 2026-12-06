@@ -17,8 +17,20 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
-from scripting_standards_example_support import COLLECTED_EXAMPLE_MARKERS
+import pytest
+
+from scripting_standards_example_support import (
+    COLLECTED_EXAMPLE_MARKERS,
+    COLLECTED_TEST_MODULES,
+)
 from tested_example_test_support import TestedExample, load_tested_examples
+
+SCRIPTING_TEST_MODULES = frozenset(
+    {
+        "test_scripting_standards_examples",
+        "test_scripting_standards_cyclopts_examples",
+    }
+)
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 DAISYUI_GUIDE_PATH = REPOSITORY_ROOT / "documentation-library" / "daisyui-v5-guide.md"
@@ -125,11 +137,17 @@ def test_scripting_example_markers_match_execution_tests() -> None:
     ``conftest.py`` records the ``executes_example`` markers on the tests
     pytest actually collected, so a marker left on a constant that no test
     uses declares nothing. The autouse ``_marked_examples_must_execute``
-    fixture checks the execution side per test item.
+    fixture checks the execution side per test item. A selective run that does
+    not collect the scripting tests skips this comparison rather than
+    reporting them as missing.
     """
+    if not SCRIPTING_TEST_MODULES <= COLLECTED_TEST_MODULES:
+        pytest.skip(
+            "requires the scripting runtime tests to be collected; "
+            "run this contract test with the scripting example tests"
+        )
     examples = load_tested_examples(SCRIPTING_STANDARDS_PATH)
     tested = {example.identifier for example in examples}
     assert COLLECTED_EXAMPLE_MARKERS == tested, (
-        "collected executes_example markers must cover every tested example; "
-        "run this contract test with the scripting example tests collected"
+        "collected executes_example markers must cover every tested example"
     )
