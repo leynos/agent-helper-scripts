@@ -221,7 +221,12 @@ def _total_order(
     paths: tuple[str, ...],
     ordering: dict[tuple[str, str], tuple[str | None, str]],
 ) -> tuple[tuple[str, ...] | None, str | None]:
-    """Return a total order, or the reason the pair decisions form a cycle."""
+    """Return a total order, or the reason the pair decisions form a cycle.
+
+    The three-or-more guard leaves only two paths here, where a cycle is
+    impossible. Keep the total-order check as a defensive invariant for any
+    future change that admits more paths.
+    """
     wins: dict[str, set[str]] = {path: set() for path in paths}
     for (first, second), (earlier, _reason) in ordering.items():
         loser = second if earlier == first else first

@@ -270,8 +270,8 @@ def test_serials_parse_and_report_in_numeric_order(
     assert positions == sorted(positions)
 
 
-def test_a_mixed_ancestry_cycle_is_ambiguous() -> None:
-    """Ancestry and author-date decisions that form a cycle stay unresolved."""
+def test_mixed_ancestry_three_paths_are_unresolved() -> None:
+    """Three paths require the maintainer decision before ordering runs."""
     evidence = (
         _evidence(0, 84, "alpha", "Alpha", 3),
         _evidence(1, 84, "beta", "Beta", 1),
@@ -285,6 +285,7 @@ def test_a_mixed_ancestry_cycle_is_ambiguous() -> None:
     assert not errors
     assert tie_break.ambiguous is True
     assert tie_break.retain is None
+    assert "three or more" in " ".join(tie_break.reasons)
 
 
 @SETTINGS
@@ -292,8 +293,8 @@ def test_a_mixed_ancestry_cycle_is_ambiguous() -> None:
 def test_mixed_ancestry_graphs_match_the_pairwise_oracle(
     data: st.DataObject,
 ) -> None:
-    """Generated acyclic graphs agree with an independent pairwise oracle."""
-    count = data.draw(st.integers(min_value=2, max_value=4), label="count")
+    """Generated two-path ancestries agree with an independent pairwise oracle."""
+    count = 2
     order = data.draw(st.permutations(range(count)), label="rank order")
     rank = {node: index for index, node in enumerate(order)}
     valid_pairs = [

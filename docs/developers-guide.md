@@ -201,6 +201,12 @@ distinction visible when adding new bootstrap behaviour.
 - `install_helper_script`
   - Installs repository-owned helper executables from the managed checkout into
     `${HOME}/.local/bin`.
+- `install_helper_symlink`
+  - Installs a repository-owned helper as an absolute symlink into
+    `${HOME}/.local/bin`.
+  - Resolves a relative `HELPER_TOOLS_REPO_DIR` before creating the link.
+- `fs_symlink` (from `bootstrap-adapters`)
+  - The guarded `ln -sfn` adapter used by `install_helper_symlink`.
 - `build_selected_tools`
   - Builds the home helper list.
   - Adds `get-ai-tooling` when `WITH_AI_TOOLING=1`.
@@ -209,6 +215,15 @@ distinction visible when adding new bootstrap behaviour.
 - `needs`
   - Returns true when the named command is absent from `PATH`.
   - Used as a lightweight guard: `if needs <cmd>; then ...; fi`.
+
+### `get-python-tooling`
+
+- Installs Python tools with `uv tool install`.
+- Installs the `adr-serial-sweep` symlink with `install_helper_symlink`.
+- Warms the sweep's PEP 723 interpreter and dependencies with
+  `uv run --script ... --help` before installing the launcher.
+- Runs with `set -euo pipefail`, so a failed warm-up or symlink creation fails
+  a direct invocation instead of leaving a broken command visible.
 
 ### `rust-entrypoint-system`
 
