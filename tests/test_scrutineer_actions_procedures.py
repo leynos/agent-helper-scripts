@@ -400,9 +400,19 @@ def _assert_no_status_checkpoint(capture: dict[str, typ.Any]) -> None:
 def _assert_status_transition(capture: dict[str, typ.Any]) -> None:
     """Two bounded calls observe a pending status changing to pass."""
     bundle_dir = typ.cast("Path", capture["bundle_dir"])
-    files = sorted(bundle_dir.glob("status-check-*.tsv"))
+    files = sorted(
+        bundle_dir.glob("status-check-*.tsv"),
+        key=lambda path: path.stat().st_mtime_ns,
+    )
+    calls = sorted(
+        bundle_dir.glob("watch-call-*"),
+        key=lambda path: path.stat().st_mtime_ns,
+    )
 
     assert len(files) >= 2, files
+    assert len(calls) >= 2, calls
+    assert calls[0].name in files[0].name, (files, calls)
+    assert calls[-1].name in files[-1].name, (files, calls)
     assert "pending" in files[0].read_text(encoding="utf-8")
     assert "pass" in files[-1].read_text(encoding="utf-8")
 

@@ -126,6 +126,9 @@ class GhDoubleOptions:
     pr_checks: str = PR_CHECKS_TSV
     pr_checks_sequence: Sequence[str] | None = None
     pr_checks_delay: float = 0.0
+    pr_checks_exit: int = 8
+    pr_checks_stderr: str = ""
+    pr_checks_output: str | None = None
     status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
     run_list: Sequence[dict[str, object]] | None = None
     candidate: dict[str, object] | None = None
@@ -214,6 +217,9 @@ class GhDouble:
         self.pr_checks = settings.pr_checks
         self.pr_checks_sequence = settings.pr_checks_sequence
         self.pr_checks_delay = settings.pr_checks_delay
+        self.pr_checks_exit = settings.pr_checks_exit
+        self.pr_checks_stderr = settings.pr_checks_stderr
+        self.pr_checks_output = settings.pr_checks_output
         self.status_check_rollup = settings.status_check_rollup
         self.run_list = settings.run_list
         self.candidate = settings.candidate
@@ -352,7 +358,12 @@ class GhDouble:
         # the procedure must not gate its parse on that.
         if self.pr_checks_delay:
             time.sleep(self.pr_checks_delay)
-        return (self._next_pr_checks(), "", 8)
+        output = (
+            self.pr_checks_output
+            if self.pr_checks_output is not None
+            else self._next_pr_checks()
+        )
+        return (output, self.pr_checks_stderr, self.pr_checks_exit)
 
     def _handle_run_list(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh run list`` after checking the commit filter and flags."""

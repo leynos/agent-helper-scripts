@@ -1342,11 +1342,20 @@ agent_tools_subagents:
           call_seconds=$remaining_assignment
         fi
         call_deadline=$(( fallback_start + call_seconds ))
+        watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
+        call_tag=$(basename "$watch_call")
         status_last_file="$bundle_dir/status-check.last"
         status_due_file="$bundle_dir/status-check.due"
+        status_backoff_file="$bundle_dir/status-check.backoff"
         refresh_status() {
           [ -n "${pr_number:-}" ] || return 0
-          refresh_seconds=$(( call_deadline - $(date +%s) ))
+          backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+          now=$(date +%s)
+          if [ "$now" -lt "$backoff_until" ]; then
+            : > "$status_due_file"
+            return 1
+          fi
+          refresh_seconds=$(( call_deadline - now ))
           if [ "$refresh_seconds" -gt "$reconcile_timeout_seconds" ]; then
             refresh_seconds=$reconcile_timeout_seconds
           fi
@@ -1354,14 +1363,35 @@ agent_tools_subagents:
             : > "$status_due_file"
             return 1
           fi
+          status_tsv="$bundle_dir/status-check-$call_tag-$(date +%s%N).tsv"
+          status_stderr="$bundle_dir/status-check-$call_tag-$(date +%s%N).stderr"
+          status_error="$bundle_dir/status-check-$call_tag-$(date +%s%N).error"
           refresh_status_code=0
           timeout "${refresh_seconds}s" \
             gh pr checks "$pr_number" --repo "$repo" \
-            > "$bundle_dir/status-check-$(date +%s%N).tsv" 2>&1 \
-            || refresh_status_code=$?
-          if [ "$refresh_status_code" -eq 124 ]; then
+            > "$status_tsv" 2> "$status_stderr" || refresh_status_code=$?
+          if [ "$refresh_status_code" -eq 124 ] \
+            || [ ! -s "$status_tsv" ] \
+            || { [ "$refresh_status_code" -ne 0 ] \
+              && [ "$refresh_status_code" -ne 8 ]; }; then
+            {
+              printf 'status read incomplete: exit=%s\n' "$refresh_status_code"
+              cat "$status_stderr" 2>/dev/null || true
+            } > "$status_error"
             : > "$status_due_file"
-            return 1
+            retry_after=$(sed -n \
+              's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
+              "$status_stderr" 2>/dev/null | head -n 1)
+            if [ -z "$retry_after" ] \
+              && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                "$status_stderr" 2>/dev/null; then
+              retry_after=60
+            fi
+            if [ -n "$retry_after" ]; then
+              printf '%s\n' "$(( $(date +%s) + retry_after ))" \
+                > "$status_backoff_file"
+            fi
+            return 2
           fi
           date +%s > "$status_last_file"
           rm -f "$status_due_file"
@@ -1373,24 +1403,29 @@ agent_tools_subagents:
           || [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
           refresh_status || true
         fi
-        watch_seconds=$(( call_deadline - $(date +%s) ))
-        if [ "$watch_seconds" -gt "$status_checkpoint_seconds" ]; then
-          watch_seconds=$status_checkpoint_seconds
-        fi
-        if [ "$watch_seconds" -lt 1 ]; then watch_seconds=1; fi
-        watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
+        backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+        watch_seconds=0
         watch_status=0
         if [ "$remaining_assignment" -le 0 ] \
           || [ "$call_deadline" -le "$(date +%s)" ]; then
           watch_status=124
+        elif [ "$(date +%s)" -lt "$backoff_until" ]; then
+          watch_status=124
+          printf 'backoff until %s\n' "$backoff_until" > "$watch_call/backoff"
         else
+          watch_seconds=$(( call_deadline - $(date +%s) ))
+          if [ "$watch_seconds" -gt "$status_checkpoint_seconds" ]; then
+            watch_seconds=$status_checkpoint_seconds
+          fi
+          if [ "$watch_seconds" -lt 1 ]; then watch_seconds=1; fi
           timeout "${watch_seconds}s" \
             gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 \
             > "$watch_call/watch.log" 2>&1 || watch_status=$?
         fi
         now=$(date +%s)
         last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
-        if [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
+        if [ "$watch_status" -ne 124 ] \
+          && [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
           refresh_status || true
         fi
         printf '%s %s\n' "$watch_status" "$watch_seconds" \
@@ -1408,11 +1443,16 @@ agent_tools_subagents:
         while the run remains pending. A due refresh runs before the watcher,
         within the remaining call deadline. If it cannot fit, a
         `status-check.due` marker defers it to the start of the next call,
-        before the next watcher. A post-watcher refresh runs only when the
-        status checkpoint has elapsed again and call time remains. Each call
-        writes its own `watch-call-*` directory and points `watch-latest` at
-        it, so a later checkpoint cannot overwrite an earlier watcher log or
-        bound. Treat a
+        before the next watcher. Only exit `0` or `8` with a non-empty
+        `gh pr checks` table counts as a completed read; any other failure
+        preserves a `status-check-<call>-*.error`, leaves `status-check.due`
+        set, and records `status-check.backoff` when the error is a rate limit
+        or names `Retry-After`. A call under an active backoff skips the
+        watcher and records the bounded-call checkpoint. A post-watcher refresh
+        runs only when the watcher did not time out and the status checkpoint
+        has elapsed again. Each call writes its own `watch-call-*` directory
+        and points `watch-latest` at it, so a later checkpoint cannot overwrite
+        an earlier watcher log or bound. Treat a
         `timeout` stop as an observation outcome, not as a workflow failure.
         Leave the run's own status as observed. Reaching a bound stops only the
         local watcher; never cancel the hosted run.
