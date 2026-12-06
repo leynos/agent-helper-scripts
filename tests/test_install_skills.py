@@ -367,12 +367,23 @@ def test_installer_contacts_only_the_managed_repositories(tmp_path: Path) -> Non
     )
 
 
-@pytest.fixture
-def local_installer_repositories(tmp_path: Path) -> dict[str, str]:
-    """Route managed repository URLs to committed local Git fixture trees."""
-    home = tmp_path / "home"
+def build_installer_environment(root: Path) -> dict[str, str]:
+    """Build committed Git fixtures and the environment that routes to them.
+
+    Parameters
+    ----------
+    root : Path
+        Directory that receives `home/`, `fixtures/` and `bin/`.
+
+    Returns
+    -------
+    dict of str to str
+        Process environment whose `git` wrapper routes every managed URL to a
+        local fixture repository and whose HOME is `root/home`.
+    """
+    home = root / "home"
     home.mkdir()
-    fixtures = tmp_path / "fixtures"
+    fixtures = root / "fixtures"
     build_fixtures(fixtures)
     agents = fixtures / "agent-helper-scripts" / "agents"
     agents.mkdir()
@@ -422,7 +433,7 @@ def local_installer_repositories(tmp_path: Path) -> dict[str, str]:
             capture_output=True,
             text=True,
         )
-    bin_dir = tmp_path / "bin"
+    bin_dir = root / "bin"
     bin_dir.mkdir()
     routing = " ".join(
         f"-c {shlex.quote(f'url.{(fixtures / repository).as_uri()}.insteadOf={url}')}"
@@ -432,6 +443,12 @@ def local_installer_repositories(tmp_path: Path) -> dict[str, str]:
     write_script(bin_dir / "git", f'exec /usr/bin/git {routing} "$@"')
     process_env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
     return process_env
+
+
+@pytest.fixture
+def local_installer_repositories(tmp_path: Path) -> dict[str, str]:
+    """Route managed repository URLs to committed local Git fixture trees."""
+    return build_installer_environment(tmp_path)
 
 
 @pytest.mark.parametrize("existing_checkout", [False, True], ids=["fresh", "skills-only"])
@@ -819,3 +836,124 @@ def test_installer_follows_the_current_remote_default_branch(
     assert installed.read_bytes() == (
         checkout / "skills" / "rust-router" / "SKILL.md"
     ).read_bytes()
+
+
+def test_installer_preserves_a_tracking_ref_when_it_refuses_a_rewritten_default(
+    tmp_path: Path, local_installer_repositories: dict[str, str]
+) -> None:
+    """A refused update must not rewrite the clone's origin/main."""
+    env = local_installer_repositories
+    home = tmp_path / "home"
+    checkout = home / "git" / "rust-skill"
+    checkout.parent.mkdir(parents=True)
+    run_git(
+        env,
+        "clone", "--quiet",
+        "https://github.com/leynos/rust-skill.git", str(checkout),
+    )
+    tracking_before = run_git(
+        env, "-C", str(checkout), "rev-parse", "refs/remotes/origin/main"
+    ).stdout.strip()
+    skill = checkout / "skills" / "rust-router" / "SKILL.md"
+    skill.write_text(
+        skill.read_text(encoding="utf-8") + "local work\n", encoding="utf-8"
+    )
+    run_git(
+        env,
+        "-C", str(checkout),
+        "-c", "user.name=Test User",
+        "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", "--all", "-m", "local work",
+    )
+    head_before = run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip()
+    fixture = tmp_path / "fixtures" / "rust-skill"
+    run_git(
+        env,
+        "-C", str(fixture),
+        "-c", "user.name=Test User",
+        "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", "--amend", "-m", "rewritten fixture",
+    )
+    rewritten = run_git(
+        env, "-C", str(fixture), "rev-parse", "HEAD"
+    ).stdout.strip()
+    assert rewritten != tracking_before, "the fixture must rewrite its default branch"
+
+    result = run_installer_in(home, env)
+
+    assert result.returncode != 0, (
+        "install-skills must refuse the unpublished local commit: "
+        f"expected a non-zero exit but got 0; stdout={result.stdout!r}"
+    )
+    assert "tip of a current remote branch" in result.stderr, result.stderr
+    tracking_after = run_git(
+        env, "-C", str(checkout), "rev-parse", "refs/remotes/origin/main"
+    ).stdout.strip()
+    assert tracking_after == tracking_before, (
+        "a refused update must leave the existing tracking ref intact"
+    )
+    head_after = run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip()
+    assert head_after == head_before, "install-skills must leave the local commit in place"
+    assert not (home / ".codex" / "skills" / "rust-router").exists()
+
+
+def test_installer_keeps_a_stale_tracking_ref_that_retains_an_old_commit(
+    tmp_path: Path, local_installer_repositories: dict[str, str]
+) -> None:
+    """A safe update must not drop the only ref retaining an old commit."""
+    env = local_installer_repositories
+    home = tmp_path / "home"
+    checkout = home / "git" / "rust-skill"
+    checkout.parent.mkdir(parents=True)
+    run_git(
+        env,
+        "clone", "--quiet",
+        "https://github.com/leynos/rust-skill.git", str(checkout),
+    )
+    old = run_git(
+        env, "-C", str(checkout), "rev-parse", "refs/remotes/origin/main"
+    ).stdout.strip()
+    fixture = tmp_path / "fixtures" / "rust-skill"
+    marker = fixture / "skills" / "rust-router" / "SKILL.md"
+    marker.write_text(
+        marker.read_text(encoding="utf-8") + "new tip\n", encoding="utf-8"
+    )
+    run_git(env, "-C", str(fixture), "add", "--all")
+    run_git(
+        env,
+        "-C", str(fixture),
+        "-c", "user.name=Test User",
+        "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", "-m", "new tip",
+    )
+    new = run_git(env, "-C", str(fixture), "rev-parse", "HEAD").stdout.strip()
+    run_git(
+        env, "-C", str(checkout), "fetch", "--quiet", "--refmap=", "origin", "main"
+    )
+    run_git(
+        env, "-C", str(checkout), "checkout", "--quiet", "-B", "main", "FETCH_HEAD"
+    )
+    assert run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip() == new
+    assert run_git(
+        env, "-C", str(checkout), "rev-parse", "refs/remotes/origin/main"
+    ).stdout.strip() == old, "the fixture must start with a stale tracking ref"
+
+    result = run_installer_in(home, env)
+
+    assert result.returncode == 0, result.stderr
+    assert run_git(
+        env, "-C", str(checkout), "rev-parse", "refs/remotes/origin/main"
+    ).stdout.strip() == old, (
+        "a safe update must not drop the ref that alone retains the old commit"
+    )
+    assert run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip() == new
+    installed = home / ".codex" / "skills" / "rust-router" / "SKILL.md"
+    assert "new tip" in installed.read_text(encoding="utf-8")

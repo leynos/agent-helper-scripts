@@ -170,7 +170,9 @@ function clone_or_update_repo() {
       local remote_refs default_branch
       remote_refs=$(read_remote_catalogue_refs "${repo_dir}")
       default_branch=$(advertised_default_branch "${remote_refs}")
-      git -C "${repo_dir}" fetch origin "${default_branch}"
+      # Populate FETCH_HEAD without rewriting an existing origin ref; a stale
+      # ref may be the only one retaining a commit the remote has rewritten.
+      git -C "${repo_dir}" fetch --refmap= origin "${default_branch}"
       require_safe_catalogue_update \
         "${repo_dir}" "${default_branch}" "${remote_refs}"
       git -C "${repo_dir}" checkout --quiet -B "${default_branch}" FETCH_HEAD
