@@ -268,6 +268,24 @@ distinction visible when adding new bootstrap behaviour.
 
 ### `install-skills`
 
+- Clones or updates the `rust-skill`, `python-skill`, `rescript-skill` and
+  `typescript-skill` catalogues with sparse checkouts and copies their skills.
+- Moves an existing catalogue checkout to the default branch currently
+  advertised by the remote; a stale local `origin/HEAD` is not trusted.
+- Fetches the default branch into `FETCH_HEAD` without rewriting existing
+  remote-tracking refs, so a stale ref that alone retains an old commit
+  survives a refused update.
+- Refuses a catalogue checkout with uncommitted tracked changes or commits that
+  are neither on the remote default branch nor the tip of a current remote
+  branch, naming the checkout and the remedy.
+- Splits those duties across four internal helpers: `read_remote_catalogue_refs`
+  reads the remote's advertised refs, `advertised_default_branch` resolves the
+  default from that output, `is_remote_branch_tip` decides whether a commit is
+  currently published, and `require_safe_catalogue_update` refuses unsafe
+  checkouts. `tests/test_install_skills_properties.py` exercises the resulting
+  invariant over generated repository states.
+- Uses the existing `~/.agents/skills` directory when present, with
+  `~/.codex/skills` as the fallback. Also copies to `~/.claude/skills`.
 - Reuses the managed helper checkout path when `HELPER_TOOLS_REPO_DIR` is
   exported.
 - Keeps both `skills` and `agents` in the managed checkout's sparse paths,
@@ -407,8 +425,8 @@ clone_or_update_repo <repo_url> <repo_dir> [sparse_set] [repo_branch]
   stripped.
 - `sparse_set`: optional space-separated list of paths to enable with
   `git sparse-checkout set`.
-- `repo_branch`: optional branch name to fetch and reset to; omit to use
-  `origin/HEAD`.
+- `repo_branch`: optional branch name to fetch and reset to; omit to follow the
+  default branch the remote advertises.
 
 Control-flow summary:
 
@@ -416,8 +434,13 @@ Control-flow summary:
   - Run `fetch --depth 1 origin <branch>`.
   - Reset to `FETCH_HEAD`.
 - Existing checkout without `repo_branch`:
-  - Run `fetch origin`.
-  - Reset to `origin/HEAD`.
+  - Read the advertised refs with `ls-remote --symref origin`.
+  - Run `fetch --refmap= origin <default_branch>`, which fills `FETCH_HEAD`
+    without rewriting an existing `origin/<branch>` ref.
+  - Refuse the update when tracked changes exist, or when a local commit is
+    neither on `FETCH_HEAD` nor the tip of a currently advertised remote
+    branch.
+  - Run `checkout -B <default_branch> FETCH_HEAD`.
 - Missing checkout with `repo_branch` and `sparse_set`:
   - Run `git clone --branch <branch> --single-branch --depth 1
     --filter=blob:none --sparse`.
