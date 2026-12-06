@@ -20,9 +20,9 @@ import pytest
 
 from scripting_standards_example_support import (
     example_source,
-    execute_example,
     execute_source,
-    record_executed_example,
+    invoke_example,
+    load_example,
 )
 
 DRY_RUN_SCRIPT_EXAMPLES = ("cyclopts-cli", "reference-script")
@@ -131,13 +131,19 @@ def test_reference_scripts_read_the_version_from_the_environment(
     monkeypatch.setenv("INPUT_VERSION", version)
     outdir = tmp_path / "out"
 
-    namespace = execute_example(
+    namespace = load_example(
         identifier,
         filename=tmp_path / "scripts" / "package.py",
     )
 
-    payload = _run_app_and_parse_json(namespace, [], outdir, capsys)
-    record_executed_example(identifier)
+    payload = invoke_example(
+        identifier,
+        _run_app_and_parse_json,
+        namespace,
+        [],
+        outdir,
+        capsys,
+    )
     assert payload["version"] == version, (
         "the script output must propagate the configured version exactly"
     )
@@ -155,7 +161,7 @@ def test_reference_scripts_accept_cli_version_tokens(
     _clear_input_environment(monkeypatch)
     outdir = tmp_path / "out"
 
-    namespace = execute_example(
+    namespace = load_example(
         identifier,
         filename=tmp_path / "scripts" / "package.py",
     )
@@ -163,8 +169,14 @@ def test_reference_scripts_accept_cli_version_tokens(
     # Cyclopts reserves the bare --version meta flag, so the parameter is
     # addressed with the equals form.
     tokens = ["--bin-name", "demo", f"--version={version}"]
-    payload = _run_app_and_parse_json(namespace, tokens, outdir, capsys)
-    record_executed_example(identifier)
+    payload = invoke_example(
+        identifier,
+        _run_app_and_parse_json,
+        namespace,
+        tokens,
+        outdir,
+        capsys,
+    )
     assert payload["version"] == version, (
         "the script output must propagate the configured version exactly"
     )
@@ -181,7 +193,7 @@ def _load_published_environment_test(
         monkeypatch,
         example_source("reference-script"),
     )
-    return execute_example("pytest-environment")["test_reads_env_and_defaults"]
+    return load_example("pytest-environment")["test_reads_env_and_defaults"]
 
 
 @pytest.mark.executes_example("pytest-environment")
@@ -193,8 +205,13 @@ def test_published_environment_example_accepts_the_reported_version(
     """The shipped environment test passes for the documented happy path."""
     published_test = _load_published_environment_test(monkeypatch, tmp_path)
 
-    published_test(monkeypatch, tmp_path, capsys)
-    record_executed_example("pytest-environment")
+    invoke_example(
+        "pytest-environment",
+        published_test,
+        monkeypatch,
+        tmp_path,
+        capsys,
+    )
 
 
 def test_published_environment_example_rejects_a_different_version(

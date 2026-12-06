@@ -8,6 +8,7 @@ document rather than a copied snippet.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import importlib.util
 import tempfile
 from pathlib import Path
@@ -25,15 +26,19 @@ EXAMPLES = {
 }
 
 #: An append-only log of example identifiers whose behaviour has run in this
-#: test session. A test records an identifier only after invoking the example
-#: under test, and the autouse fixture in ``conftest.py`` compares the slice
-#: added during that test with the ``executes_example`` markers on the item, so
-#: an import, an earlier test, or a repeated parametrization cannot satisfy a
-#: marker by accident.
+#: test session. Only the helpers below append to it, after the invocation they
+#: perform succeeds, and the autouse fixture in ``conftest.py`` compares the
+#: slice added during a test with the ``executes_example`` markers on the item.
+#: A test therefore cannot keep a record after removing the invocation.
 EXECUTED_EXAMPLES: list[str] = []
 
+#: Identifiers declared by the ``executes_example`` markers on the tests that
+#: pytest actually collected. ``conftest.py`` refreshes it after collection, so
+#: a constant that no collected test uses declares nothing.
+COLLECTED_EXAMPLE_MARKERS: set[str] = set()
 
-def record_executed_example(identifier: str) -> None:
+
+def _record_executed_example(identifier: str) -> None:
     """Record that ``identifier``'s example behaviour has run."""
     EXECUTED_EXAMPLES.append(identifier)
 
@@ -73,13 +78,17 @@ def execute_source(
         namespace.update(module.__dict__)
 
 
-def execute_example(
+def load_example(
     identifier: str,
     *,
     filename: Path | None = None,
     extra_globals: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Execute one shipped Python example in an isolated module namespace."""
+    """Load one shipped Python example without recording an execution.
+
+    Use this when the fence only defines a callable that the test invokes
+    afterwards through `invoke_example`.
+    """
     example = EXAMPLES[identifier]
     assert example.reason is None, f"cannot execute illustrative example {identifier!r}"
     assert example.language == "python", (
@@ -99,3 +108,35 @@ def execute_example(
         module_filename=f"{identifier}.py",
     )
     return namespace
+
+
+def execute_example(
+    identifier: str,
+    *,
+    filename: Path | None = None,
+    extra_globals: dict[str, Any] | None = None,
+    also_executes: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Execute an example whose fence runs on import and record the run.
+
+    ``also_executes`` names further examples whose source that import also
+    executes, so their records stay tied to the same invocation.
+    """
+    namespace = load_example(
+        identifier, filename=filename, extra_globals=extra_globals
+    )
+    for executed in (identifier, *also_executes):
+        _record_executed_example(executed)
+    return namespace
+
+
+def invoke_example(
+    identifier: str,
+    function: Callable[..., Any],
+    *args: Any,
+    **kwargs: Any,
+) -> Any:
+    """Invoke an example's callable and record the run only on success."""
+    result = function(*args, **kwargs)
+    _record_executed_example(identifier)
+    return result

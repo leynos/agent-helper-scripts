@@ -2290,16 +2290,16 @@ whose identifier or reason is only whitespace is rejected.
 Scripting tests associate each runtime-tested example with an
 `@pytest.mark.executes_example(<identifier>)` marker, registered in
 `pyproject.toml`. A parametrized test carries the marker on each parameter, so
-a selected case declares only the example it runs.
-`test_scripting_example_markers_match_execution_tests` proves the markers and
-the guide's tested identifiers agree. The autouse
-`_marked_examples_must_execute` fixture in `tests/conftest.py` proves each
-marked test recorded its example during that test, so a stale marker, an import
-without its invocation, or an earlier test's execution cannot satisfy it;
-collection-only runs never reach fixture teardown.
+a selected case declares only the example it runs. `conftest.py` records those
+markers from the items pytest actually collected, and
+`test_scripting_example_markers_match_execution_tests` compares that set with
+the guide's tested identifiers, so a marker on an unused constant declares
+nothing. The autouse `_marked_examples_must_execute` fixture checks each marked
+test's per-test execution slice, so a stale marker or an earlier test's
+execution cannot satisfy it; collection-only runs never reach fixture teardown.
 `tests/test_executes_example_guard.py` uses `pytester` to prove the guard
 errors the run for an unexecuted marker and for a marker satisfied only by an
-earlier test.
+earlier test, and that an unused marked constant declares nothing.
 
 The Rust doctest guide adds a compiler-backed check.
 `tests/test_rust_doctest_dry_guide_examples.py` takes the Section 4.2
@@ -2332,24 +2332,28 @@ fences in `documentation-library/scripting-standards.md`. It builds on
 - `execute_source(...)` — writes extracted source to a temporary module and
   loads it through `importlib`, so examples run from a file-backed module
   rather than a direct `exec`.
-- `execute_example(identifier, ...)` — executes one marked Python fence in an
-  isolated module namespace.
-- `record_executed_example(identifier)` — records that the example's
-  behaviour has run; a test calls it after invoking the example, including when
-  the invocation follows `execute_example`.
-- `EXECUTED_EXAMPLES` — the identifiers recorded so far in the current test
-  session.
+- `load_example(identifier, ...)` — loads one marked Python fence without
+  recording an execution; use it when the fence defines a callable that the
+  test invokes afterwards.
+- `execute_example(identifier, ..., also_executes=())` — executes a fence whose
+  module body is the behaviour, records the run, and records any identifiers in
+  `also_executes` that the same import executes.
+- `invoke_example(identifier, function, ...)` — invokes the example's callable
+  and records the run only when it returns.
+- `EXECUTED_EXAMPLES` — the append-only execution log.
+- `COLLECTED_EXAMPLE_MARKERS` — the `executes_example` identifiers on the
+  collected tests, refreshed by `pytest_collection_finish`.
 
 `execute_example` names the temporary module after the example identifier, so a
 traceback points at that fence; `execute_source` defaults to `example.py` for
 callers that pass their own module, such as the `scripts.package` registration
 in the Cyclopts tests. The caller's `__file__`, `__name__` and extra globals
-are preserved in both cases. Tests call `record_executed_example` only after
-invoking the example's behaviour, and the autouse
+are preserved in both cases. Only the helpers record: `execute_example` records
+after the module body runs, and `invoke_example` records after the callable
+returns, so removing the invocation removes the record. The autouse
 `_marked_examples_must_execute` fixture in `tests/conftest.py` compares the
-per-test delta in `EXECUTED_EXAMPLES` with the item's `executes_example`
-markers, so an import without its invocation fails the test.
-`tests/test_scripting_standards_examples.py` and
+per-test slice of `EXECUTED_EXAMPLES` with the item's `executes_example`
+markers. `tests/test_scripting_standards_examples.py` and
 `tests/test_scripting_standards_cyclopts_examples.py` use these helpers; the
 latter covers the Cyclopts JSON contract and the documented environment test.
 

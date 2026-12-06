@@ -15,11 +15,29 @@ from collections.abc import Iterator
 import pytest
 
 from gate_runner_test_support import gate_fixture
-from scripting_standards_example_support import EXECUTED_EXAMPLES
+from scripting_standards_example_support import (
+    COLLECTED_EXAMPLE_MARKERS,
+    EXECUTED_EXAMPLES,
+)
 from vendor_tagged_guides_test_support import vendor_fixture
 
 pytest_plugins = ("cmd_mox.pytest_plugin", "pytester")
 __all__ = ("gate_fixture", "vendor_fixture")
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Record the example declarations of the tests actually collected.
+
+    The contract test compares this set with the guide, so a marker on a
+    constant that no collected test uses cannot claim coverage.
+    """
+    COLLECTED_EXAMPLE_MARKERS.clear()
+    COLLECTED_EXAMPLE_MARKERS.update(
+        identifier
+        for item in session.items
+        for mark in item.iter_markers("executes_example")
+        for identifier in mark.args
+    )
 
 
 @pytest.fixture(autouse=True)

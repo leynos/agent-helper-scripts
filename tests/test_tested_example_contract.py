@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
+from scripting_standards_example_support import COLLECTED_EXAMPLE_MARKERS
 from tested_example_test_support import TestedExample, load_tested_examples
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -119,31 +120,16 @@ def test_the_rust_doctest_guide_marks_every_rust_fence() -> None:
 
 
 def test_scripting_example_markers_match_execution_tests() -> None:
-    """Every tested marker is claimed by a runtime test and vice versa.
+    """Collected example markers cover every tested scripting identifier.
 
-    This checks the declaration side. The autouse fixture
-    ``_marked_examples_must_execute`` in ``conftest.py`` checks the execution
-    side per test item, so a marker cannot survive after its example stops
-    running.
+    ``conftest.py`` records the ``executes_example`` markers on the tests
+    pytest actually collected, so a marker left on a constant that no test
+    uses declares nothing. The autouse ``_marked_examples_must_execute``
+    fixture checks the execution side per test item.
     """
-    import test_scripting_standards_cyclopts_examples as cyclopts_tests
-    import test_scripting_standards_examples as scripting_tests
-
-    covered = {
-        identifier
-        for module in (cyclopts_tests, scripting_tests)
-        for name, function in vars(module).items()
-        if name.startswith("test_") and callable(function)
-        for mark in getattr(function, "pytestmark", ())
-        if mark.name == "executes_example"
-        for identifier in mark.args
-    }
-    covered.update(
-        identifier
-        for case in cyclopts_tests.VERSION_CASES
-        for mark in case.marks
-        if mark.name == "executes_example"
-        for identifier in mark.args
-    )
     examples = load_tested_examples(SCRIPTING_STANDARDS_PATH)
-    assert covered == {example.identifier for example in examples}
+    tested = {example.identifier for example in examples}
+    assert COLLECTED_EXAMPLE_MARKERS == tested, (
+        "collected executes_example markers must cover every tested example; "
+        "run this contract test with the scripting example tests collected"
+    )

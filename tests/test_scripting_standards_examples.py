@@ -29,7 +29,8 @@ from scripting_standards_example_support import (
     SCRIPTING_STANDARDS_PATH,
     example_source,
     execute_example,
-    record_executed_example,
+    invoke_example,
+    load_example,
 )
 
 PARAMETER_EXAMPLES = {
@@ -218,11 +219,12 @@ def test_shared_catalogue_example_runs_a_registered_git_command(
     ).returns(stdout="a1b2c3\n")
     cmd_mox.replay()
 
-    namespace = execute_example("catalogue-scoped-use")
     # Importing the scoped example executes the catalogue definition written
-    # above, so both shipped fences have now run.
-    record_executed_example("catalogue-scoped-use")
-    record_executed_example("catalogue-definition")
+    # above, so both shipped fences run in this one invocation.
+    namespace = execute_example(
+        "catalogue-scoped-use",
+        also_executes=("catalogue-definition",),
+    )
 
     cmd_mox.verify()
     assert namespace["last_commit"] == "a1b2c3", (
@@ -242,7 +244,6 @@ def test_capture_output_example_returns_the_successful_stdout(
     cmd_mox.replay()
 
     namespace = execute_example("capture-output")
-    record_executed_example("capture-output")
 
     cmd_mox.verify()
     assert namespace["result"].ok, "the successful status command must be ok"
@@ -304,7 +305,6 @@ def test_execution_context_example_runs_with_cwd_environment_and_stdin(
         "execution-context-input",
         filename=tmp_path / "scripts" / "publish.py",
     )
-    record_executed_example("execution-context-input")
 
     cmd_mox.verify()
     author_call = next(
@@ -347,7 +347,6 @@ def test_presence_flag_example_builds_the_expected_argv(cmd_mox: CmdMox) -> None
     cmd_mox.replay()
 
     namespace = execute_example("presence-flags")
-    record_executed_example("presence-flags")
 
     cmd_mox.verify()
     assert namespace["command"].argv == (
@@ -370,7 +369,6 @@ def test_pipeline_example_checks_all_stages_and_returns_final_stdout(
     cmd_mox.replay()
 
     namespace = execute_example("pipeline-results")
-    record_executed_example("pipeline-results")
 
     cmd_mox.verify()
     assert namespace["result"].ok, "both pipeline stages must succeed"
@@ -395,10 +393,11 @@ def test_concurrent_example_runs_bounded_commands_in_submission_order(
 
     cargo = cmd_mox.mock("cargo").times(2).runs(cargo_handler)
     cmd_mox.replay()
-    namespace = execute_example("concurrent-commands")
+    namespace = load_example("concurrent-commands")
 
-    aggregate = asyncio.run(namespace["run_all"]())
-    record_executed_example("concurrent-commands")
+    aggregate = invoke_example(
+        "concurrent-commands", lambda: asyncio.run(namespace["run_all"]())
+    )
 
     cmd_mox.verify()
     assert {tuple(invocation.args) for invocation in cargo.invocations} == {
@@ -519,7 +518,6 @@ def test_observer_example_filters_non_exit_events_and_logs_exit(
     caplog.set_level(logging.INFO)
 
     execute_example("observer-exit")
-    record_executed_example("observer-exit")
 
     cmd_mox.verify()
     records = [record for record in caplog.records if record.msg.startswith("Completed")]
@@ -535,10 +533,14 @@ def test_cmd_mox_happy_path_example_replays_and_verifies(
     cmd_mox: CmdMox, tmp_path: Path
 ) -> None:
     """The published cmd-mox happy-path test runs against the beta2 API."""
-    namespace = execute_example("cmd-mox-tests")
+    namespace = load_example("cmd-mox-tests")
 
-    namespace["test_git_tag_happy_path"](cmd_mox, tmp_path)
-    record_executed_example("cmd-mox-tests")
+    invoke_example(
+        "cmd-mox-tests",
+        namespace["test_git_tag_happy_path"],
+        cmd_mox,
+        tmp_path,
+    )
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
@@ -557,7 +559,11 @@ def test_cmd_mox_spy_example_records_passthrough_arguments(
     cmd_mox: CmdMox, tmp_path: Path
 ) -> None:
     """The published spy example records the real command's single argument."""
-    namespace = execute_example("cmd-mox-spy")
+    namespace = load_example("cmd-mox-spy")
 
-    namespace["test_spy_and_record"](cmd_mox, tmp_path)
-    record_executed_example("cmd-mox-spy")
+    invoke_example(
+        "cmd-mox-spy",
+        namespace["test_spy_and_record"],
+        cmd_mox,
+        tmp_path,
+    )
