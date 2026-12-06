@@ -2,8 +2,9 @@
 
 The fallback publishes a `gh run watch` snippet that refreshes commit statuses
 around each bounded watcher call. These tests execute that snippet against the
-argument-validating `gh` double with a failed read and a rate-limit response, so
-a missing status result cannot be recorded as a completed checkpoint.
+argument-validating `gh` double with failed reads, failing checks, and
+rate-limit responses, so a missing status result cannot be recorded as a
+completed checkpoint and a complete failed-check table is not mistaken for one.
 """
 
 from __future__ import annotations
@@ -89,6 +90,23 @@ def test_failed_status_read_keeps_the_checkpoint_due(tmp_path: Path) -> None:
     assert "HTTP 500" in errors[0].read_text()
 
 
+def test_failed_check_table_is_a_valid_read(tmp_path: Path) -> None:
+    """Exit 1 with a complete table is a failed check, not a read error."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "Makefile gates\tfail\t1m11s\t\t\n",
+            "pr_checks_exit": 1,
+        },
+    )
+
+    assert (bundle / "status-check.last").is_file()
+    assert not (bundle / "status-check.due").exists()
+    assert not list(bundle.glob("status-check-*.error")), (
+        "a complete table with a failing check is a successful read"
+    )
+
+
 def test_rate_limit_backs_off_before_the_watcher(tmp_path: Path) -> None:
     """A rate-limited refresh defers the watcher and retries after backoff."""
     double, bundle = _run_fallback(
@@ -125,3 +143,82 @@ def test_rate_limit_backs_off_before_the_watcher(tmp_path: Path) -> None:
     assert retry.calls("run", "watch"), "the watcher resumes after backoff"
     assert (bundle / "status-check.last").is_file()
     assert not (bundle / "status-check.due").exists()
+
+
+def test_primary_rate_limit_uses_the_reset(tmp_path: Path) -> None:
+    """A primary rate limit backs off until `x-ratelimit-reset`."""
+    reset_at = int(time.time()) + 120
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 8,
+            "pr_checks_stderr": (
+                "HTTP 403: API rate limit exceeded. x-ratelimit-remaining: 0\n"
+                f"x-ratelimit-reset: {reset_at}\n"
+            ),
+        },
+    )
+
+    assert double.calls("run", "watch") == [], (
+        "a primary rate limit must defer the next API call"
+    )
+    assert int((bundle / "status-check.backoff").read_text()) == reset_at
+    watch_dir = Path(
+        (bundle / "watch-latest").read_text(encoding="utf-8").strip()
+    )
+    assert (watch_dir / "backoff").is_file()
+    assert (watch_dir / "watch.bound").read_text().split()[0] == "124"
+
+    before_reset, _ = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "Makefile gates\tpass\t1s\t\t\n",
+            "pr_checks_exit": 8,
+        },
+        bundle=bundle,
+    )
+
+    assert before_reset.calls("pr", "checks") == [], (
+        "the reset must suppress API reads, not only the watcher"
+    )
+    assert before_reset.calls("run", "watch") == []
+    assert not (bundle / "status-check.last").exists()
+
+
+def test_rate_limit_without_reset_blocks_retries(tmp_path: Path) -> None:
+    """A rate limit with no reset or Retry-After stops further API calls."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 8,
+            "pr_checks_stderr": "HTTP 403: API rate limit exceeded.\n",
+        },
+    )
+
+    assert (bundle / "status-check.blocked").is_file()
+    assert not (bundle / "status-check.backoff").exists()
+    errors = list(bundle.glob("status-check-*.error"))
+    assert errors, "the unusable rate-limit response must be preserved"
+    assert "without a usable reset" in errors[0].read_text()
+    watch_dir = Path(
+        (bundle / "watch-latest").read_text(encoding="utf-8").strip()
+    )
+    assert (watch_dir / "blocked").is_file()
+    assert (watch_dir / "watch.bound").read_text().split()[0] == "124"
+
+    blocked, _ = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "Makefile gates\tpass\t1s\t\t\n",
+            "pr_checks_exit": 8,
+        },
+        bundle=bundle,
+    )
+
+    assert blocked.calls("pr", "checks") == [], (
+        "a blocked status read must not spend further API calls"
+    )
+    assert blocked.calls("run", "watch") == []
+    assert (bundle / "status-check.due").is_file()

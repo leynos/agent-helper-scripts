@@ -357,21 +357,23 @@ by the smaller of the runtime's foreground allowance, the remaining assignment
 budget, and `status_checkpoint_seconds` (default 60). A due status refresh runs
 before the watcher, within the remaining call deadline; if it cannot fit, a
 `status-check.due` marker defers it to the start of the next call, before the
-next watcher. Only exit `0` or `8` with a non-empty `gh pr checks` table counts
-as a completed read; any other failure preserves a
-`status-check-<call>-*.error`, leaves `status-check.due` set, and records
-`status-check.backoff` when the error is a rate limit or names `Retry-After`. A
-call under an active backoff skips the watcher and records the bounded-call
-checkpoint. A post-watcher refresh runs only when the watcher did not time out
-and the status checkpoint has elapsed again. If all work is terminal, stop
-rather than restarting the watcher. Each call writes its own `watch-call-*`
-directory, so a later checkpoint cannot overwrite an earlier watcher log or
-bound. Read those statuses no more often than every 60 seconds while pending,
-and use the same observation budget. For mixed checks, keep suite events for
-the covered CI and give the uncovered commit statuses their own bounded refresh
-checkpoints. Respect `Retry-After` and rate-limit reset; do not switch
-transports to bypass backoff. If the wait extends past the deadline, record
-incomplete evidence rather than a pass.
+next watcher. Only exit `0`, `1`, or `8` with a non-empty `gh pr checks` table
+counts as a completed read; exit `1` is a failed check, not a read error. Any
+other failure preserves a `status-check-<call>-*.error`, leaves
+`status-check.due` set, and records `status-check.backoff` from
+`x-ratelimit-reset` or `Retry-After`. If a rate-limit response names neither,
+`status-check.blocked` stops further API calls and the evidence is incomplete.
+A call under an active backoff or block skips the watcher and records the
+bounded-call checkpoint. A post-watcher refresh runs only when the watcher did
+not time out and the status checkpoint has elapsed again. If all work is
+terminal, stop rather than restarting the watcher. Each call writes its own
+`watch-call-*` directory, so a later checkpoint cannot overwrite an earlier
+watcher log or bound. Read those statuses no more often than every 60 seconds
+while pending, and use the same observation budget. For mixed checks, keep
+suite events for the covered CI and give the uncovered commit statuses their
+own bounded refresh checkpoints. Respect `Retry-After` and rate-limit reset; do
+not switch transports to bypass backoff. If the wait extends past the deadline,
+record incomplete evidence rather than a pass.
 
 The fallback preserves the exact run ID, attempt, tested commit, workflow
 event, conclusion, and failure logs. A PR-level suite event is transport
