@@ -11,8 +11,11 @@ shipped Markdown and hand it to a test. Illustrative examples use
 This module is that loader. It reads a Markdown file from disk, by path, and
 returns the fenced examples the contract covers, or raises with a message
 naming the file and line for every violation the contract forbids: an
-executable fence with no marker, a marker with an empty identifier, a
-duplicate identifier within the document, and a fence that is never closed.
+executable fence with no marker, a marker with an empty identifier, an
+illustrative marker without a reason, a duplicate identifier within the
+document, and a fence that is never closed. Tested examples are returned by
+default; ``include_illustrative=True`` also returns illustrative fences, while
+both marker types are always validated.
 
 Executable-language decision
 -----------------------------

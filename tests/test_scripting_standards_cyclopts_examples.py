@@ -19,9 +19,9 @@ from typing import Any
 import pytest
 
 from scripting_standards_example_support import (
+    ExampleExecutionLog,
     example_source,
     execute_source,
-    invoke_example,
     load_example,
 )
 
@@ -123,6 +123,7 @@ def test_reference_scripts_read_the_version_from_the_environment(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """Both reference scripts report the environment version as JSON."""
     identifier, version = case
@@ -136,7 +137,7 @@ def test_reference_scripts_read_the_version_from_the_environment(
         filename=tmp_path / "scripts" / "package.py",
     )
 
-    payload = invoke_example(
+    payload = execution_log.invoke(
         identifier,
         _run_app_and_parse_json,
         namespace,
@@ -155,6 +156,7 @@ def test_reference_scripts_accept_cli_version_tokens(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """Both reference scripts report an explicit version token as JSON."""
     identifier, version = case
@@ -169,7 +171,7 @@ def test_reference_scripts_accept_cli_version_tokens(
     # Cyclopts reserves the bare --version meta flag, so the parameter is
     # addressed with the equals form.
     tokens = ["--bin-name", "demo", f"--version={version}"]
-    payload = invoke_example(
+    payload = execution_log.invoke(
         identifier,
         _run_app_and_parse_json,
         namespace,
@@ -201,11 +203,12 @@ def test_published_environment_example_accepts_the_reported_version(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The shipped environment test passes for the documented happy path."""
     published_test = _load_published_environment_test(monkeypatch, tmp_path)
 
-    invoke_example(
+    execution_log.invoke(
         "pytest-environment",
         published_test,
         monkeypatch,

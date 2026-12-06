@@ -2295,21 +2295,22 @@ markers from the items pytest actually collected, and
 `test_scripting_example_markers_match_execution_tests` compares that set with
 the guide's tested identifiers, so a marker on an unused constant declares
 nothing. That comparison runs only in a full run: a selective invocation (a
-subset of files, a node ID, or a keyword or marker expression) skips it rather
-than judging an incomplete marker set, and a full run whose collection loses a
-scripting runtime module reports that loss. The autouse
-`_marked_examples_must_execute` fixture checks each marked test's per-test
-execution slice, so a stale marker or an earlier test's execution cannot
-satisfy it. The `pytest_sessionfinish` hook then compares every collected
-marker with the identifiers completed by marked tests, catching a marked test
-that pytest skipped during setup even when an unmarked test executed the same
-identifier; collection-only runs are exempt. Both checks look at completed
-marked executions, not declarations or unmarked imports.
+subset of files, a node ID, a keyword or marker expression, a deselection, or a
+last-failed rerun, whose cache may deselect items) skips it rather than judging
+an incomplete marker set, and a full run whose collection loses a scripting
+runtime module reports that loss. The autouse `_marked_examples_must_execute`
+fixture checks each marked test's per-test execution slice, so a stale marker
+or an earlier test's execution cannot satisfy it. The `pytest_sessionfinish`
+hook then compares every collected marked item with the items that completed,
+catching a marked test that pytest skipped during setup even when an unmarked
+test executed the same identifier or a sibling parameter for it ran;
+collection-only runs are exempt. Both checks look at completed marked
+executions, not declarations or unmarked imports.
 `tests/test_executes_example_guard.py` uses `pytester` to prove the guard
 errors the run for an unexecuted marker, a skipped marker, a skipped marker
-with an unmarked execution, and a marker satisfied only by an earlier test;
-that an unused marked constant declares nothing; and that selective and partial
-contract runs skip the comparison.
+with an unmarked execution, a skipped sibling case, and a marker satisfied only
+by an earlier test; that an unused marked constant declares nothing; and that
+selective, last-failed, and partial contract runs skip the comparison.
 
 The Rust doctest guide adds a compiler-backed check.
 `tests/test_rust_doctest_dry_guide_examples.py` takes the Section 4.2
@@ -2345,29 +2346,29 @@ fences in `documentation-library/scripting-standards.md`. It builds on
 - `load_example(identifier, ...)` — loads one marked Python fence without
   recording an execution; use it when the fence defines a callable that the
   test invokes afterwards.
-- `execute_example(identifier, ..., also_executes=())` — executes a fence whose
-  module body is the behaviour, records the run, and records any identifiers in
-  `also_executes` that the same import executes.
-- `invoke_example(identifier, function, ...)` — invokes the example's callable
-  and records the run only when it returns.
-- `EXECUTION_LOG` — the shared `ExampleExecutionLog`, which owns the append-only
-  execution log, the collected marker and module names, and the identifiers
-  completed by marked tests. It exposes `record`, `mark`, `executed_since`,
-  `replace_collection`, `complete_marked`, `missing_completed`, and a
-  `snapshot`/`restore` pair for nested sessions.
+- `ExampleExecutionLog` — owns the append-only execution log, the collected
+  marker, module, and marked-item names, and the items that completed. It
+  exposes `execute` for a fence whose module body is the behaviour, `invoke`
+  for a callable, and `record`, `mark`, `executed_since`, `replace_collection`,
+  `complete_item`, `missing_marked_items`, and a `snapshot`/`restore` pair for
+  nested sessions.
+- `execution_log` — the pytest fixture in `tests/conftest.py` that returns the
+  session's log; `pytest_configure` creates it, so no module-level singleton
+  exists.
 
-`execute_example` names the temporary module after the example identifier, so a
-traceback points at that fence; `execute_source` defaults to `example.py` for
-callers that pass their own module, such as the `scripts.package` registration
-in the Cyclopts tests. The caller's `__file__`, `__name__` and extra globals
-are preserved in both cases. Only the helpers record: `execute_example` records
-after the module body runs, and `invoke_example` records after the callable
-returns, so removing the invocation removes the record. The autouse
-`_marked_examples_must_execute` fixture in `tests/conftest.py` compares the
-per-test slice of `EXECUTION_LOG` with the item's `executes_example` markers.
-`tests/test_scripting_standards_examples.py` and
-`tests/test_scripting_standards_cyclopts_examples.py` use these helpers; the
-latter covers the Cyclopts JSON contract and the documented environment test.
+`execution_log.execute` names the temporary module after the example
+identifier, so a traceback points at that fence; `execute_source` defaults to
+`example.py` for callers that pass their own module, such as the
+`scripts.package` registration in the Cyclopts tests. The caller's `__file__`,
+`__name__` and extra globals are preserved. Only the log records:
+`execution_log.execute` records after the module body runs, and
+`execution_log.invoke` records after the callable returns, so removing the
+invocation removes the record. The autouse `_marked_examples_must_execute`
+fixture in `tests/conftest.py` compares the per-test slice of the log with the
+item's `executes_example` markers. `tests/test_scripting_standards_examples.py`
+and `tests/test_scripting_standards_cyclopts_examples.py` use these helpers;
+the latter covers the Cyclopts JSON contract and the documented environment
+test.
 
 ### Executing the Femtologging example
 
