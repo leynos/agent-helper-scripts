@@ -282,6 +282,47 @@ def _exit_reconciliation(transcript: Transcript, decisions: list[str]) -> int:
     return exit_state.budget_remaining
 
 
+def _success_exit(
+    transcript: Transcript, decisions: list[str]
+) -> tuple[str, ...]:
+    """Reconcile the live state after a successful listener exit.
+
+    Parameters
+    ----------
+    transcript : Transcript
+        One recorded listener call.
+    decisions : list of str
+        Decisions already taken.
+
+    Returns
+    -------
+    tuple of str
+        The complete decision sequence; a terminal live state stops instead
+        of starting another bounded call.
+    """
+    exit_state = transcript.exit_state
+    if exit_state is None:
+        budget = _final_budget(transcript)
+        decisions.append(CONTINUE if budget > 0 else DEADLINE)
+        return tuple(decisions)
+    decisions.append(RECONCILE)
+    previous = (
+        transcript.checkpoints[-1].state
+        if transcript.checkpoints
+        else LiveState(head=transcript.initial_head, base=transcript.initial_base)
+    )
+    if exit_state.head != previous.head or exit_state.base != previous.base:
+        decisions.append(SUPERSEDE)
+    if exit_state.all_terminal:
+        decisions.append(STOP_TERMINAL)
+        return tuple(decisions)
+    if exit_state.rate_limit_seconds > exit_state.budget_remaining:
+        decisions.append(RATE_LIMITED)
+        return tuple(decisions)
+    decisions.append(CONTINUE if exit_state.budget_remaining > 0 else DEADLINE)
+    return tuple(decisions)
+
+
 def _transport_decisions(
     transcript: Transcript, decisions: list[str]
 ) -> tuple[str, ...]:
@@ -315,9 +356,7 @@ def _transport_decisions(
     if transcript.exit_status != 0:
         decisions.append(TRANSPORT_ERROR)
         return tuple(decisions)
-    budget = _final_budget(transcript)
-    decisions.append(CONTINUE if budget > 0 else DEADLINE)
-    return tuple(decisions)
+    return _success_exit(transcript, decisions)
 
 
 def decide(transcript: Transcript) -> tuple[str, ...]:

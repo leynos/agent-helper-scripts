@@ -124,7 +124,7 @@ class GhDoubleOptions:
     """Optional canned responses and failure settings for the doubled `gh`."""
 
     pr_checks: str = PR_CHECKS_TSV
-    pr_checks_sequence: Sequence[str] | None = None
+    pr_checks_sequence: list[str] | None = None
     pr_checks_delay: float = 0.0
     pr_checks_exit: int = 8
     pr_checks_stderr: str = ""

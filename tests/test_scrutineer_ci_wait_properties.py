@@ -131,7 +131,7 @@ def _changed_before_stop(transcript: Transcript) -> bool:
         if _stopped_here(state):
             return False
         expected_head, expected_base = state.head, state.base
-    if transcript.exit_status in (8, 124) and transcript.exit_state is not None:
+    if transcript.exit_status in (0, 8, 124) and transcript.exit_state is not None:
         return (transcript.exit_state.head, transcript.exit_state.base) != (
             expected_head,
             expected_base,

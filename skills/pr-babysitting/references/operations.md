@@ -119,6 +119,9 @@ else
 fi
 
 call_dir=$(mktemp -d "$bundle_dir/stream-call-XXXXXX")
+call_expected_checks="$call_dir/expected-checks.txt"
+cp "$expected_checks_file" "$call_expected_checks" 2>/dev/null \
+  || : > "$call_expected_checks"
 checkpoint=0
 reconcile_failed=0
 reconcile() {
@@ -161,8 +164,13 @@ reconcile() {
   printf 'view=%s checks=%s view_timeout=%s checks_timeout=%s\n' \
     "$view_status" "$checks_status" "$view_timeout" "$checks_timeout" \
     > "$call_dir/reconcile-$checkpoint.status"
+  checks_stderr_file="$call_dir/reconcile-$checkpoint-checks.stderr"
   checkpoint=$(( checkpoint + 1 ))
-  if [ "$view_status" -ne 0 ]; then
+  if [ "$view_status" -ne 0 ] \
+    || { [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 1 ] \
+      && [ "$checks_status" -ne 8 ] && [ "$checks_status" -ne 124 ]; } \
+    || grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+      "$checks_stderr_file" 2>/dev/null; then
     reconcile_failed=1
   fi
 }
@@ -171,7 +179,7 @@ expected_checks_present() {
   latest=$(( checkpoint - 1 ))
   latest_json="$call_dir/reconcile-$latest.json"
   [ -s "$latest_json" ] || return 1
-  [ -s "$expected_checks_file" ] || return 0
+  [ -s "$call_expected_checks" ] || return 0
   while IFS= read -r expected; do
     [ -n "$expected" ] || continue
     jq -e --arg name "$expected" \
@@ -179,7 +187,7 @@ expected_checks_present() {
         .name == $name or .context == $name or .workflowName == $name
       )' \
       "$latest_json" >/dev/null || return 1
-  done < "$expected_checks_file"
+  done < "$call_expected_checks"
   return 0
 }
 
@@ -292,9 +300,11 @@ selected bound. Each reconciliation reads the complete `statusCheckRollup` from
 different providers and optional failures remain visible. If
 `$bundle_dir/expected-checks.txt` is non-empty, every named check or context
 must appear before the set can be terminal. Each read is bounded by
-`reconcile_timeout_seconds` and the remaining call deadline; a failed or
-timed-out `gh pr view` records `observation-error`, and a changed head or base
-records `superseded`, never `terminal`.
+`reconcile_timeout_seconds` and the remaining call deadline. A failed or
+timed-out `gh pr view` records `observation-error`, as does a `gh pr checks`
+exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
+standard error. A `124` is the bounded read itself, not a transport failure. A
+changed head or base records `superseded`, never `terminal`.
 
 The observer polls only local log files between GitHub reads; the independent
 status checkpoint is the only periodic API read. Each call writes its own
@@ -352,7 +362,10 @@ Use the scrutineer's published Actions monitoring procedure in
 not apply, and to capture run and attempt evidence after a stream event. That
 procedure resolves candidates, verifies every run identity, watches with
 `gh run watch --exit-status`, snapshots the observed attempt, and captures
-private failure logs.
+private failure logs. When a pull request has no candidate Actions run, it
+observes the uncovered commit statuses directly on the same bounded schedule,
+without a watcher, and stops at the assignment deadline or when the table has
+no pending row.
 
 Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment

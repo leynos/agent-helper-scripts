@@ -335,6 +335,15 @@ _TRANSCRIPT_CASES = (
         (RECONCILE, RATE_LIMITED),
         id="rate-limit-before-status-refresh",
     ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state()),),
+            exit_status=0,
+            exit_state=_state(checks=(_check(),)),
+        ),
+        (RECONCILE, RECONCILE, STOP_TERMINAL),
+        id="successful-exit-reconciles-terminal-state",
+    ),
 )
 
 

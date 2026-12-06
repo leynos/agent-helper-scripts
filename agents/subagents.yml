@@ -1021,6 +1021,9 @@ agent_tools_subagents:
         fi
 
         call_dir=$(mktemp -d "$bundle_dir/stream-call-XXXXXX")
+        call_expected_checks="$call_dir/expected-checks.txt"
+        cp "$expected_checks_file" "$call_expected_checks" 2>/dev/null \
+          || : > "$call_expected_checks"
         checkpoint=0
         reconcile_failed=0
         reconcile() {
@@ -1063,8 +1066,13 @@ agent_tools_subagents:
           printf 'view=%s checks=%s view_timeout=%s checks_timeout=%s\n' \
             "$view_status" "$checks_status" "$view_timeout" "$checks_timeout" \
             > "$call_dir/reconcile-$checkpoint.status"
+          checks_stderr_file="$call_dir/reconcile-$checkpoint-checks.stderr"
           checkpoint=$(( checkpoint + 1 ))
-          if [ "$view_status" -ne 0 ]; then
+          if [ "$view_status" -ne 0 ] \
+            || { [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 1 ] \
+              && [ "$checks_status" -ne 8 ] && [ "$checks_status" -ne 124 ]; } \
+            || grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              "$checks_stderr_file" 2>/dev/null; then
             reconcile_failed=1
           fi
         }
@@ -1073,7 +1081,7 @@ agent_tools_subagents:
           latest=$(( checkpoint - 1 ))
           latest_json="$call_dir/reconcile-$latest.json"
           [ -s "$latest_json" ] || return 1
-          [ -s "$expected_checks_file" ] || return 0
+          [ -s "$call_expected_checks" ] || return 0
           while IFS= read -r expected; do
             [ -n "$expected" ] || continue
             jq -e --arg name "$expected" \
@@ -1081,7 +1089,7 @@ agent_tools_subagents:
                 .name == $name or .context == $name or .workflowName == $name
               )' \
               "$latest_json" >/dev/null || return 1
-          done < "$expected_checks_file"
+          done < "$call_expected_checks"
           return 0
         }
 
@@ -1194,8 +1202,11 @@ agent_tools_subagents:
         `statusCheckRollup` from `gh pr view`, not the deduplicated
         `gh pr checks` view; when `expected-checks.txt` is non-empty, every
         named check or context must appear before the set is terminal. A
-        failed or timed-out PR read records `observation-error`; a changed head
-        or base records `superseded`; neither is a terminal stop. Each read is
+        failed or timed-out PR read records `observation-error`; so does a
+        `gh pr checks` exit other than `0`, `1`, `8`, or `124`, or a rate-limit
+        response named on its standard error. A `124` is the bounded read
+        itself, not a transport failure. A changed head or base records
+        `superseded`; neither is a terminal stop. Each read is
         bounded by `reconcile_timeout_seconds` and the remaining call
         deadline, and `wait "$listen_pid" || stream_status=$?` preserves the
         listener status under `set -e`. The snippet reconciles after every
@@ -1262,6 +1273,114 @@ agent_tools_subagents:
         grep -vE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
           | cut -f1 > "$bundle_dir/non-actions-checks.txt" || true
         ```
+
+      - A pull request whose checks are all non-Actions has no candidate run
+        to watch. Observe its uncovered commit statuses directly on the same
+        bounded schedule, without a watcher, and stop at the assignment
+        deadline. Apply the same due, backoff, block, and evidence rules:
+
+        ```bash
+        # Status-only pull requests have no Actions run to watch.
+        status_only_start=$(date +%s)
+        execution_allowance_seconds=${execution_allowance_seconds:-1800}
+        status_checkpoint_seconds=${status_checkpoint_seconds:-60}
+        reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
+        status_last_file="$bundle_dir/status-check.last"
+        status_due_file="$bundle_dir/status-check.due"
+        status_backoff_file="$bundle_dir/status-check.backoff"
+        status_blocked_file="$bundle_dir/status-check.blocked"
+        status_deferred_file="$bundle_dir/status-check.deferred"
+        status_only_seconds=$(( deadline_epoch - status_only_start ))
+        if [ "$status_only_seconds" -gt "$execution_allowance_seconds" ]; then
+          status_only_seconds=$execution_allowance_seconds
+        fi
+        if [ "$status_only_seconds" -gt 1800 ]; then status_only_seconds=1800; fi
+        status_only_deadline=$(( status_only_start + status_only_seconds ))
+        status_only_reads=0
+        while [ "$(date +%s)" -lt "$status_only_deadline" ]; do
+          now=$(date +%s)
+          if [ -f "$status_blocked_file" ]; then
+            printf 'blocked: status read needs a reset\n' \
+              > "$status_deferred_file"
+            break
+          fi
+          backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+          if [ "$now" -lt "$backoff_until" ]; then
+            printf 'backoff until %s\n' "$backoff_until" \
+              > "$status_deferred_file"
+            sleep_for=$(( backoff_until - now ))
+            remaining=$(( status_only_deadline - now ))
+            if [ "$sleep_for" -gt "$remaining" ]; then sleep_for=$remaining; fi
+            if [ "$sleep_for" -gt 0 ]; then sleep "$sleep_for"; fi
+            continue
+          fi
+          refresh_seconds=$(( status_only_deadline - now ))
+          if [ "$refresh_seconds" -gt "$reconcile_timeout_seconds" ]; then
+            refresh_seconds=$reconcile_timeout_seconds
+          fi
+          if [ "$refresh_seconds" -le 0 ]; then break; fi
+          status_tsv="$bundle_dir/status-check-status-only-$(date +%s%N).tsv"
+          status_stderr="$bundle_dir/status-check-status-only-$(date +%s%N).stderr"
+          status_error="$bundle_dir/status-check-status-only-$(date +%s%N).error"
+          refresh_status_code=0
+          timeout "${refresh_seconds}s" \
+            gh pr checks "$pr_number" --repo "$repo" \
+            > "$status_tsv" 2> "$status_stderr" || refresh_status_code=$?
+          status_only_reads=$(( status_only_reads + 1 ))
+          if [ "$refresh_status_code" -eq 124 ] \
+            || [ ! -s "$status_tsv" ] \
+            || { [ "$refresh_status_code" -ne 0 ] \
+              && [ "$refresh_status_code" -ne 1 ] \
+              && [ "$refresh_status_code" -ne 8 ]; }; then
+            {
+              printf 'status read incomplete: exit=%s\n' "$refresh_status_code"
+              cat "$status_stderr" 2>/dev/null || true
+            } > "$status_error"
+            : > "$status_due_file"
+            retry_after=$(sed -n \
+              's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
+              "$status_stderr" 2>/dev/null | head -n 1)
+            reset_at=$(sed -n \
+              's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
+              "$status_stderr" 2>/dev/null | head -n 1)
+            now=$(date +%s)
+            if [ -n "$reset_at" ] && [ "$reset_at" -gt "$now" ]; then
+              printf '%s\n' "$reset_at" > "$status_backoff_file"
+            elif [ -n "$retry_after" ]; then
+              printf '%s\n' "$(( now + retry_after ))" \
+                > "$status_backoff_file"
+            elif grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              "$status_stderr" 2>/dev/null; then
+              : > "$status_blocked_file"
+              printf 'blocked: status read needs a reset\n' \
+                > "$status_deferred_file"
+              printf '\nrate limited without a usable reset\n' \
+                >> "$status_error"
+            fi
+            if [ -f "$status_blocked_file" ]; then break; fi
+          else
+            date +%s > "$status_last_file"
+            rm -f "$status_due_file" "$status_deferred_file"
+            if ! grep -qiE 'pending|in_progress|queued' "$status_tsv"; then
+              break
+            fi
+          fi
+          now=$(date +%s)
+          sleep_for=$(( status_only_deadline - now ))
+          if [ "$sleep_for" -gt "$status_checkpoint_seconds" ]; then
+            sleep_for=$status_checkpoint_seconds
+          fi
+          if [ "$sleep_for" -gt 0 ]; then sleep "$sleep_for"; fi
+        done
+        printf 'reads=%s elapsed=%s end=%s\n' "$status_only_reads" \
+          "$(( $(date +%s) - status_only_start ))" "$(date +%s)" \
+          > "$bundle_dir/status-only.bound"
+        ```
+
+        Record every read's TSV, stderr, and error in the bundle. Stop when
+        the table has no pending, in-progress, or queued row, when a block is
+        unresolved, or at the deadline; never request during an active backoff
+        or block. An empty candidate run list is not success.
 
       - For an explicit commit, resolve candidates by exact commit instead.
         This resolution stays authoritative for commit-scoped assignments.
@@ -1353,6 +1472,7 @@ agent_tools_subagents:
         status_due_file="$bundle_dir/status-check.due"
         status_backoff_file="$bundle_dir/status-check.backoff"
         status_blocked_file="$bundle_dir/status-check.blocked"
+        status_deferred_file="$bundle_dir/status-check.deferred"
         refresh_status() {
           [ -n "${pr_number:-}" ] || return 0
           if [ -f "$status_blocked_file" ]; then
@@ -1420,17 +1540,19 @@ agent_tools_subagents:
           || [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
           refresh_status || true
         fi
-        backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
-        status_deferred_file="$bundle_dir/status-check.deferred"
-        if [ -f "$status_blocked_file" ]; then
-          printf 'blocked: status read needs a reset\n' \
-            > "$status_deferred_file"
-        elif [ "$(date +%s)" -lt "$backoff_until" ]; then
-          printf 'backoff until %s\n' "$backoff_until" \
-            > "$status_deferred_file"
-        else
-          rm -f "$status_deferred_file"
-        fi
+        write_deferral() {
+          backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+          if [ -f "$status_blocked_file" ]; then
+            printf 'blocked: status read needs a reset\n' \
+              > "$status_deferred_file"
+          elif [ "$(date +%s)" -lt "$backoff_until" ]; then
+            printf 'backoff until %s\n' "$backoff_until" \
+              > "$status_deferred_file"
+          else
+            rm -f "$status_deferred_file"
+          fi
+        }
+        write_deferral
         watch_seconds=0
         watch_status=0
         if [ "$remaining_assignment" -le 0 ] \
@@ -1459,6 +1581,7 @@ agent_tools_subagents:
           && [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
           refresh_status || true
         fi
+        write_deferral
         printf '%s %s\n' "$watch_status" "$watch_seconds" \
           > "$watch_call/watch.bound"
         printf '%s\n' "$watch_call" > "$bundle_dir/watch-latest"

@@ -44,6 +44,7 @@ def _run_fallback(
     bundle: Path | None = None,
     budget: int = 300,
     snippets: typ.Sequence[str] = ("gh run watch",),
+    bindings: str = "",
 ) -> tuple[GhDouble, Path]:
     """Run the selected published fallback snippets once, in order."""
     assignment = Assignment()
@@ -63,7 +64,8 @@ def _run_fallback(
         assert shim_dir is not None, "cmd-mox must expose its shim directory"
         assert_gh_is_doubled(environment, shim_dir)
         run_script(
-            preamble(assignment, deadline_offset=budget)
+            bindings
+            + preamble(assignment, deadline_offset=budget)
             + "\n".join(snippet_containing(name) for name in snippets),
             bundle_dir=bundle,
             environment=environment,
@@ -247,3 +249,41 @@ def test_rate_limit_without_reset_blocks_retries(tmp_path: Path) -> None:
     )
     assert blocked.calls("run", "watch") == []
     assert (bundle / "status-check.due").is_file()
+
+def test_status_only_refresh_observes_pending_statuses(tmp_path: Path) -> None:
+    """A PR with no candidate run reads commit statuses on a bounded schedule."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_sequence": [
+                "legacy-status\tpending\t0\t\t\n",
+                "legacy-status\tpass\t1s\t\t\n",
+            ],
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert len(double.calls("pr", "checks")) == 2
+    assert (bundle / "status-check.last").is_file()
+    assert "reads=2" in (bundle / "status-only.bound").read_text()
+
+
+def test_status_only_refresh_stops_on_a_block(tmp_path: Path) -> None:
+    """An unresolved block ends a status-only refresh without another read."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 8,
+            "pr_checks_stderr": "HTTP 403: API rate limit exceeded.\n",
+        },
+        budget=30,
+        snippets=("Status-only pull requests",),
+    )
+
+    assert len(double.calls("pr", "checks")) == 1
+    assert (bundle / "status-check.blocked").is_file()
+    assert (bundle / "status-check.deferred").is_file()
+    assert (bundle / "status-only.bound").read_text().startswith("reads=1")
