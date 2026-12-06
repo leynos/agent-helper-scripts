@@ -359,11 +359,41 @@ def _assert_watch_bound(capture: dict[str, typ.Any], seconds: int) -> None:
 
 @then("the commit-status checkpoint is refreshed")
 def _assert_status_checkpoint(capture: dict[str, typ.Any]) -> None:
-    """The fallback reads `gh pr checks` after each bounded watcher call."""
+    """The fallback reads `gh pr checks` around each bounded watcher call."""
     bundle_dir = typ.cast("Path", capture["bundle_dir"])
     files = list(bundle_dir.glob("status-check-*.tsv"))
 
-    assert files, "the fallback must refresh commit statuses after the watch"
+    assert files, "the fallback must refresh commit statuses around the watch"
+
+
+@then("the commit-status checkpoint precedes the watcher")
+def _assert_status_precedes_watch(capture: dict[str, typ.Any]) -> None:
+    """A due status refresh must run before the watcher, not after it."""
+    double = typ.cast(GhDouble, capture["double"])
+    invocations = double.invocations
+    checks_index = next(
+        (
+            index
+            for index, args in enumerate(invocations)
+            if tuple(args[:2]) == ("pr", "checks")
+        ),
+        None,
+    )
+    watch_index = next(
+        (
+            index
+            for index, args in enumerate(invocations)
+            if tuple(args[:2]) == ("run", "watch")
+        ),
+        None,
+    )
+
+    assert checks_index is not None, invocations
+    assert watch_index is not None, invocations
+    assert checks_index < watch_index, (
+        "the due status checkpoint must be read before the watcher, got "
+        f"{invocations}"
+    )
 
 
 @then("the fallback calls stayed within the execution allowance")

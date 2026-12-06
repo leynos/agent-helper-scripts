@@ -73,7 +73,15 @@ case "$1 $2" in
     if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
       pending=1
     fi
-    if [ "${FAKE_STATUS_CONTEXT_PENDING:-0}" = 1 ]; then
+    if [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ]; then
+      if [ "$count" -eq 1 ]; then
+        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
+"state":"EXPECTED"}]'
+      else
+        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
+"state":"SUCCESS"}]'
+      fi
+    elif [ "${FAKE_STATUS_CONTEXT_PENDING:-0}" = 1 ]; then
       if [ "$count" -eq 1 ]; then
         rollup='[{"__typename":"StatusContext","context":"legacy-status",\
 "state":"PENDING"}]'
@@ -112,6 +120,9 @@ case "$1 $2" in
     if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
       pending=1
     fi
+    if [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      pending=1
+    fi
     if [ "${FAKE_STATUS_CONTEXT_PENDING:-0}" = 1 ] && [ "$count" -eq 1 ]; then
       pending=1
     fi
@@ -132,10 +143,11 @@ case "$1 $2" in
       printf '%s\\n' "${FAKE_NOTICE:-}" >&2
       exit "$FAKE_LISTEN_EXIT"
     fi
+    sleeper=''
+    trap 'kill "${sleeper:-}" 2>/dev/null || true; printf terminated > "$FAKE_DIR/listener-terminated"; exit 143' TERM
     printf '%s\\n' "${FAKE_NOTICE:-}" >&2
     sleep 30 &
     sleeper=$!
-    trap 'kill "$sleeper" 2>/dev/null; printf terminated > "$FAKE_DIR/listener-terminated"; exit 143' TERM
     wait "$sleeper"
     ;;
   *)
@@ -155,6 +167,7 @@ class ObserverOptions:
     always_pending: bool = False
     duplicate_pending: bool = False
     status_context_pending: bool = False
+    status_context_expected: bool = False
     head_change: bool = False
     view_fail: bool = False
     view_stall: bool = False
@@ -210,6 +223,9 @@ def _environment(
             "FAKE_DUPLICATE_PENDING": "1" if options.duplicate_pending else "0",
             "FAKE_STATUS_CONTEXT_PENDING": (
                 "1" if options.status_context_pending else "0"
+            ),
+            "FAKE_STATUS_CONTEXT_EXPECTED": (
+                "1" if options.status_context_expected else "0"
             ),
             "FAKE_HEAD_CHANGE": "1" if options.head_change else "0",
             "FAKE_VIEW_FAIL": "1" if options.view_fail else "0",
@@ -351,6 +367,23 @@ def test_status_context_transition_ends_the_wait(tmp_path: Path) -> None:
     _assert_stop(tmp_path, outcome, reason="terminal")
     call = _latest_call(outcome.bundle)
     assert "PENDING" in (call / "reconcile-0.json").read_text()
+    assert "SUCCESS" in (call / "reconcile-1.json").read_text()
+
+
+def test_expected_status_context_stays_pending(tmp_path: Path) -> None:
+    """An EXPECTED commit status is pending, not a terminal success."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            status_context_expected=True,
+            status_checkpoint=1,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "EXPECTED" in (call / "reconcile-0.json").read_text()
     assert "SUCCESS" in (call / "reconcile-1.json").read_text()
 
 

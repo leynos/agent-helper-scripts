@@ -673,7 +673,10 @@ agent_tools_subagents:
         the foreground in this active turn. Never start background or
         detached monitoring, or work intended to survive a session restart;
         this rule applies even if an assignment brief suggests otherwise.
-        Do not hand off, return, end the turn, or go idle while your own
+        A listener started as a child of one foreground observer call, which
+        that call reads, stops, and joins before it returns, is part of the
+        foreground call rather than detached monitoring. Do not hand off,
+        return, end the turn, or go idle while your own
         monitoring remains pending. Make bounded foreground calls, inspect
         the returned state, and repeat until the completion condition is met.
         If the stated deadline arrives first, stop polling and report every
@@ -991,6 +994,7 @@ agent_tools_subagents:
         elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
           call_seconds=$remaining_assignment
         fi
+        if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi
         call_deadline=$(( call_start + call_seconds ))
         if [ "$call_seconds" -gt 0 ]; then
           url_timeout=$call_seconds
@@ -1089,7 +1093,8 @@ agent_tools_subagents:
             (.statusCheckRollup | length) > 0
             and ([.statusCheckRollup[] | select(
               (.__typename == "CheckRun" and .status != "COMPLETED")
-              or (.__typename == "StatusContext" and .state == "PENDING")
+              or (.__typename == "StatusContext"
+                and (.state == "PENDING" or .state == "EXPECTED"))
             )] | length == 0)
           ' "$latest_json" >/dev/null || return 1
           expected_checks_present
@@ -1416,6 +1421,16 @@ agent_tools_subagents:
           refresh_status || true
         fi
         backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+        status_deferred_file="$bundle_dir/status-check.deferred"
+        if [ -f "$status_blocked_file" ]; then
+          printf 'blocked: status read needs a reset\n' \
+            > "$status_deferred_file"
+        elif [ "$(date +%s)" -lt "$backoff_until" ]; then
+          printf 'backoff until %s\n' "$backoff_until" \
+            > "$status_deferred_file"
+        else
+          rm -f "$status_deferred_file"
+        fi
         watch_seconds=0
         watch_status=0
         if [ "$remaining_assignment" -le 0 ] \
@@ -1467,7 +1482,13 @@ agent_tools_subagents:
         `Retry-After`; when a rate-limit response names neither,
         `status-check.blocked` stops further API calls and the evidence is
         incomplete. A call under an active backoff or block skips the watcher
-        and records the bounded-call checkpoint. A post-watcher refresh runs
+        and records the bounded-call checkpoint; it also writes
+        `status-check.deferred`, which defers the attempt snapshot, latest-
+        attempt recheck, and failure-log read so no further GitHub request is
+        made until the backoff expires or a reset is available. Those deferred
+        reads record `view.deferred`, `recheck.deferred`, or
+        `failed-log.deferred` and leave the evidence incomplete. A
+        post-watcher refresh runs
         only when the watcher did not time out and the status checkpoint has
         elapsed again. Each call writes its own `watch-call-*` directory
         and points `watch-latest` at it, so a later checkpoint cannot overwrite
@@ -1479,31 +1500,51 @@ agent_tools_subagents:
         A watcher exit code alone is not a workflow verdict: authentication,
         network, or API errors can also stop the watcher. After the watcher
         stops, on every exit — success, failure, or `deadline-reached` —
-        capture an attempt-specific final snapshot:
+        capture an attempt-specific final snapshot, unless
+        `status-check.deferred` records an active backoff or unresolved block:
 
         ```bash
         view_status=0
-        gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
-          --json status,conclusion,headSha,attempt,jobs,url \
-          > "$bundle_dir/run.json" 2> "$bundle_dir/view.stderr" \
-          || view_status=$?
+        deferred_file="$bundle_dir/status-check.deferred"
+        if [ -f "$deferred_file" ]; then
+          {
+            printf 'snapshot deferred: '
+            cat "$deferred_file" 2>/dev/null || true
+          } > "$bundle_dir/view.deferred"
+        else
+          gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
+            --json status,conclusion,headSha,attempt,jobs,url \
+            > "$bundle_dir/run.json" 2> "$bundle_dir/view.stderr" \
+            || view_status=$?
+        fi
         ```
 
       - Recheck the latest attempt and candidate identity before hand-off.
         `gh run watch` does not pin an attempt, and a stream event does not
-        identify one. If a rerun or rewritten PR
+        identify one. While `status-check.deferred` records an active backoff
+        or unresolved block, skip the read and record `recheck.deferred`; the
+        evidence stays incomplete. If a rerun or rewritten PR
         changes that identity, retain the old evidence and report it as stale
         or superseded; do not silently transfer its verdict to the new one:
 
         ```bash
         recheck_status=0
-        gh run view "$run_id" --repo "$repo" \
-          --json attempt,status,conclusion,headSha \
-          > "$bundle_dir/recheck.json" 2> "$bundle_dir/recheck.stderr" \
-          || recheck_status=$?
-        latest_attempt=$(jq -r '.attempt // 0' \
-          "$bundle_dir/recheck.json" 2>/dev/null) || latest_attempt=0
-        if [ "$latest_attempt" != "$attempt" ]; then
+        latest_attempt=""
+        deferred_file="$bundle_dir/status-check.deferred"
+        if [ -f "$deferred_file" ]; then
+          {
+            printf 'recheck deferred: '
+            cat "$deferred_file" 2>/dev/null || true
+          } > "$bundle_dir/recheck.deferred"
+        else
+          gh run view "$run_id" --repo "$repo" \
+            --json attempt,status,conclusion,headSha \
+            > "$bundle_dir/recheck.json" 2> "$bundle_dir/recheck.stderr" \
+            || recheck_status=$?
+          latest_attempt=$(jq -r '.attempt // 0' \
+            "$bundle_dir/recheck.json" 2>/dev/null) || latest_attempt=0
+        fi
+        if [ -n "$latest_attempt" ] && [ "$latest_attempt" != "$attempt" ]; then
           printf 'superseded: latest attempt %s, evidence is attempt %s\n' \
             "$latest_attempt" "$attempt" > "$bundle_dir/attempt.superseded"
         fi
@@ -1534,17 +1575,26 @@ agent_tools_subagents:
         Gate it on the run's own outcome instead, read from the `run.json`
         already captured rather than from a second API call: retrieve the
         failed-step log only when `status` is `completed` and `conclusion` is
-        not `success`. A successful, still-pending, missing, or inaccessible
-        run must be left without failure-log artefacts, and the reason
-        recorded in `failed-log.omitted` so the omission is self-describing:
+        not `success`. While `status-check.deferred` records an active backoff
+        or unresolved block, make no log request and record
+        `failed-log.deferred`. A successful, still-pending, missing, or
+        inaccessible run must be left without failure-log artefacts, and the
+        reason recorded in `failed-log.omitted` so the omission is
+        self-describing:
 
         ```bash
         logs_status=0
+        deferred_file="$bundle_dir/status-check.deferred"
         run_status=$(jq -r '.status // "unknown"' "$bundle_dir/run.json" \
           2>/dev/null) || run_status=unknown
         run_conclusion=$(jq -r '.conclusion // "unknown"' \
           "$bundle_dir/run.json" 2>/dev/null) || run_conclusion=unknown
-        if [ "$run_status" = "completed" ] \
+        if [ -f "$deferred_file" ]; then
+          {
+            printf 'failure-log retrieval deferred: '
+            cat "$deferred_file" 2>/dev/null || true
+          } > "$bundle_dir/failed-log.deferred"
+        elif [ "$run_status" = "completed" ] \
           && [ "$run_conclusion" != "success" ]; then
           gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
             --log-failed > "$bundle_dir/failed.log" \

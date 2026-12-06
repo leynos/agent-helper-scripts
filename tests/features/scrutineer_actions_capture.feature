@@ -80,6 +80,7 @@ Feature: Scrutineer captures GitHub Actions evidence
     Then the watcher status is recorded as 124
     And the watcher bound is at most 5 seconds
     And the commit-status checkpoint is refreshed
+    And the commit-status checkpoint precedes the watcher
 
   Scenario: A stalled fallback status refresh is bounded
     Given a run that completed with conclusion "failure"

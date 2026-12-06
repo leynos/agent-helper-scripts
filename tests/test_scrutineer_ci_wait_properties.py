@@ -75,11 +75,44 @@ _TRANSCRIPTS = st.builds(
         st.sampled_from(["preview-unavailable", "network"]),
     ),
 )
-
-
-def _first_eligible(transcript: Transcript) -> bool:
-    """Return whether the first checkpoint is eligible for the stream path."""
-    return bool(transcript.checkpoints) and eligible(transcript.checkpoints[0].state)
+#: States whose first checkpoint always selects the stream path, so properties
+#: about eligible streams do not spend their example budget on early returns.
+_ELIGIBLE_LIVE_STATES = st.builds(
+    LiveState,
+    head=st.text(max_size=8),
+    base=st.text(max_size=8),
+    checks=_CHECKS,
+    github_com=st.just(True),
+    gh_version=st.just((2, 105, 0)),
+    preview_enabled=st.just(True),
+    live_output=st.just(True),
+    can_interrupt_listener=st.just(True),
+    standalone_run=st.just(False),
+    commit_status_pending=st.booleans(),
+    budget_remaining=st.integers(min_value=-5, max_value=600),
+    rate_limit_seconds=st.integers(min_value=0, max_value=600),
+)
+_ELIGIBLE_CHECKPOINTS = st.builds(
+    Checkpoint,
+    kind=st.sampled_from(["attach", "event"]),
+    state=_ELIGIBLE_LIVE_STATES,
+    at_seconds=st.integers(min_value=0, max_value=300),
+)
+_ELIGIBLE_TRANSCRIPTS = st.builds(
+    Transcript,
+    checkpoints=st.lists(
+        _ELIGIBLE_CHECKPOINTS, min_size=1, max_size=4
+    ).map(tuple),
+    initial_head=st.text(max_size=8),
+    initial_base=st.text(max_size=8),
+    exit_status=st.sampled_from([0, 1, 8, 124]),
+    exit_budget_remaining=st.one_of(st.none(), st.integers(-5, 600)),
+    exit_state=st.one_of(st.none(), _LIVE_STATES),
+    error=st.one_of(
+        st.none(),
+        st.sampled_from(["preview-unavailable", "network"]),
+    ),
+)
 
 
 def _stopped_here(state: LiveState) -> bool:
@@ -115,11 +148,9 @@ def test_ineligible_streams_fall_back(transcript: Transcript) -> None:
 
 
 @settings(max_examples=100, deadline=None)
-@given(transcript=_TRANSCRIPTS)
+@given(transcript=_ELIGIBLE_TRANSCRIPTS)
 def test_terminal_observation_ends_the_wait(transcript: Transcript) -> None:
     """The first terminal checkpoint makes STOP_TERMINAL the final decision."""
-    if not _first_eligible(transcript):
-        return
     for checkpoint in transcript.checkpoints:
         state = checkpoint.state
         if state.all_terminal:
@@ -130,11 +161,9 @@ def test_terminal_observation_ends_the_wait(transcript: Transcript) -> None:
 
 
 @settings(max_examples=100, deadline=None)
-@given(transcript=_TRANSCRIPTS)
+@given(transcript=_ELIGIBLE_TRANSCRIPTS)
 def test_rate_limit_ends_the_wait(transcript: Transcript) -> None:
     """The first over-budget backoff makes RATE_LIMITED the final decision."""
-    if not _first_eligible(transcript):
-        return
     for checkpoint in transcript.checkpoints:
         state = checkpoint.state
         if state.all_terminal:
@@ -145,12 +174,10 @@ def test_rate_limit_ends_the_wait(transcript: Transcript) -> None:
 
 
 @settings(max_examples=100, deadline=None)
-@given(transcript=_TRANSCRIPTS)
+@given(transcript=_ELIGIBLE_TRANSCRIPTS)
 def test_supersession_follows_a_candidate_change(transcript: Transcript) -> None:
     """SUPERSEDE appears exactly when a live candidate change is observed."""
     decisions = decide(transcript)
-    if not _first_eligible(transcript):
-        return
     assert (SUPERSEDE in decisions) == _changed_before_stop(transcript)
 
 

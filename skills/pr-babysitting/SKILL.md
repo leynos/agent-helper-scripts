@@ -280,11 +280,13 @@ Immediately after PR creation, assign the scrutineer the published candidate
 and its relevant hosted runs. Have it use the
 [PR CI wait](references/operations.md#wait-for-pr-ci) procedure: prefer GitHub
 Event Streams for an eligible pull-request check-suite wait, and use the bounded
-`gh run watch --exit-status` fallback otherwise. The stream wait is bounded to
-the next suite completion, not proof that all CI passed. Collect failing-step
-logs, and return the repository, base/head, run ID, attempt, tested commit,
-conclusion, log URLs, and a concise failure summary. Distinguish a failed
-watcher, listener, or log download from failed CI.
+`gh run watch --exit-status` fallback otherwise. Each suite completion
+triggers reconciliation and is not proof that all CI passed; the observer keeps
+listening with `--follow` and stops only when the checks are terminal, the
+candidate is superseded, an observation error occurs, or its time bound
+expires. Collect failing-step logs, and return the repository, base/head, run
+ID, attempt, tested commit, conclusion, log URLs, and a concise failure
+summary. Distinguish a failed watcher, listener, or log download from failed CI.
 
 Read the effective scrutineer definition in `agents/subagents.yml` in
 `leynos/agent-helper-scripts` and use its monitoring-only assignment and

@@ -309,6 +309,32 @@ _TRANSCRIPT_CASES = (
         (RECONCILE, STATUS_REFRESH, RECONCILE, STATUS_REFRESH, CONTINUE),
         id="commit-status-resume",
     ),
+    pytest.param(
+        Transcript(
+            checkpoints=(
+                _event(
+                    _state(checks=(_check(),), commit_status_pending=True)
+                ),
+            ),
+        ),
+        (RECONCILE, STOP_TERMINAL),
+        id="terminal-before-status-refresh",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(
+                _event(
+                    _state(
+                        commit_status_pending=True,
+                        budget_remaining=300,
+                        rate_limit_seconds=900,
+                    )
+                ),
+            ),
+        ),
+        (RECONCILE, RATE_LIMITED),
+        id="rate-limit-before-status-refresh",
+    ),
 )
 
 

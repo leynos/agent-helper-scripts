@@ -1426,7 +1426,12 @@ foreground allowance defers the refresh to the next call. A `124` from
 assignment-budget expiry is recorded as a distinct `deadline-reached` outcome;
 one from the execution allowance or status checkpoint is a bounded-call
 checkpoint. Neither is a workflow failure. A stream listener's own `8` is an
-observation checkpoint rather than a deadline or a failure. An observation
+observation checkpoint rather than a deadline or a failure. While a status
+refresh records a future rate-limit reset or an unresolved block,
+`status-check.deferred` carries that decision to the attempt snapshot,
+latest-attempt recheck, and failure-log retrieval: those steps make no API call
+and write `view.deferred`, `recheck.deferred`, or `failed-log.deferred` so the
+evidence stays visibly incomplete until a reset is available. An observation
 deadline stops only local observation; hosted runs are never cancelled. The
 assignment never reruns, dispatches, approves, merges, or edits a workflow.
 

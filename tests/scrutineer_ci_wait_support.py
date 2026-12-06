@@ -230,9 +230,6 @@ def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
     for checkpoint in transcript.checkpoints:
         state = checkpoint.state
         decisions.append(RECONCILE)
-        if _status_refresh_due(state, checkpoint, last_status_refresh):
-            decisions.append(STATUS_REFRESH)
-            last_status_refresh = checkpoint.at_seconds
         if _candidate_changed(state, expected_head, expected_base):
             decisions.append(SUPERSEDE)
             expected_head = state.head
@@ -243,6 +240,9 @@ def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
         if state.rate_limit_seconds > state.budget_remaining:
             decisions.append(RATE_LIMITED)
             return decisions, True
+        if _status_refresh_due(state, checkpoint, last_status_refresh):
+            decisions.append(STATUS_REFRESH)
+            last_status_refresh = checkpoint.at_seconds
     return decisions, False
 
 

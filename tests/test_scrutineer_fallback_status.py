@@ -43,8 +43,9 @@ def _run_fallback(
     *,
     bundle: Path | None = None,
     budget: int = 300,
+    snippets: typ.Sequence[str] = ("gh run watch",),
 ) -> tuple[GhDouble, Path]:
-    """Run the published fallback watch snippet once."""
+    """Run the selected published fallback snippets once, in order."""
     assignment = Assignment()
     bundle = bundle or (tmp_path / "bundle")
     bundle.mkdir(parents=True, exist_ok=True)
@@ -63,7 +64,7 @@ def _run_fallback(
         assert_gh_is_doubled(environment, shim_dir)
         run_script(
             preamble(assignment, deadline_offset=budget)
-            + snippet_containing("gh run watch"),
+            + "\n".join(snippet_containing(name) for name in snippets),
             bundle_dir=bundle,
             environment=environment,
         )
@@ -158,6 +159,12 @@ def test_primary_rate_limit_uses_the_reset(tmp_path: Path) -> None:
                 f"x-ratelimit-reset: {reset_at}\n"
             ),
         },
+        snippets=(
+            "gh run watch",
+            "--json status,conclusion",
+            "--json attempt,status,conclusion,headSha",
+            "--log-failed",
+        ),
     )
 
     assert double.calls("run", "watch") == [], (
@@ -169,6 +176,12 @@ def test_primary_rate_limit_uses_the_reset(tmp_path: Path) -> None:
     )
     assert (watch_dir / "backoff").is_file()
     assert (watch_dir / "watch.bound").read_text().split()[0] == "124"
+    assert double.calls("run", "view") == [], (
+        "an active backoff must defer every later API read"
+    )
+    assert "backoff" in (bundle / "view.deferred").read_text()
+    assert (bundle / "recheck.deferred").is_file()
+    assert (bundle / "failed-log.deferred").is_file()
 
     before_reset, _ = _run_fallback(
         tmp_path,
@@ -188,15 +201,27 @@ def test_primary_rate_limit_uses_the_reset(tmp_path: Path) -> None:
 
 def test_rate_limit_without_reset_blocks_retries(tmp_path: Path) -> None:
     """A rate limit with no reset or Retry-After stops further API calls."""
-    _, bundle = _run_fallback(
+    double, bundle = _run_fallback(
         tmp_path,
         {
             "pr_checks_output": "",
             "pr_checks_exit": 8,
             "pr_checks_stderr": "HTTP 403: API rate limit exceeded.\n",
         },
+        snippets=(
+            "gh run watch",
+            "--json status,conclusion",
+            "--json attempt,status,conclusion,headSha",
+            "--log-failed",
+        ),
     )
 
+    assert double.calls("run", "view") == [], (
+        "an unresolved block must defer every later API read"
+    )
+    assert "blocked" in (bundle / "view.deferred").read_text()
+    assert (bundle / "recheck.deferred").is_file()
+    assert (bundle / "failed-log.deferred").is_file()
     assert (bundle / "status-check.blocked").is_file()
     assert not (bundle / "status-check.backoff").exists()
     errors = list(bundle.glob("status-check-*.error"))

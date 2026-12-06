@@ -92,6 +92,7 @@ if [ "$remaining_assignment" -le 0 ]; then
 elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
   call_seconds=$remaining_assignment
 fi
+if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi
 call_deadline=$(( call_start + call_seconds ))
 if [ "$call_seconds" -gt 0 ]; then
   url_timeout=$call_seconds
@@ -190,7 +191,8 @@ all_terminal() {
     (.statusCheckRollup | length) > 0
     and ([.statusCheckRollup[] | select(
       (.__typename == "CheckRun" and .status != "COMPLETED")
-      or (.__typename == "StatusContext" and .state == "PENDING")
+      or (.__typename == "StatusContext"
+        and (.state == "PENDING" or .state == "EXPECTED"))
     )] | length == 0)
   ' "$latest_json" >/dev/null || return 1
   expected_checks_present
@@ -364,16 +366,21 @@ other failure preserves a `status-check-<call>-*.error`, leaves
 `x-ratelimit-reset` or `Retry-After`. If a rate-limit response names neither,
 `status-check.blocked` stops further API calls and the evidence is incomplete.
 A call under an active backoff or block skips the watcher and records the
-bounded-call checkpoint. A post-watcher refresh runs only when the watcher did
-not time out and the status checkpoint has elapsed again. If all work is
-terminal, stop rather than restarting the watcher. Each call writes its own
-`watch-call-*` directory, so a later checkpoint cannot overwrite an earlier
-watcher log or bound. Read those statuses no more often than every 60 seconds
-while pending, and use the same observation budget. For mixed checks, keep
-suite events for the covered CI and give the uncovered commit statuses their
-own bounded refresh checkpoints. Respect `Retry-After` and rate-limit reset; do
-not switch transports to bypass backoff. If the wait extends past the deadline,
-record incomplete evidence rather than a pass.
+bounded-call checkpoint; it also writes `status-check.deferred`, which defers
+the attempt snapshot, latest-attempt recheck, and failure-log read so no
+further GitHub request is made until the backoff expires or a reset is
+available. Those deferred reads record `view.deferred`, `recheck.deferred`, or
+`failed-log.deferred` and leave the evidence incomplete. A post-watcher refresh
+runs only when the watcher did not time out and the status checkpoint has
+elapsed again. If all work is terminal, stop rather than restarting the
+watcher. Each call writes its own `watch-call-*` directory, so a later
+checkpoint cannot overwrite an earlier watcher log or bound. Read those
+statuses no more often than every 60 seconds while pending, and use the same
+observation budget. For mixed checks, keep suite events for the covered CI and
+give the uncovered commit statuses their own bounded refresh checkpoints.
+Respect `Retry-After` and rate-limit reset; do not switch transports to bypass
+backoff. If the wait extends past the deadline, record incomplete evidence
+rather than a pass.
 
 The fallback preserves the exact run ID, attempt, tested commit, workflow
 event, conclusion, and failure logs. A PR-level suite event is transport
