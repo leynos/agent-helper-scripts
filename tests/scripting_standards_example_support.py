@@ -156,7 +156,7 @@ def invoked_test_modules(selection: RunSelection) -> set[Path]:
         resolved = (selection.invocation_dir / path).resolve()
         if resolved.is_dir():
             modules.update(
-                candidate.resolve() for candidate in resolved.glob("test_*.py")
+                candidate.resolve() for candidate in resolved.rglob("test_*.py")
             )
         else:
             modules.add(resolved)

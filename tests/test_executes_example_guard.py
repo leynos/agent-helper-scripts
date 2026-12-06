@@ -20,6 +20,7 @@ import pytest
 from scripting_standards_example_support import (
     EXECUTION_LOG,
     RunSelection,
+    invoked_test_modules,
     invoke_example,
     is_full_test_run,
     missing_runtime_modules,
@@ -243,6 +244,25 @@ def test_full_run_detection_requires_every_on_disk_test_module(
             tests_dir=tests_dir,
         )
     )
+
+
+def test_a_repository_root_argument_is_a_full_run(tmp_path: Path) -> None:
+    """``pytest .`` recurses into the tests directory's modules."""
+    root = tmp_path / "repo"
+    tests_dir = root / "tests"
+    tests_dir.mkdir(parents=True)
+    first = tests_dir / "test_first.py"
+    second = tests_dir / "test_second.py"
+    first.write_text("", encoding="utf-8")
+    second.write_text("", encoding="utf-8")
+
+    selection = RunSelection(
+        args=(".",),
+        invocation_dir=root,
+        tests_dir=tests_dir,
+    )
+    assert is_full_test_run(selection)
+    assert invoked_test_modules(selection) == {first.resolve(), second.resolve()}
 
 
 def test_missing_runtime_modules_are_reported() -> None:
