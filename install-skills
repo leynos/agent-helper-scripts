@@ -34,6 +34,81 @@ if ! command -v "${FD_BIN}" >/dev/null 2>&1; then
 fi
 
 # Purpose:
+#   Report the default branch of a checkout's origin remote.
+# Parameters:
+#   $1 - Existing checkout directory.
+# Returns:
+#   0 when the default branch is known, printing its name to stdout.
+# Side effects:
+#   Reads refs/remotes/origin/HEAD, or queries the remote when that reference is
+#   missing, and exits non-zero with guidance when neither yields a branch.
+function catalogue_default_branch() {
+  local repo_dir=$1
+  local default_branch
+  default_branch=$(git -C "${repo_dir}" symbolic-ref --quiet --short \
+    refs/remotes/origin/HEAD 2>/dev/null || true)
+  default_branch=${default_branch#origin/}
+  if [[ -z "${default_branch}" ]]; then
+    default_branch=$(git -C "${repo_dir}" ls-remote --symref origin HEAD \
+      2>/dev/null \
+      | awk '$1 == "ref:" && $3 == "HEAD" {
+          sub("^refs/heads/", "", $2); print $2; exit
+        }')
+  fi
+  if [[ -z "${default_branch}" ]]; then
+    echo "Error: cannot determine the default branch of ${repo_dir}." >&2
+    echo "Run 'git -C ${repo_dir} remote set-head origin --auto' and retry." >&2
+    exit 1
+  fi
+  printf '%s\n' "${default_branch}"
+}
+
+# Purpose:
+#   Refuse to discard work held in an installer-managed catalogue checkout.
+# Parameters:
+#   $1 - Existing checkout directory, already fetched into FETCH_HEAD.
+#   $2 - Default branch the checkout is about to be moved to.
+# Returns:
+#   0 when tracked content is committed and every local commit is either on the
+#   fetched default branch or published on another remote branch.
+# Side effects:
+#   Writes an actionable error to stderr and exits non-zero otherwise.
+function require_safe_catalogue_update() {
+  local repo_dir=$1
+  local default_branch=$2
+  local dirty
+  dirty=$(git -C "${repo_dir}" status --porcelain --untracked-files=no)
+  if [[ -n "${dirty}" ]]; then
+    echo "Error: ${repo_dir} has uncommitted changes to tracked files." >&2
+    echo "Commit, stash, or move the checkout aside before running install-skills." >&2
+    exit 1
+  fi
+
+  local refs=("HEAD")
+  if git -C "${repo_dir}" rev-parse --verify --quiet \
+    "refs/heads/${default_branch}" >/dev/null 2>&1; then
+    refs+=("refs/heads/${default_branch}")
+  fi
+
+  local ref
+  for ref in "${refs[@]}"; do
+    if git -C "${repo_dir}" merge-base --is-ancestor "${ref}" FETCH_HEAD \
+      2>/dev/null; then
+      continue
+    fi
+    if [[ -n "$(git -C "${repo_dir}" branch --remotes --contains "${ref}" \
+      2>/dev/null)" ]]; then
+      continue
+    fi
+    echo "Error: ${repo_dir} has commits reachable from ${ref} that are not" >&2
+    echo "published on a remote branch." >&2
+    echo "Push or remove them, or move the checkout aside before running" >&2
+    echo "install-skills." >&2
+    exit 1
+  done
+}
+
+# Purpose:
 #   Clone or update a skill repository, optionally with a sparse checkout.
 # Parameters:
 #   $1 - Git repository URL.
@@ -43,8 +118,10 @@ fi
 # Returns:
 #   0 when the checkout exists and optional sparse-checkout is configured.
 # Side effects:
-#   Creates parent directories, runs git clone/fetch/reset, and may update
-#   sparse-checkout state.
+#   Creates parent directories, runs git clone/fetch/checkout/reset, and may
+#   update sparse-checkout state. An existing checkout without an explicit
+#   branch is moved to the remote default branch after refusing to discard
+#   tracked changes or unpublished commits.
 function clone_or_update_repo() {
   local repo_url=$1
   local repo_dir=${2%/}
@@ -59,8 +136,12 @@ function clone_or_update_repo() {
       git -C "${repo_dir}" fetch --depth 1 origin "${repo_branch}"
       git -C "${repo_dir}" reset --hard FETCH_HEAD
     else
-      git -C "${repo_dir}" fetch origin
-      git -C "${repo_dir}" reset --hard origin/HEAD
+      local default_branch
+      default_branch=$(catalogue_default_branch "${repo_dir}")
+      git -C "${repo_dir}" fetch --quiet origin
+      git -C "${repo_dir}" fetch origin "${default_branch}"
+      require_safe_catalogue_update "${repo_dir}" "${default_branch}"
+      git -C "${repo_dir}" checkout --quiet -B "${default_branch}" FETCH_HEAD
     fi
   else
     if [[ -n "${sparse_set}" ]]; then

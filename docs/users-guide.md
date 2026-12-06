@@ -66,7 +66,10 @@ moved to its own project. For installation, configuration, and support see
 `install-skills` copies skills from the managed helper checkout and the Rust,
 Python, ReScript and TypeScript catalogues. It installs into `~/.agents/skills`
 when that directory exists, or `~/.codex/skills` otherwise. Claude receives the
-same skills in `~/.claude/skills`.
+same skills in `~/.claude/skills`. Existing catalogue checkouts under `~/git`
+are moved to each catalogue's default branch; the installer refuses one with
+uncommitted tracked changes or commits that are not published on a remote
+branch.
 
 Each skill is a directory containing a `SKILL.md` whose YAML frontmatter
 carries a required `name` field. That `name` is the discovery name a strict

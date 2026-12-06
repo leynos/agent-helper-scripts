@@ -283,6 +283,33 @@ def run_installer(
     )
 
 
+def run_installer_in(
+    home: Path, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run the real installer with a prepared environment and HOME.
+
+    Parameters
+    ----------
+    home : Path
+        Temporary HOME the installer derives every path from.
+    env : dict of str to str
+        Fully prepared process environment, including the fake or real `git`.
+
+    Returns
+    -------
+    subprocess.CompletedProcess
+        Completed Bash process with its exit code, stdout and stderr.
+    """
+    return subprocess.run(
+        [str(BASH_PATH), "--norc", "--noprofile", str(INSTALL_SKILLS_PATH)],
+        cwd=home,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
 def test_installer_contacts_only_the_managed_repositories(tmp_path: Path) -> None:
     """The installer clones each managed source exactly once."""
     home = tmp_path / "home"
@@ -348,6 +375,25 @@ def local_installer_repositories(tmp_path: Path) -> dict[str, str]:
                 capture_output=True,
                 text=True,
             )
+    typescript = fixtures / "typescript-skill"
+    shutil.rmtree(typescript / "skills" / "zod4-typescript")
+    for command in (
+        ("checkout", "--quiet", "-b", "initial-skill"),
+        ("add", "--all"),
+        (
+            "-c", "user.name=Test User", "-c",
+            "user.email=test@example.invalid", "commit", "--quiet", "-m",
+            "initial-skill fixture",
+        ),
+        ("checkout", "--quiet", "main"),
+    ):
+        subprocess.run(
+            ["/usr/bin/git", "-C", str(typescript), *command],
+            env=process_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     routing = " ".join(
@@ -525,3 +571,115 @@ def test_installer_copies_language_catalogues_to_both_agents(
                 assert installed.read_bytes() == source.read_bytes()
     if shared_skills_present:
         assert not list(codex_skills.iterdir())
+
+
+def test_installer_updates_a_single_branch_catalogue_checkout(
+    tmp_path: Path, local_installer_repositories: dict[str, str]
+) -> None:
+    """A checkout without origin/HEAD moves to the catalogue default branch."""
+    home = tmp_path / "home"
+    checkout = home / "git" / "typescript-skill"
+    checkout.parent.mkdir(parents=True)
+    subprocess.run(
+        [
+            "git", "clone", "--quiet", "--depth", "1", "--single-branch",
+            "--branch", "initial-skill",
+            "https://github.com/leynos/typescript-skill.git", str(checkout),
+        ],
+        env=local_installer_repositories,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    origin_head = subprocess.run(
+        ["git", "-C", str(checkout), "rev-parse", "--verify", "origin/HEAD"],
+        env=local_installer_repositories,
+        capture_output=True,
+        text=True,
+    )
+    assert origin_head.returncode != 0, "the fixture must start without origin/HEAD"
+    assert not (checkout / "skills" / "zod4-typescript").exists(), (
+        "the initial-skill fixture must not carry the skill main adds"
+    )
+
+    result = run_installer_in(home, local_installer_repositories)
+
+    assert result.returncode == 0, result.stderr
+    branch = subprocess.run(
+        ["git", "-C", str(checkout), "rev-parse", "--abbrev-ref", "HEAD"],
+        env=local_installer_repositories,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert branch == "main", (
+        f"install-skills must move the checkout to the default branch: got {branch!r}"
+    )
+    installed = home / ".codex" / "skills" / "zod4-typescript" / "SKILL.md"
+    source = checkout / "skills" / "zod4-typescript" / "SKILL.md"
+    assert installed.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize("damage", ["tracked-change", "local-commit"])
+def test_installer_refuses_to_discard_catalogue_checkout_work(
+    tmp_path: Path,
+    local_installer_repositories: dict[str, str],
+    damage: str,
+) -> None:
+    """A modified or unpublished catalogue checkout is reported, not reset."""
+    home = tmp_path / "home"
+    checkout = home / "git" / "rust-skill"
+    checkout.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "clone", "--quiet", "https://github.com/leynos/rust-skill.git",
+         str(checkout)],
+        env=local_installer_repositories,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    skill = checkout / "skills" / "rust-router" / "SKILL.md"
+    edited = skill.read_text(encoding="utf-8") + "local work\n"
+    skill.write_text(edited, encoding="utf-8")
+    if damage == "local-commit":
+        subprocess.run(
+            [
+                "git", "-C", str(checkout), "-c", "user.name=Test User",
+                "-c", "user.email=test@example.invalid", "commit", "--quiet",
+                "--all", "-m", "local work",
+            ],
+            env=local_installer_repositories,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    result = run_installer_in(home, local_installer_repositories)
+
+    assert result.returncode != 0, (
+        "install-skills must refuse to discard catalogue work: "
+        f"expected a non-zero exit but got 0; stdout={result.stdout!r}"
+    )
+    assert str(checkout) in result.stderr, (
+        f"install-skills must name the unsafe checkout {checkout}: "
+        f"got {result.stderr!r}"
+    )
+    if damage == "tracked-change":
+        assert "uncommitted changes" in result.stderr, result.stderr
+    else:
+        assert "that are not" in result.stderr, result.stderr
+        assert "published on a remote branch" in result.stderr, result.stderr
+        subject = subprocess.run(
+            ["git", "-C", str(checkout), "log", "-1", "--format=%s"],
+            env=local_installer_repositories,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        assert subject == "local work"
+    assert skill.read_text(encoding="utf-8") == edited, (
+        "install-skills must leave the local work in place"
+    )
+    assert not (home / ".codex" / "skills" / "rust-router").exists(), (
+        "install-skills must not copy any skill after refusing a catalogue update"
+    )

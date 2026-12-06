@@ -270,6 +270,11 @@ distinction visible when adding new bootstrap behaviour.
 
 - Clones or updates the `rust-skill`, `python-skill`, `rescript-skill` and
   `typescript-skill` catalogues with sparse checkouts and copies their skills.
+- Moves an existing catalogue checkout to the remote default branch, resolving
+  the branch from `origin/HEAD` or from the remote's advertised `HEAD` when
+  that reference is absent.
+- Refuses a catalogue checkout with uncommitted tracked changes or commits that
+  are not published on a remote branch, naming the checkout and the remedy.
 - Uses the existing `~/.agents/skills` directory when present, with
   `~/.codex/skills` as the fallback. Also copies to `~/.claude/skills`.
 - Reuses the managed helper checkout path when `HELPER_TOOLS_REPO_DIR` is

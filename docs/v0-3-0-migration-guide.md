@@ -27,6 +27,13 @@ copy. For a symlink, remove the link itself. The installer prefers an existing
 `~/.agents/skills` directory, falls back to `~/.codex/skills`, and also copies
 to `~/.claude/skills`.
 
+An existing catalogue checkout under `~/git` is moved to that catalogue's
+default branch, including a checkout of another branch that has no
+`origin/HEAD` reference. The installer refuses to touch a checkout with
+uncommitted tracked changes or commits that are not published on a remote
+branch, naming the path. Commit, stash, push, or move that checkout aside
+before rerunning the installer.
+
 ## ExecPlan implementation and PR delivery
 
 The `sdlc-implementation` skill now implements an approved ExecPlan and hands
