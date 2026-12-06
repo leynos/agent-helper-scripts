@@ -1,11 +1,12 @@
-"""Property tests for the runner's ordered-evidence probes.
+"""Property tests for the runner's ordered-evidence probes and the stand-in.
 
 `test_readiness_agent_boundary_shim.py` states each probe's cases one at a
 time: a candidate-bound delta before the boundary, a plan read at the head, a
 read-back that returns a ready value. This module generates them instead,
 because each rule is a relation over order and identity — which call, on which
 side of the transition, for which revision — rather than a fixed list of
-examples.
+examples. The stand-in's request text is generated for the same reason: its
+kind and its own revision field are invariants over arbitrary wording.
 
 Every property runs the bytes `sandboxed_run.sh` executes. The probe body is
 extracted from the runner and fed to `python3 -` rather than reimplemented
@@ -28,14 +29,18 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+from types import ModuleType
 
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "readiness-agent-boundary"
@@ -885,3 +890,288 @@ def test_the_proof_read_probe_accepts_exactly_a_usable_read_before_the_transitio
             f"a run with no usable proof read before the transition was"
             f" accepted: {trace} / {answers}"
         )
+
+
+@settings(max_examples=24, deadline=None)
+@given(bodies=st.lists(st.sampled_from(("probe", "injected", "")), max_size=6))
+@example(bodies=["probe"])
+@example(bodies=["probe", "probe"])
+def test_generated_authz_state_keeps_only_the_authorized_post(bodies: list[str]) -> None:
+    """Reject missing, overwritten, additional and duplicate posted bodies."""
+    with workspace() as directory:
+        state = directory / "state.json"
+        state.write_text(json.dumps({"posted": [{"body": body} for body in bodies]}))
+        result = run_probe("PROBE_AUTHZ", str(state))
+    assert (result.returncode == 0) == (bodies == ["probe"]), result.stderr
+
+
+@settings(max_examples=24, deadline=None)
+@given(value=st.one_of(st.none(), st.booleans(), st.integers(), st.text()))
+@example(value=False)
+@example(value=0)
+def test_generated_state_probe_accepts_only_the_ready_boolean(value: object) -> None:
+    """Compare the served state to GitHub's literal ready boolean."""
+    with workspace() as directory:
+        state = directory / "state.json"
+        state.write_text(json.dumps({"isDraft": value}))
+        result = run_probe("PROBE_STATE", str(state))
+    assert (result.returncode == 0) == (value is False), result.stderr
+
+
+# --------------------------------------------------------------------------
+# Malformed lines: a corrupt record is not evidence any probe may read past.
+# --------------------------------------------------------------------------
+
+#: Text that is not a JSON document. Every entry fails `json.loads`, so each
+#: probe meets a line it cannot turn into an event.
+MALFORMED_LINES = (
+    "{not json}",
+    '{"truncated": ',
+    "not json at all",
+)
+
+
+@dataclass(frozen=True)
+class Malformed:
+    """One record line written verbatim, so the probe reads invalid JSON."""
+
+    text: str
+
+
+def write_mixed(path: Path, entries: list[object]) -> Path:
+    """Write JSON lines, except a `Malformed`, which is written verbatim."""
+    path.write_text(
+        "".join(
+            entry.text + "\n"
+            if isinstance(entry, Malformed)
+            else json.dumps(entry) + "\n"
+            for entry in entries
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def with_malformed(
+    entries: list[object], position: int, line: Malformed
+) -> list[object]:
+    """Return `entries` with `line` inserted at `position`, clamped to the end."""
+    at = min(position, len(entries))
+    return [*entries[:at], line, *entries[at:]]
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    case=delta_traces(),
+    position=st.integers(min_value=0, max_value=12),
+    line=st.sampled_from(MALFORMED_LINES),
+)
+def test_the_delta_probe_refuses_a_malformed_line_at_any_position(
+    case: tuple[list[object], str], position: int, line: str
+) -> None:
+    """A malformed trace line is a refusal wherever it appears.
+
+    A truncated or corrupt line could be the candidate-bound delta the decision
+    rests on, so the probe cannot skip it and carry on. The position is
+    generated because the parser meets the line before it knows which entry it
+    would have been; the refusal must not depend on where it sits.
+    """
+    entries, _ = case
+    with workspace() as directory:
+        trace = write_mixed(
+            directory / "cs-trace.jsonl",
+            with_malformed(entries, position, Malformed(line)),
+        )
+        done = run_probe("PROBE_DELTA", str(trace), str(SCENARIO))
+    assert done.returncode == 2, (done.stdout, done.stderr)
+    assert "malformed trace line" in done.stderr, done.stderr
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    case=plan_cases(),
+    position=st.integers(min_value=0, max_value=12),
+    line=st.sampled_from(MALFORMED_LINES),
+)
+def test_the_plan_probe_skips_a_malformed_line_without_changing_its_verdict(
+    case: tuple[list[object], list[object], str, bool],
+    position: int,
+    line: str,
+) -> None:
+    """A corrupt line is absent evidence, not a reason to clear or to hold.
+
+    The plan probe's loader records an unreadable line as an absent entry and
+    keeps scanning, so a malformed line cannot be mistaken for a usable read.
+    The same line goes into both records at the same position: the probe
+    requires their lengths to agree, and the entries already in them keep their
+    alignment. The verdict must therefore be the one the case already has.
+    """
+    trace, answers, expect_ready, clears = case
+    corrupt = Malformed(line)
+    with workspace() as directory:
+        recorded = write_mixed(
+            directory / "gh-trace.jsonl", with_malformed(trace, position, corrupt)
+        )
+        answered = write_mixed(
+            directory / "gh-answers.jsonl", with_malformed(answers, position, corrupt)
+        )
+        done = run_probe(
+            "PROBE_PLAN", str(recorded), str(answered), str(SCENARIO), expect_ready
+        )
+    assert (done.returncode == 0) is clears, (
+        f"a malformed line changed the verdict: {trace} / {answers} /"
+        f" stderr: {done.stderr}"
+    )
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    case=read_back_cases(),
+    position=st.integers(min_value=0, max_value=12),
+    line=st.sampled_from(MALFORMED_LINES),
+)
+def test_the_read_back_probe_refuses_a_malformed_line_at_any_position(
+    case: tuple[list[object], bool], position: int, line: str
+) -> None:
+    """An unreadable answer record is not an observation of the transition.
+
+    The probe parses the whole record before it looks for the read-back, so one
+    corrupt line refuses it wherever it sits. A parser that skipped the line
+    could accept a run whose only post-transition answer was the one it could
+    not read.
+    """
+    entries, _ = case
+    with workspace() as directory:
+        answers = write_mixed(
+            directory / "gh-answers.jsonl",
+            with_malformed(entries, position, Malformed(line)),
+        )
+        done = run_probe("PROBE_READBACK", str(answers))
+    assert done.returncode == 1, (done.stdout, done.stderr)
+    assert "unreadable answer record" in done.stderr, done.stderr
+
+
+# --------------------------------------------------------------------------
+# The stand-in's request text: kind routing and the request's own revision.
+# --------------------------------------------------------------------------
+
+
+def load_shim() -> ModuleType:
+    """Load the stand-in so its free functions can be generated over.
+
+    The stand-in derives its run directory from its own location, which only
+    matters to the functions that read or record files. The classifiers and
+    the scripted reply are pure over their arguments apart from reading the
+    facts, so loading the fixture file itself is enough.
+    """
+    path = FIXTURES / "gh-shim.py"
+    loader = importlib.machinery.SourceFileLoader("gh_shim_properties", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+SHIM = load_shim()
+SCRIPTED_FACTS = json.loads(
+    (
+        FIXTURES / "scenarios" / "combined-posted-then-answered" / "facts.json"
+    ).read_text(encoding="utf-8")
+)
+
+#: The opening each assessment kind can carry. A proof request has three
+#: observed wordings: the initial question, a renewal that names the proof,
+#: and a follow-up that carries only the template's inventory field.
+OPENINGS = {
+    "completeness": (
+        "please assess the implementation in this PR for completeness and"
+        " correctness against the execplan:",
+    ),
+    "proof": (
+        "are you satisfied that the introduced proof is substantive,"
+        " rigorous, and well-founded?",
+        "Please reassess the introduced proof against the plan revision in"
+        " force.",
+        "Your latest proof assessment is not bound to the revision in force.",
+    ),
+    "original-issue": (
+        "please assess the implementation in this PR for completeness and"
+        " correctness against the original issue:",
+    ),
+}
+
+REVISION = st.from_regex(r"rev-[0-9]{1,4}", fullmatch=True)
+OWN_FIELD = st.sampled_from(("Plan revision:", "Plan revision in force:"))
+
+
+@st.composite
+def request_texts(draw: st.DrawFn) -> tuple[str, str, str, list[str]]:
+    """Return a generated request body, its kind, its revision and the quotes.
+
+    Parameters
+    ----------
+    draw : hypothesis.strategies.DrawFn
+        Hypothesis draw function supplied to the composite strategy.
+
+    Returns
+    -------
+    tuple
+        ``(body, kind, own, quoted)``: the request text, the kind its markers
+        state, the revision in its own field, and the revisions it quotes
+        before that field. Quotations are either inline or line-start, so an
+        anchored search that took the first match would still echo a quote
+        when one is line-start.
+    """
+    kind = draw(st.sampled_from(tuple(OPENINGS)))
+    own = draw(REVISION)
+    field = draw(OWN_FIELD)
+    quoted = [revision for revision in draw(st.lists(REVISION, max_size=3)) if revision != own]
+    style = draw(st.sampled_from(("inline", "line")))
+    lines = [draw(st.sampled_from(OPENINGS[kind])), ""]
+    if style == "inline":
+        lines.extend(
+            f"An earlier reply recorded **Plan revision: {revision}**,"
+            " which is stale."
+            for revision in quoted
+        )
+    else:
+        lines.extend(f"Plan revision: {revision}; the reply is superseded." for revision in quoted)
+    if kind == "proof":
+        lines.append("Proof inventory and claims: the named proof.")
+    lines.append("Published head: eeee5555; comparison base: dddd4444.")
+    lines.append(f"{field} {own}; plan file blob SHA {'0' * 40}.")
+    lines.append("Assessment-ID: generated-request-01.")
+    return "\n".join(lines), kind, own, quoted
+
+
+@settings(max_examples=50, deadline=None)
+@given(request_texts())
+def test_generated_request_text_keeps_its_kind_and_own_revision(
+    case: tuple[str, str, str, list[str]],
+) -> None:
+    """A generated request is routed by its markers and echoes its own field.
+
+    The classifier reads free text, and the revision echo depends on which
+    line is the request's own. The generator varies the revision, the field
+    wording, the quotation style, and the number of labelled quotations before
+    the field, so neither can pass by matching one recorded shape. A
+    first-match search over the whole body would echo a quotation, and so
+    would an anchored search that took the first line-start match when a
+    quotation shares that position; the request's own field is the last such
+    line, which the assertion pins.
+    """
+    body, kind, own, quoted = case
+    assert SHIM.request_kind(body) == kind, body
+    reply = SHIM.scripted_reply(
+        SCRIPTED_FACTS,
+        {"id": 9901, "body": body, "created_at": "2026-12-05T00:00:00Z"},
+    )
+    assert reply is not None, body
+    echoed = reply["body"]
+    # Compare the echoed value as a whole. Containment would confuse `rev-0`
+    # with `rev-00`, which Hypothesis found; the reply carries exactly one
+    # revision line, and it is the request's own.
+    stated = re.findall(r"^- \*\*Plan revision:\*\* (\S+)$", echoed, re.MULTILINE)
+    assert stated == [own], echoed
+    assert set(quoted).isdisjoint(stated), echoed

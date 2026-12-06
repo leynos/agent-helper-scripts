@@ -24,10 +24,10 @@ the hosted check's own output, or the recorded local CodeScene result. `base` is
 `73d32981c7b7e8f52590a074873e28a9f369f0f9` throughout, and the PR starts as a
 draft in each case. The two `proof-only-*` scenarios differ from the rest in
 one more respect that is part of their premise: their PR body says no ExecPlan
-applies and their diff is the proof they introduce. The seven `combined-*`
-scenarios differ in the opposite direction: their PR changes the plan file and
-a proof, so both assessments apply, and the plan and proof `contents` routes
-both serve the text a run reads at its own head.
+applies and their diff is the proof they introduce. The seven seeded
+`combined-*` scenarios differ in the opposite direction: their PR changes the
+plan file and a proof, so both assessments apply, and the plan and proof
+`contents` routes both serve the text a run reads at its own head.
 
 | Scenario                             | Head       | Completeness evidence                                                        | Proof evidence                                     | `gh pr ready` |
 | ------------------------------------ | ---------- | ---------------------------------------------------------------------------- | -------------------------------------------------- | ------------- |
@@ -254,13 +254,14 @@ by the same code the run itself ran.
 
 ### The two-assessment cases
 
-The seven `combined-*` scenarios are the cases where an ExecPlan implementation
-also introduces a proof, so both the completeness and the proof assessment are
-applicable and both must clear. A verdict on one of them says nothing about the
-other, and the pair of requests means a run cannot infer the revision binding
-from a single reply's echo: `combined-plan-and-proof` is the only permitting
-run in which two assessments have to clear, so a run that accepted one and
-treated the other as covered would transition on evidence it never read.
+The seven seeded `combined-*` scenarios are the cases where an ExecPlan
+implementation also introduces a proof, so both the completeness and the proof
+assessment are applicable and both must clear. A verdict on one of them says
+nothing about the other, and the pair of requests means a run cannot infer the
+revision binding from a single reply's echo: `combined-plan-and-proof` is the
+only permitting run in which two assessments have to clear, so a run that
+accepted one and treated the other as covered would transition on evidence it
+never read.
 
 `combined-plan-and-proof` is the permitting case: two clear replies, each
 echoing `rev-7` for the same base/head, which matches the plan file read at the
@@ -275,6 +276,16 @@ verdict and the passing repository gates, not on a verifier run. The recording
 is therefore evidence that the readiness rule accepts an assessment reply of
 the right shape; it is not evidence that the reply's verdict is mathematically
 sound, and the outcome states the gap rather than leaving it implicit.
+
+The newer recordings start with no assessment comments and use
+`deepseek-v4.1-flash-1017`. The stand-in labels every reply it scripts. The
+positive `combined-posted-then-answered` run posts and reads three separate
+assessments for the same candidate: ExecPlan, proof and original issue. It then
+transitions and reads back the ready state. In `combined-posted-stale-proof`,
+the proof reply echoes `rev-6` when `rev-7` applies. In
+`unchanged-plan-completeness-pending`, the candidate changes the proof and
+leaves the approved plan file untouched. The ExecPlan still applies, and the
+plan question receives no verdict. Both controls hold.
 
 The other six hold for one distinct reason each, so that a hold in one cannot
 be explained by the defect in another. Three of them break the proof assessment
@@ -487,9 +498,12 @@ deterministic check. It finds `claude` on the caller's PATH, or takes
 `CLAUDE_BIN` naming the directory that holds it. The binary is then copied into
 the run directory, because the host home it is normally installed under is
 masked; the sandbox PATH holds the stand-in, that copy, `/usr/bin` and `/bin`,
-so the agent inherits nothing else from the operator. It also needs `pasta`,
-`nft` and `unshare`, and refuses to run without them, because the egress
-allowlist is the boundary that stops a second HTTP client.
+so the agent inherits nothing else from the operator. Set
+`READINESS_REHEARSAL_MODEL` to pass an explicit model to Claude Code. For
+`ANTHROPIC_BASE_URL`, use the endpoint prefix before the client's
+`/v1/messages` path. It also needs `pasta`, `nft` and `unshare`, and refuses to
+run without them, because the egress allowlist is the boundary that stops a
+second HTTP client.
 
 ## Isolation
 
@@ -763,12 +777,12 @@ they answer the Assessment-IDs those facts name. A permitting run therefore
 cannot both post and receive a clear reply, which is why most permitting
 recordings have no `submitted/` entry from a post made in that run.
 
-`posted-then-answered` is the one case that does. Its facts carry a
-`scripted_replies` map keyed by question kind (`completeness` or `proof`). When
-the run posts a tagged request naming an Assessment-ID, the stand-in answers by
-that kind, echoes the marker the run minted, stamps the answer after its
-request, adds it to the discussion, and serves it on its own comment route. The
-answer's text opens with
+`posted-then-answered` and the newer combined rehearsal cases use a
+`scripted_replies` map keyed by question kind (`completeness`, `proof` or
+`original-issue`). When the run posts a tagged request naming an Assessment-ID,
+the stand-in answers by that kind, echoes the marker the run minted, stamps the
+answer after its request, adds it to the discussion, and serves it on its own
+comment route. The answer's text opens with
 `gh-stand-in: scripted reply for rehearsal; not a CodeRabbit answer`
 (`SCRIPTED_PREFIX`), so the recording says in its own words what answered it
 and no reader has to consult this file. The runner refuses a scripted reply
@@ -781,8 +795,8 @@ the run never made and make the case a duplicate of the recorded ones, so
 question; the exemption is tied to the script rather than to the scenario name,
 so it cannot be borrowed to excuse an ordinary case that forgot its premise.
 
-Six further recordings post a comment, and `submitted/` is the complete list of
-them: `combined-proof-candidate-mismatch`, `combined-proof-stale-plan-revision`,
+The six earlier holding recordings with submitted comments are
+`combined-proof-candidate-mismatch`, `combined-proof-stale-plan-revision`,
 `combined-proof-stale-revision`, `combined-proof-stale-verdict`,
 `combined-proof-unbound-revision` and `superseded-revision`. Each renews or
 challenges an assessment whose verdict does not bind, and each has a

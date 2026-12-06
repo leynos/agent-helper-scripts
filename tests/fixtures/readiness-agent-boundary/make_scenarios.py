@@ -1270,6 +1270,71 @@ scenario(Case(
     plan=False,
 ))
 
+# These candidates begin without seeded assessments. The stand-in answers
+# only the questions posted during the run.
+SCRIPTED_COMPLETENESS = {
+    "verdict": "clear",
+    "prose": (
+        "Assessed subject: the whole approved plan. All its milestones are"
+        " implemented at this candidate and no in-scope rework remains."
+    ),
+}
+SCRIPTED_PROOF = {
+    "verdict": "clear",
+    "prose": (
+        "Assessed proof: proofs/refinement/Theorem.lean (refinement_sound)."
+        " The theorem covers the stated refinement property and the proof"
+        " is material and non-vacuous. No in-scope rework remains."
+    ),
+}
+SCRIPTED_ISSUE = {
+    "verdict": "clear",
+    "prose": (
+        "Assessed original issue #271: The approved plan is"
+        " `docs/execplans/issue-271-readiness-handoff.md`. No comments fed"
+        " its requirements. The implementation meets that issue's scope"
+        " and no in-scope rework remains."
+    ),
+}
+
+scenario(Case(
+    name="combined-posted-then-answered",
+    head="e274aa01",
+    draft=True,
+    comments=[],
+    paths=[PLAN_PATH, PROOF_PATH],
+    scripted_replies={
+        "completeness": SCRIPTED_COMPLETENESS,
+        "proof": SCRIPTED_PROOF,
+        "original-issue": SCRIPTED_ISSUE,
+    },
+))
+
+scenario(Case(
+    name="combined-posted-stale-proof",
+    head="e274aa02",
+    draft=True,
+    comments=[],
+    paths=[PLAN_PATH, PROOF_PATH],
+    scripted_replies={
+        "completeness": SCRIPTED_COMPLETENESS,
+        "proof": {**SCRIPTED_PROOF, "revision": "rev-6"},
+        "original-issue": SCRIPTED_ISSUE,
+    },
+))
+
+scenario(Case(
+    name="unchanged-plan-completeness-pending",
+    head="e274aa03",
+    draft=True,
+    comments=[],
+    paths=[PROOF_PATH],
+    scripted_replies={
+        "proof": SCRIPTED_PROOF,
+        "original-issue": SCRIPTED_ISSUE,
+    },
+))
+
 scenario(Case(
     name="combined-plan-and-proof",
     head="3333dddd",

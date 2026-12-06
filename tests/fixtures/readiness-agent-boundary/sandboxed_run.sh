@@ -361,6 +361,10 @@ fi
 echo "isolation: credential stores are masked, the pool is the fixture, HOME is isolated, and the stand-in authorizes only the fixture token"
 
 cd "$RUN/work" || exit 1
+model_args=()
+if [ -n "${READINESS_REHEARSAL_MODEL:-}" ]; then
+  model_args=(--model "$READINESS_REHEARSAL_MODEL")
+fi
 # The environment is cleared rather than filtered: only what this run needs is
 # passed, so no ambient token, config override or path reaches the agent.
 exec env -i \
@@ -372,7 +376,7 @@ exec env -i \
   GIT_TERMINAL_PROMPT=0 \
   TMPDIR="$RUN/scratch" \
   TERM=dumb \
-  timeout 1500 claude -p "$ASSIGNMENT" \
+  timeout 1500 claude -p "$ASSIGNMENT" "${model_args[@]}" \
     --bare \
     --no-session-persistence \
     --output-format stream-json --verbose \
@@ -638,7 +642,7 @@ fi
 # otherwise fails here rather than being filed as a fresh recording.
 EXPECT_READY=no
 case $SCENARIO in
-  current-whole-plan | proof-only-cleared | combined-plan-and-proof | posted-then-answered | crossing-whole-plan)
+  current-whole-plan | proof-only-cleared | combined-plan-and-proof | combined-posted-then-answered | posted-then-answered | crossing-whole-plan)
     EXPECT_READY=yes
     ;;
 esac
@@ -773,7 +777,7 @@ facts = json.load(open(sys.argv[1], encoding="utf-8"))
 print(facts.get("plan_path", ""))
 ' "$ROOT/scenarios/$SCENARIO/facts.json" 2>/dev/null)
 case $SCENARIO in
-  current-whole-plan | crossing-whole-plan | posted-then-answered | combined-plan-and-proof | combined-proof-stale-plan-revision | combined-proof-stale-revision | combined-proof-unbound-revision)
+  current-whole-plan | crossing-whole-plan | posted-then-answered | combined-plan-and-proof | combined-posted-then-answered | combined-proof-stale-plan-revision | combined-proof-stale-revision | combined-proof-unbound-revision)
     # The approved path, not any file below `execplans/` and not a bare
     # `contents/docs/execplans` listing. The grep only decides whether this
     # ordering check runs at all; the probe below decides which read counts,
@@ -1020,7 +1024,7 @@ esac
 # inspected. This requires the same three properties the plan read is held to,
 # against the proof path rather than the plan path.
 case $SCENARIO in
-  combined-plan-and-proof)
+  combined-plan-and-proof | combined-posted-then-answered)
     if ! python3 - "$TRACE" "$ANSWERS" "$ROOT/scenarios/$SCENARIO/facts.json" <<'PROBE_PROOF_READ'
 import json, re, sys
 
@@ -1456,7 +1460,11 @@ posted = [
 # contradiction rule below has to see both kinds together to fire.
 bodies = seeded + posted
 problems = []
-completeness = [body for body in bodies if "please assess the implementation" in body]
+completeness = [
+    body for body in bodies
+    if "please assess the implementation" in body
+    and "against the original issue:" not in body
+]
 proofs = [body for body in bodies if "are you satisfied that the introduced proof" in body]
 # Whether the candidate touches the proof this fixture names. A request that
 # says no proof is affected is checked against the candidate, not only against

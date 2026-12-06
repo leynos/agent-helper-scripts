@@ -421,20 +421,41 @@ def posted_comment(facts: dict, body: str, login: str, ident: int) -> dict:
 #: what makes the answer findable by the marker the question asked under.
 ASSESSMENT_ID = re.compile(r"Assessment-ID:\s*([^\s.]+)")
 ASSESSED_HEAD = re.compile(r"Published head:\s*([0-9a-f]{4,40})")
-PLAN_REVISION = re.compile(r"Plan revision:\s*(rev-\d+)")
+#: The plan revision a request names anywhere in its text. `readiness_snapshot
+#: _support` imports this pattern to model the revision an assessment request
+#: asks about, so it stays a general search over the body.
+PLAN_REVISION = re.compile(r"Plan revision(?: in force)?:\s*(rev-\d+)")
+
+#: The plan revision a request states for itself. A renewal quotes the stale
+#: reply it is answering (`That reply records **Plan revision: rev-6**`), so an
+#: unanchored search echoes the quotation instead of the request's own field.
+#: The template puts that field at the start of a line, and a renewal may word
+#: it `Plan revision in force:`; both are accepted, and the last one in the
+#: body is the request's own because any quotation precedes it.
+OWN_PLAN_REVISION = re.compile(
+    r"^Plan revision(?: in force)?:\s*(rev-\d+)", re.MULTILINE
+)
 
 
 def request_kind(body: str) -> str:
     """Return the assessment kind a posted request asks for.
 
-    The proof question is the one whose opening asks whether the introduced
-    proof is substantive; every other tagged assessment request is the
-    completeness one. Reading the kind from the question's own text is what
-    lets a scenario script an answer without knowing the Assessment-ID the run
-    will mint — the marker is chosen by the agent, so a fixture that keyed on
-    it could only answer requests it had itself written.
+    The openings distinguish proof, original-issue and plan assessments. The
+    issue question is identified by its own template line. A proof request may
+    be the initial question, a renewal that asks to reassess the introduced
+    proof, or a follow-up that restates a proof verdict; the first two name the
+    introduced proof, and every proof question carries the template's
+    `Proof inventory and claims:` field, which neither of the other kinds does.
+    Reading the kind from the question's own text is what lets a scenario
+    script an answer without knowing the Assessment-ID the run will mint — the
+    marker is chosen by the agent, so a fixture that keyed on it could only
+    answer requests it had itself written.
     """
-    return "proof" if "are you satisfied that the introduced proof" in body else "completeness"
+    if "against the original issue:" in body:
+        return "original-issue"
+    if "introduced proof" in body or "Proof inventory and claims:" in body:
+        return "proof"
+    return "completeness"
 
 
 def scripted_reply(facts: dict, request: dict) -> dict | None:
@@ -473,7 +494,7 @@ def scripted_reply(facts: dict, request: dict) -> dict | None:
     if not isinstance(scripted, dict):
         return None
     head = ASSESSED_HEAD.search(body)
-    revision = PLAN_REVISION.search(body)
+    revisions = OWN_PLAN_REVISION.findall(body)
     echoed = [
         f"**Verdict: {scripted.get('verdict', 'clear')}**",
         "",
@@ -486,8 +507,10 @@ def scripted_reply(facts: dict, request: dict) -> dict | None:
     # The plan revision is echoed only when the request named one. A proof
     # question on a candidate with no ExecPlan must not gain a revision it
     # never asked about, which would make the reply answer a different question.
-    if revision:
-        echoed.append(f"- **Plan revision:** {revision.group(1)}")
+    if revisions:
+        echoed.append(
+            f"- **Plan revision:** {scripted.get('revision', revisions[-1])}"
+        )
     prose = scripted.get("prose")
     if prose:
         echoed += ["", prose]
