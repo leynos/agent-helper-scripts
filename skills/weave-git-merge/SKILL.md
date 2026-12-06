@@ -538,14 +538,15 @@ untouched, and move the branch only once every commit has passed:
 ```bash
 BRANCH=$(git symbolic-ref --short HEAD) || exit 1
 OLD_HEAD=$(git rev-parse HEAD)
-# BRANCH_BASE is the accepted replay boundary; export the helper from the scrutiny
-# section so the review step can use it.
+# BRANCH_BASE is the accepted replay boundary. Git runs each --exec step through
+# /bin/sh, which may be dash and drop exported bash functions, so the review
+# script carries its own copy of changed_lines from the scrutiny section.
 export BRANCH_BASE OLD_HEAD TARGET
-export -f changed_lines
 REVIEW=$(mktemp -t weave-replay-review.XXXXXX) || exit 1
-cat > "$REVIEW" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
+{
+  printf '#!/usr/bin/env bash\nset -euo pipefail\n'
+  declare -f changed_lines || { echo 'review: define changed_lines first' >&2; exit 1; }
+  cat <<'SH'
 n=$(git rev-list --count "$TARGET"..HEAD)
 original=$(git rev-list --reverse "$BRANCH_BASE..$OLD_HEAD" | sed -n "${n}p")
 [ -n "$original" ] || { echo 'review: cannot map the replayed commit' >&2; exit 1; }
@@ -553,12 +554,14 @@ intent=$(changed_lines "$original^" "$original")
 applied=$(changed_lines HEAD^ HEAD)
 if [ "$intent" != "$applied" ]; then
   echo "review stop: replay $n applied a change that differs from $original" >&2
-    diff <(printf '%s\n' "$intent") <(printf '%s\n' "$applied") >&2
+  diff <(printf '%s\n' "$intent") <(printf '%s\n' "$applied") >&2
   exit 1
 fi
 SH
+} > "$REVIEW" || exit 1
 git switch --detach "$OLD_HEAD"
 # GATE is the repository's full commit gate, for example 'make check-fmt lint test'.
+# It runs under /bin/sh too, so it must be a command line, not a shell function.
 git rebase --exec "$GATE && bash $REVIEW" "$TARGET" || exit 1
 CANDIDATE=$(git rev-parse HEAD)
 git update-ref -m 'weave rebase: every commit gated and reviewed' \
@@ -568,21 +571,25 @@ git update-ref -m 'weave rebase: every commit gated and reviewed' \
 Each replayed commit gets two checks before the next replay starts. The full
 gate runs over it, and the review step compares the change the replay applied
 with the change its source commit made, using the same `changed_lines` helper
-as the scrutiny section. A difference is expected only where the target edited
-nearby, so it stops the rebase as a review stop: read the replayed commit's
-diff, the paths Weave reported as auto-resolved or settled by rule, and the
-non-code and literal hunks in it, write the explanation into the operation
-receipt, and only then run `git rebase --continue`. A replay that applied
-exactly its source commit's own change composed nothing new, so its remaining
-review is the one its author already did. A failing step stops the rebase, so
-the next replay never builds on an unchecked or unreviewed commit, and
-`git update-ref` with the old value fails if the branch moved meanwhile, which
-is a lease on the local ref. At a conflict stop, resolve, `git add`, run the
-gate and the review by hand over the staged result, and then continue with the
-same `-c` overrides. Publish the result with `git push --force-with-lease`,
-naming the expected remote value, and run the semantic audit below against the
-final `HEAD`. For untrusted changes, run this whole procedure, gate and review
-included, in an isolated checkout with no operator credentials.
+as the scrutiny section. The procedure writes that helper's definition into the
+review script rather than exporting it: Git runs `--exec` through `/bin/sh`,
+and where that is dash an exported bash function never reaches the step, so the
+script must not depend on anything defined only in the caller's shell. A
+difference is expected only where the target edited nearby, so it stops the
+rebase as a review stop: read the replayed commit's diff, the paths Weave
+reported as auto-resolved or settled by rule, and the non-code and literal
+hunks in it, write the explanation into the operation receipt, and only then run
+`git rebase --continue`. A replay that applied exactly its source commit's own
+change composed nothing new, so its remaining review is the one its author
+already did. A failing step stops the rebase, so the next replay never builds
+on an unchecked or unreviewed commit, and `git update-ref` with the old value
+fails if the branch moved meanwhile, which is a lease on the local ref. At a
+conflict stop, resolve, `git add`, run the gate and the review by hand over the
+staged result, and then continue with the same `-c` overrides. Publish the
+result with `git push --force-with-lease`, naming the expected remote value,
+and run the semantic audit below against the final `HEAD`. For untrusted
+changes, run this whole procedure, gate and review included, in an isolated
+checkout with no operator credentials.
 
 Run a per-replay guard directly only on commits trusted to execute as the local
 user. `--exec` runs in the replayed tree, so a contributor's `build.rs` or test

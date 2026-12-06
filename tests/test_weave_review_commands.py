@@ -13,6 +13,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,8 +37,15 @@ def _documented_helper() -> str:
 
 
 def _env() -> dict[str, str]:
-    """Return an environment isolated from ambient Git configuration."""
-    return os.environ | {
+    """Return a minimal environment, as on a CI runner, free of Git configuration.
+
+    Starting from nothing but `PATH` and `HOME` keeps an exported shell
+    function, or any other ambient state, from satisfying a documented step
+    that should be self-contained.
+    """
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ.get("HOME", os.devnull),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_SYSTEM": os.devnull,
         "GIT_AUTHOR_NAME": "t",
@@ -209,15 +217,41 @@ def _gated_rebase_fixture(repository: Path, *, collide: bool = False) -> dict[st
     return {"BRANCH_BASE": branch_base, "OLD_HEAD": old_head, "TARGET": target}
 
 
+def _function_free_bash(directory: Path) -> Path:
+    """Write a `bash` shim that drops exported shell functions; return its directory.
+
+    Git runs each `--exec` step through `/bin/sh`. Where that is dash, as on
+    Debian and Ubuntu runners, the `BASH_FUNC_*` variables `export -f` creates
+    are discarded, so a `bash` started by the step sees no caller function.
+    Where `/bin/sh` is bash they survive, which hid the defect locally. Putting
+    this shim first on `PATH` reproduces the dash behaviour on every host.
+    """
+    shim_directory = directory / "function-free-bin"
+    shim_directory.mkdir()
+    shim = shim_directory / "bash"
+    shim.write_text(
+        f"#!{sys.executable} -I\n"
+        "import os, sys\n"
+        "env = {k: v for k, v in os.environ.items() if not k.startswith('BASH_FUNC_')}\n"
+        f"os.execve({BASH!r}, ['bash', *sys.argv[1:]], env)\n",
+        encoding="utf-8",
+    )
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    return shim_directory
+
+
 def _run_gated_rebase(
     repository: Path, gate: str, inputs: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
     """Run the documented procedure with `gate` as the repository's full gate."""
     script = f"{_documented_helper()}\n{_documented_rebase_gate()}"
+    env = _env() | {"GATE": gate, "TMPDIR": str(repository.parent)} | inputs
+    shim_directory = _function_free_bash(repository.parent)
+    env["PATH"] = f"{shim_directory}{os.pathsep}{env['PATH']}"
     return subprocess.run(  # noqa: S603 - fixed interpreter, documented script.
         [BASH, "-c", script],
         cwd=repository,
-        env=_env() | {"GATE": gate} | inputs,
+        env=env,
         text=True,
         capture_output=True,
         check=False,

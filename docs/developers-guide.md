@@ -1450,8 +1450,15 @@ after every replayed commit has passed (the skill's "Gate a rebase before the
 branch moves" procedure, executed by `tests/test_weave_review_commands.py`),
 and executable gate steps for untrusted changes run in an isolated,
 credential-free checkout. The review helper `changed_lines` is extracted from
-`SKILL.md` and executed by `tests/test_weave_review_commands.py`. The skill
-tests assert these requirements, so reword them only with the tests.
+`SKILL.md` and executed by `tests/test_weave_review_commands.py`. Git runs each
+`--exec` step through `/bin/sh`, and where that is dash, as on the Ubuntu CI
+runner, exported bash functions are dropped, so the review script embeds the
+helper's definition instead of relying on `export -f`. The gated-rebase tests
+therefore run from a minimal environment holding only `PATH`, `HOME`, and fixed
+Git identity and configuration, with a `bash` shim first on `PATH` that discards
+`BASH_FUNC_*` variables; a step that leans on the caller's shell fails locally
+as it does in CI, even where `/bin/sh` is bash. The skill tests assert these
+requirements, so reword them only with the tests.
 
 ### Read-only primary checkout
 
