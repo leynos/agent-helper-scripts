@@ -2211,9 +2211,12 @@ The style guide's "Tested correctness" bullet, in
 requires every executable fenced example in a published, user-facing document
 to carry a `<!-- tested-example: <identifier> -->` marker on the line
 immediately before its fence, so a shared loader can pull the example straight
-out of the shipped Markdown and hand it to a test. The marker must be the line
-directly above the fence's opening line; a marker separated from its fence by a
-blank line, or by any other content, does not count.
+out of the shipped Markdown and hand it to a test. An example that is published
+without execution coverage instead carries
+`<!-- illustrative-example: <identifier> | <reason> -->`, where the reason
+states why it is not executed. Both marker types are validated. The marker must
+be the line directly above the fence's opening line; a marker separated from
+its fence by a blank line, or by any other content, does not count.
 
 An opening fence may use a run of three or more backticks, and its closing
 fence must use a run at least as long as its opener. This is what lets a
@@ -2222,11 +2225,14 @@ closing the outer block.
 
 `tests/tested_example_test_support.py` is that loader. It exports:
 
-- `load_tested_examples(path)` — reads a Markdown file from disk, by path,
-  and returns a `list[TestedExample]`, one entry per executable fence, in
-  document order.
+- `load_tested_examples(path, *, include_illustrative=False)` — reads a
+  Markdown file from disk, by path, and returns a `list[TestedExample]`, one
+  entry per selected fence, in document order. Tested examples are returned by
+  default; illustrative examples are added only when `include_illustrative` is
+  true. Both marker types are validated either way.
 - `TestedExample` — a frozen dataclass carrying `identifier`, `language`,
-  `body`, and the fence's 1-indexed opening `line`.
+  `body`, the fence's 1-indexed opening `line`, and `reason` (`None` for a
+  tested fence, and the stated reason for an illustrative one).
 - `TestedExampleError` — a `ValueError` subclass raised on a contract
   violation, with a message naming the file and line.
 - `NON_EXECUTABLE_LANGUAGES` — the frozen set of fence languages the
@@ -2251,12 +2257,14 @@ the surrounding section or component — for example `daisyui-avatar-basic` or
 `femtologging-handler-flush` — rather than a positional counter, so that
 reordering a document does not renumber unrelated markers.
 
-The loader rejects four failure modes, each raising `TestedExampleError` with a
+The loader rejects five failure modes, each raising `TestedExampleError` with a
 message naming the offending line:
 
 - an executable fence with no marker immediately above it;
-- a marker whose identifier is empty;
-- a duplicate identifier reused within the same document; and
+- a `tested-example` marker whose identifier is empty;
+- an `illustrative-example` marker whose identifier or reason is empty;
+- an identifier reused within the same document, across either marker type;
+  and
 - a fence that is opened but never closed.
 
 Four published documents currently sit under the contract:
@@ -2268,14 +2276,41 @@ Four published documents currently sit under the contract:
 and asserts each satisfies the contract in full — every executable fence
 marked, every identifier unique within its document, and the expected fence
 count and language set unchanged. It checks 93 examples in the daisyUI guide,
-14 in the Femtologging guide, 21 in the scripting standards, and 7 Rust fences
+14 in the Femtologging guide, 22 in the scripting standards, and 7 Rust fences
 in the Rust doctest guide, so a regression in any document's markers, or a bug
 in the loader itself, fails a test rather than surfacing only when a downstream
 example-execution test silently stops running.
-`tests/test_tested_example_loader.py` exercises the four failure modes above
-against small inline documents, checking the specific diagnostic each raises,
-and separately confirms that an unmarked or marked mermaid fence is accepted
-and excluded from the results.
+`tests/test_tested_example_loader.py` exercises the failure modes above against
+small inline documents, checking the specific diagnostic each raises, and
+separately confirms that an unmarked or marked mermaid fence is accepted and
+excluded from the results. Hypothesis properties also check that any
+delimiter-free identifier and reason round-trip unchanged, and that a marker
+whose identifier or reason is only whitespace is rejected.
+
+Scripting tests associate each runtime-tested example with an
+`@pytest.mark.executes_example(<identifier>)` marker, registered in
+`pyproject.toml`. A parametrized test carries the marker on each parameter, so
+a selected case declares only the example it runs. `conftest.py` records those
+markers from the items pytest actually collected, and
+`test_scripting_example_markers_match_execution_tests` compares that set with
+the guide's tested identifiers, so a marker on an unused constant declares
+nothing. That comparison runs only in a full run: a selective invocation (a
+subset of files, a node ID, a keyword or marker expression, a deselection, or a
+last-failed rerun, whose cache may deselect items) skips it rather than judging
+an incomplete marker set, and a full run whose collection loses a scripting
+runtime module reports that loss. The autouse `_marked_examples_must_execute`
+fixture checks each marked test's per-test execution slice, so a stale marker
+or an earlier test's execution cannot satisfy it. The `pytest_sessionfinish`
+hook then compares every collected marked item with the items that completed,
+catching a marked test that pytest skipped during setup even when an unmarked
+test executed the same identifier or a sibling parameter for it ran;
+collection-only runs are exempt. Both checks look at completed marked
+executions, not declarations or unmarked imports.
+`tests/test_executes_example_guard.py` uses `pytester` to prove the guard
+errors the run for an unexecuted marker, a skipped marker, a skipped marker
+with an unmarked execution, a skipped sibling case, and a marker satisfied only
+by an earlier test; that an unused marked constant declares nothing; and that
+selective, last-failed, and partial contract runs skip the comparison.
 
 The Rust doctest guide adds a compiler-backed check.
 `tests/test_rust_doctest_dry_guide_examples.py` takes the Section 4.2
@@ -2308,16 +2343,32 @@ fences in `documentation-library/scripting-standards.md`. It builds on
 - `execute_source(...)` — writes extracted source to a temporary module and
   loads it through `importlib`, so examples run from a file-backed module
   rather than a direct `exec`.
-- `execute_example(identifier, ...)` — executes one marked Python fence in an
-  isolated module namespace.
+- `load_example(identifier, ...)` — loads one marked Python fence without
+  recording an execution; use it when the fence defines a callable that the
+  test invokes afterwards.
+- `ExampleExecutionLog` — owns the append-only execution log, the collected
+  marker, module, and marked-item names, and the items that completed. It
+  exposes `execute` for a fence whose module body is the behaviour, `invoke`
+  for a callable, and `record`, `mark`, `executed_since`, `replace_collection`,
+  `complete_item`, `missing_marked_items`, and a `snapshot`/`restore` pair for
+  nested sessions.
+- `execution_log` — the pytest fixture in `tests/conftest.py` that returns the
+  session's log; `pytest_configure` creates it, so no module-level singleton
+  exists.
 
-`execute_example` names the temporary module after the example identifier, so a
-traceback points at that fence; `execute_source` defaults to `example.py` for
-callers that pass their own module, such as the `scripts.package` registration
-in the Cyclopts tests. The caller's `__file__`, `__name__` and extra globals
-are preserved in both cases. `tests/test_scripting_standards_examples.py` and
-`tests/test_scripting_standards_cyclopts_examples.py` use these helpers; the
-latter covers the Cyclopts JSON contract and the documented environment test.
+`execution_log.execute` names the temporary module after the example
+identifier, so a traceback points at that fence; `execute_source` defaults to
+`example.py` for callers that pass their own module, such as the
+`scripts.package` registration in the Cyclopts tests. The caller's `__file__`,
+`__name__` and extra globals are preserved. Only the log records:
+`execution_log.execute` records after the module body runs, and
+`execution_log.invoke` records after the callable returns, so removing the
+invocation removes the record. The autouse `_marked_examples_must_execute`
+fixture in `tests/conftest.py` compares the per-test slice of the log with the
+item's `executes_example` markers. `tests/test_scripting_standards_examples.py`
+and `tests/test_scripting_standards_cyclopts_examples.py` use these helpers;
+the latter covers the Cyclopts JSON contract and the documented environment
+test.
 
 ### Executing the Femtologging example
 

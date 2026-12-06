@@ -27,8 +27,9 @@ import yaml
 from scripting_standards_example_support import (
     EXAMPLES,
     SCRIPTING_STANDARDS_PATH,
+    ExampleExecutionLog,
     example_source,
-    execute_example,
+    load_example,
 )
 
 PARAMETER_EXAMPLES = {
@@ -197,8 +198,12 @@ def test_ci_example_is_valid_yaml_and_maps_inputs() -> None:
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("catalogue-definition", "catalogue-scoped-use")
 def test_shared_catalogue_example_runs_a_registered_git_command(
-    cmd_mox: CmdMox, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    cmd_mox: CmdMox,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The shared catalogue resolves the registered program and command result."""
     package_path = tmp_path / "project"
@@ -216,7 +221,12 @@ def test_shared_catalogue_example_runs_a_registered_git_command(
     ).returns(stdout="a1b2c3\n")
     cmd_mox.replay()
 
-    namespace = execute_example("catalogue-scoped-use")
+    # Importing the scoped example executes the catalogue definition written
+    # above, so both shipped fences run in this one invocation.
+    namespace = execution_log.execute(
+        "catalogue-scoped-use",
+        also_executes=("catalogue-definition",),
+    )
 
     cmd_mox.verify()
     assert namespace["last_commit"] == "a1b2c3", (
@@ -225,8 +235,11 @@ def test_shared_catalogue_example_runs_a_registered_git_command(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("capture-output")
 def test_capture_output_example_returns_the_successful_stdout(
-    cmd_mox: CmdMox, capsys: pytest.CaptureFixture[str]
+    cmd_mox: CmdMox,
+    capsys: pytest.CaptureFixture[str],
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The output example captures and echoes beta2 command output."""
     cmd_mox.mock("git").with_args("status", "--short").returns(
@@ -234,7 +247,7 @@ def test_capture_output_example_returns_the_successful_stdout(
     )
     cmd_mox.replay()
 
-    namespace = execute_example("capture-output")
+    namespace = execution_log.execute("capture-output")
 
     cmd_mox.verify()
     assert namespace["result"].ok, "the successful status command must be ok"
@@ -249,6 +262,7 @@ def test_capture_output_example_returns_the_successful_stdout(
 @pytest.mark.cmd_mox(auto_lifecycle=False)
 def test_capture_output_example_keeps_nonzero_results_explicit(
     cmd_mox: CmdMox,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """A completed nonzero command follows the example's exit-code path."""
     cmd_mox.mock("git").with_args("status", "--short").returns(
@@ -257,14 +271,16 @@ def test_capture_output_example_keeps_nonzero_results_explicit(
     cmd_mox.replay()
 
     with pytest.raises(SystemExit) as failure:
-        execute_example("capture-output")
+        execution_log.execute("capture-output")
 
     cmd_mox.verify()
     assert failure.value.code == 7, "the example must preserve the command exit code"
 
 
 def test_capture_output_example_surfaces_a_missing_executable(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """A registered program absent from PATH raises at launch in beta2."""
     empty_path = tmp_path / "empty-path"
@@ -272,12 +288,15 @@ def test_capture_output_example_surfaces_a_missing_executable(
     monkeypatch.setenv("PATH", str(empty_path))
 
     with pytest.raises(FileNotFoundError, match="git"):
-        execute_example("capture-output")
+        execution_log.execute("capture-output")
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("execution-context-input")
 def test_execution_context_example_runs_with_cwd_environment_and_stdin(
-    cmd_mox: CmdMox, tmp_path: Path
+    cmd_mox: CmdMox,
+    tmp_path: Path,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The beta2 context and stdin arguments reach both successful commands."""
     def git_handler(invocation: Invocation) -> tuple[str, str, int]:
@@ -291,7 +310,7 @@ def test_execution_context_example_runs_with_cwd_environment_and_stdin(
     git = cmd_mox.mock("git").times(2).runs(git_handler)
     cmd_mox.replay()
 
-    namespace = execute_example(
+    namespace = execution_log.execute(
         "execution-context-input",
         filename=tmp_path / "scripts" / "publish.py",
     )
@@ -328,14 +347,18 @@ def test_execution_context_example_runs_with_cwd_environment_and_stdin(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
-def test_presence_flag_example_builds_the_expected_argv(cmd_mox: CmdMox) -> None:
+@pytest.mark.executes_example("presence-flags")
+def test_presence_flag_example_builds_the_expected_argv(
+    cmd_mox: CmdMox,
+    execution_log: ExampleExecutionLog,
+) -> None:
     """The shipped assertion and command execution preserve Cargo's flag form."""
     cmd_mox.mock("cargo").with_args(
         "build", "--release", "--target=x86_64-unknown-linux-gnu"
     ).returns()
     cmd_mox.replay()
 
-    namespace = execute_example("presence-flags")
+    namespace = execution_log.execute("presence-flags")
 
     cmd_mox.verify()
     assert namespace["command"].argv == (
@@ -346,8 +369,10 @@ def test_presence_flag_example_builds_the_expected_argv(cmd_mox: CmdMox) -> None
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("pipeline-results")
 def test_pipeline_example_checks_all_stages_and_returns_final_stdout(
     cmd_mox: CmdMox,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The pipeline example executes both registered stages and captures grep."""
     cmd_mox.mock("git").with_args(
@@ -356,7 +381,7 @@ def test_pipeline_example_checks_all_stages_and_returns_final_stdout(
     cmd_mox.mock("grep").with_args("fix").returns(stdout="a1b2c3 fix observer\n")
     cmd_mox.replay()
 
-    namespace = execute_example("pipeline-results")
+    namespace = execution_log.execute("pipeline-results")
 
     cmd_mox.verify()
     assert namespace["result"].ok, "both pipeline stages must succeed"
@@ -366,8 +391,10 @@ def test_pipeline_example_checks_all_stages_and_returns_final_stdout(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("concurrent-commands")
 def test_concurrent_example_runs_bounded_commands_in_submission_order(
     cmd_mox: CmdMox,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The beta2 concurrent runner returns both successful commands in order."""
     def cargo_handler(invocation: Invocation) -> tuple[str, str, int]:
@@ -380,9 +407,11 @@ def test_concurrent_example_runs_bounded_commands_in_submission_order(
 
     cargo = cmd_mox.mock("cargo").times(2).runs(cargo_handler)
     cmd_mox.replay()
-    namespace = execute_example("concurrent-commands")
+    namespace = load_example("concurrent-commands")
 
-    aggregate = asyncio.run(namespace["run_all"]())
+    aggregate = execution_log.invoke(
+        "concurrent-commands", lambda: asyncio.run(namespace["run_all"]())
+    )
 
     cmd_mox.verify()
     assert {tuple(invocation.args) for invocation in cargo.invocations} == {
@@ -413,7 +442,7 @@ def test_concurrent_example_generated_batches_keep_order_and_bounds(
             exit_codes=exit_codes,
             delays_ms=delays_ms,
         )
-        namespace = execute_example("concurrent-commands")
+        namespace = load_example("concurrent-commands")
         aggregate = _run_concurrent_example_batch(
             namespace,
             len(exit_codes),
@@ -465,7 +494,7 @@ def test_concurrent_example_fail_fast_maps_compacted_results_to_submissions(
             exit_codes=exit_codes,
             delays_ms=delays_ms,
         )
-        namespace = execute_example("concurrent-commands")
+        namespace = load_example("concurrent-commands")
         aggregate = _run_concurrent_example_batch(
             namespace,
             command_count,
@@ -492,16 +521,18 @@ def test_concurrent_example_fail_fast_maps_compacted_results_to_submissions(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("observer-exit")
 def test_observer_example_filters_non_exit_events_and_logs_exit(
     cmd_mox: CmdMox,
     caplog: pytest.LogCaptureFixture,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """A real non-exit ExecEvent is ignored before exit-only fields are read."""
     cmd_mox.mock("cargo").with_args("check").returns()
     cmd_mox.replay()
     caplog.set_level(logging.INFO)
 
-    execute_example("observer-exit")
+    execution_log.execute("observer-exit")
 
     cmd_mox.verify()
     records = [record for record in caplog.records if record.msg.startswith("Completed")]
@@ -512,30 +543,48 @@ def test_observer_example_filters_non_exit_events_and_logs_exit(
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("cmd-mox-tests")
 def test_cmd_mox_happy_path_example_replays_and_verifies(
-    cmd_mox: CmdMox, tmp_path: Path
+    cmd_mox: CmdMox,
+    tmp_path: Path,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The published cmd-mox happy-path test runs against the beta2 API."""
-    namespace = execute_example("cmd-mox-tests")
+    namespace = load_example("cmd-mox-tests")
 
-    namespace["test_git_tag_happy_path"](cmd_mox, tmp_path)
+    execution_log.invoke(
+        "cmd-mox-tests",
+        namespace["test_git_tag_happy_path"],
+        cmd_mox,
+        tmp_path,
+    )
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
 def test_cmd_mox_failure_example_preserves_stderr_and_exit_code(
-    cmd_mox: CmdMox, tmp_path: Path
+    cmd_mox: CmdMox,
+    tmp_path: Path,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The published failure test distinguishes nonzero results from exceptions."""
-    namespace = execute_example("cmd-mox-tests")
+    namespace = execution_log.execute("cmd-mox-tests")
 
     namespace["test_git_tag_failure_surface_error"](cmd_mox, tmp_path)
 
 
 @pytest.mark.cmd_mox(auto_lifecycle=False)
+@pytest.mark.executes_example("cmd-mox-spy")
 def test_cmd_mox_spy_example_records_passthrough_arguments(
-    cmd_mox: CmdMox, tmp_path: Path
+    cmd_mox: CmdMox,
+    tmp_path: Path,
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The published spy example records the real command's single argument."""
-    namespace = execute_example("cmd-mox-spy")
+    namespace = load_example("cmd-mox-spy")
 
-    namespace["test_spy_and_record"](cmd_mox, tmp_path)
+    execution_log.invoke(
+        "cmd-mox-spy",
+        namespace["test_spy_and_record"],
+        cmd_mox,
+        tmp_path,
+    )

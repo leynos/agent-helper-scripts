@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from hypothesis import given, settings, strategies as st
 import pytest
 
 from tested_example_test_support import TestedExampleError, load_tested_examples
@@ -136,3 +137,85 @@ def test_a_four_backtick_fence_is_recognised_and_returned(
     assert example.identifier == "nested-fence-example"
     assert example.language == "markdown"
     assert example.body == "```python\nprint('hi')\n```"
+
+
+def test_illustrative_examples_are_opt_in(tmp_path: Path) -> None:
+    """Illustrations remain available to syntax checks and carry their reasons."""
+    document = _write_document(
+        tmp_path,
+        "<!-- illustrative-example: fragment | Needs an enclosing function. -->\n"
+        "```python\npass\n```\n",
+    )
+    assert load_tested_examples(document) == []
+    (example,) = load_tested_examples(document, include_illustrative=True)
+    assert example.identifier == "fragment"
+    assert example.reason == "Needs an enclosing function."
+
+
+@pytest.mark.parametrize("marker", ["fragment", "fragment | ", " | reason"])
+def test_an_ill_formed_illustrative_marker_is_rejected(
+    tmp_path: Path, marker: str
+) -> None:
+    """An illustrative marker requires a nonempty identifier and reason."""
+    document = _write_document(
+        tmp_path, f"<!-- illustrative-example: {marker} -->\n```python\npass\n```\n"
+    )
+    with pytest.raises(TestedExampleError, match="requires an identifier and a reason"):
+        load_tested_examples(document)
+
+
+def test_an_identifier_is_unique_across_marker_types(tmp_path: Path) -> None:
+    """An illustrative identifier cannot collide with a tested identifier."""
+    document = _write_document(
+        tmp_path,
+        "<!-- illustrative-example: repeated | Needs a repository. -->\n"
+        "```python\npass\n```\n\n"
+        "<!-- tested-example: repeated -->\n```python\npass\n```\n",
+    )
+    with pytest.raises(TestedExampleError, match="duplicate tested-example identifier"):
+        load_tested_examples(document)
+
+
+#: Marker text without the comment delimiters, a pipe, or a line break, so the
+#: generated identifier or reason survives the single-line marker grammar.
+_MARKER_TEXT = st.from_regex(
+    r"[A-Za-z0-9][A-Za-z0-9 ._-]*[A-Za-z0-9]", fullmatch=True
+)
+
+
+@settings(derandomize=True, deadline=None)
+@given(identifier=_MARKER_TEXT, reason=_MARKER_TEXT)
+def test_illustrative_marker_text_round_trips(
+    tmp_path_factory: pytest.TempPathFactory,
+    identifier: str,
+    reason: str,
+) -> None:
+    """Any delimiter-free identifier and reason round-trip unchanged."""
+    document = _write_document(
+        tmp_path_factory.mktemp("illustrative-round-trip"),
+        f"<!-- illustrative-example: {identifier} | {reason} -->\n"
+        "```python\npass\n```\n",
+    )
+    (example,) = load_tested_examples(document, include_illustrative=True)
+    assert example.identifier == identifier
+    assert example.reason == reason
+
+
+@settings(derandomize=True, deadline=None)
+@given(
+    identifier=st.text(alphabet=" \t", min_size=0),
+    reason=st.text(alphabet=" \t", min_size=0),
+)
+def test_an_illustrative_marker_with_a_blank_side_is_rejected(
+    tmp_path_factory: pytest.TempPathFactory,
+    identifier: str,
+    reason: str,
+) -> None:
+    """A marker whose identifier or reason is blank is always rejected."""
+    document = _write_document(
+        tmp_path_factory.mktemp("illustrative-blank-side"),
+        f"<!-- illustrative-example: {identifier} | {reason} -->\n"
+        "```python\npass\n```\n",
+    )
+    with pytest.raises(TestedExampleError, match="requires an identifier and a reason"):
+        load_tested_examples(document)

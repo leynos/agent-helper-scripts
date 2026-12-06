@@ -5,7 +5,7 @@ style guide's "Tested correctness" bullet directly from their shipped paths,
 never from a copied fixture, and assert that each satisfies the contract in
 full: every executable fence carries a marker, every identifier is unique
 within its document, and no fence is left unterminated. The expected example
-counts are 93 for the daisyUI guide, 14 for the Femtologging guide, 21 for the
+counts are 93 for the daisyUI guide, 14 for the Femtologging guide, 22 for the
 scripting standards, and 7 for the Rust doctest guide. A regression in any
 document's markers, or a bug in the loader itself, fails one of these tests
 rather than surfacing only when a downstream example-execution test silently
@@ -17,6 +17,13 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
+from scripting_standards_example_support import (
+    ExampleExecutionLog,
+    RunSelection,
+    is_full_test_run,
+)
 from tested_example_test_support import TestedExample, load_tested_examples
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +43,7 @@ RUST_DOCTEST_DRY_GUIDE_PATH = (
 #: rather than a silent drift.
 DAISYUI_EXPECTED_EXAMPLE_COUNT = 93
 FEMTOLOGGING_EXPECTED_EXAMPLE_COUNT = 14
-SCRIPTING_STANDARDS_EXPECTED_EXAMPLE_COUNT = 21
+SCRIPTING_STANDARDS_EXPECTED_EXAMPLE_COUNT = 22
 RUST_DOCTEST_DRY_GUIDE_EXPECTED_EXAMPLE_COUNT = 7
 
 
@@ -90,14 +97,14 @@ def test_the_femtologging_guide_marks_every_executable_fence_but_not_mermaid() -
 
 
 def test_scripting_standards_marks_every_python_and_yaml_fence() -> None:
-    """The scripting standards mark all 20 Python examples and the YAML example."""
-    examples = load_tested_examples(SCRIPTING_STANDARDS_PATH)
+    """The scripting standards mark all 21 Python examples and the YAML example."""
+    examples = load_tested_examples(SCRIPTING_STANDARDS_PATH, include_illustrative=True)
     _assert_contract_satisfied(
         examples, expected_count=SCRIPTING_STANDARDS_EXPECTED_EXAMPLE_COUNT
     )
     language_counts = Counter(example.language for example in examples)
-    assert language_counts == Counter({"python": 20, "yaml": 1}), (
-        "expected exactly 20 python and 1 yaml fence, found "
+    assert language_counts == Counter({"python": 21, "yaml": 1}), (
+        "expected exactly 21 python and 1 yaml fence, found "
         f"{language_counts!r}"
     )
 
@@ -115,4 +122,24 @@ def test_the_rust_doctest_guide_marks_every_rust_fence() -> None:
     identifiers = {example.identifier for example in examples}
     assert "doctest-helpers-library" in identifiers, (
         "the Section 4.2 helper example must keep its stable identifier"
+    )
+
+
+def test_scripting_example_markers_match_execution_tests(
+    request: pytest.FixtureRequest,
+    execution_log: ExampleExecutionLog,
+) -> None:
+    """Collected example markers cover every tested scripting identifier.
+
+    ``conftest.py`` records the ``executes_example`` markers on the tests
+    pytest actually collected, so a marker left on a constant that no test
+    uses declares nothing. A selective run skips this comparison rather than
+    judging an incomplete marker set; the full suite enforces it.
+    """
+    if not is_full_test_run(RunSelection.from_config(request.config)):
+        pytest.skip("selective run; the full suite enforces example coverage")
+    examples = load_tested_examples(SCRIPTING_STANDARDS_PATH)
+    tested = {example.identifier for example in examples}
+    assert execution_log.collected_markers == tested, (
+        "collected executes_example markers must cover every tested example"
     )

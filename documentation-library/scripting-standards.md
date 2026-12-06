@@ -54,6 +54,11 @@ Employ Cyclopts when a script requires parameters, particularly under CI with
 Version 4.3 supports the `result_action` argument used to invoke the app in
 tests.
 
+Both reference scripts accept `--dry-run`. The contract tests execute them with
+that flag and an output directory under a temporary path, so a consumer can run
+the published examples without invoking external tools or writing into the
+checkout.
+
 <!-- tested-example: cyclopts-cli -->
 ```python
 #!/usr/bin/env -S uv run --script
@@ -138,7 +143,7 @@ Guidance:
 - Parameter names should be descriptive and stable. Where a legacy flag name
   must remain available, add an alias:
 
-  <!-- tested-example: cyclopts-parameter-name -->
+  <!-- illustrative-example: cyclopts-parameter-name | Needs a command. -->
   ```python
   package_name: Annotated[Optional[str], Parameter(aliases=["--name"])] = None
   ```
@@ -146,14 +151,14 @@ Guidance:
 - Where a specific delimiter is required for an environment list (for example,
   comma‑separated `formats`), specify it per parameter:
 
-  <!-- tested-example: cyclopts-parameter-config -->
+  <!-- illustrative-example: cyclopts-parameter-config | Needs a command. -->
   ```python
   formats: Annotated[list[str] | None, Parameter(env_var_split=",")] = None
   ```
 
 - Per‑parameter environment names can be pinned for backwards compatibility:
 
-  <!-- tested-example: cyclopts-parameter-output -->
+  <!-- illustrative-example: cyclopts-parameter-output | Needs a command. -->
   ```python
   config_out: Annotated[Optional[Path], Parameter(env_var="INPUT_CONFIG_PATH")] = None
   ```
@@ -416,7 +421,7 @@ secrets before exporting arguments, environment values or output to telemetry.
 
 ### Project roots, joins, and ensuring directories
 
-<!-- tested-example: path-roots -->
+<!-- illustrative-example: path-roots | Needs a project layout. -->
 ```python
 from __future__ import annotations
 from pathlib import Path
@@ -431,7 +436,7 @@ cfg = PROJECT_ROOT.joinpath("config", "release.toml").resolve()
 
 ### Reading / writing files and atomic updates
 
-<!-- tested-example: atomic-file-write -->
+<!-- illustrative-example: atomic-file-write | Needs a write test. -->
 ```python
 from pathlib import Path
 import tempfile
@@ -452,7 +457,7 @@ tmp_path.replace(f)  # atomic on POSIX
 
 ### Globbing, filtering, and safe deletion
 
-<!-- tested-example: safe-globbing -->
+<!-- illustrative-example: safe-globbing | Deletes a build file. -->
 ```python
 from pathlib import Path
 
@@ -582,8 +587,14 @@ def test_reads_env_and_defaults(monkeypatch, tmp_path, capsys):
     # Assert
     payload = json.loads(capsys.readouterr().out)
     assert payload["version"] == "1.2.3"
+```
 
+Patch a helper with `pytest-mock` when a dependency must be replaced. The
+following test needs a consumer project that provides `scripts.helpers` and the
+`pytest-mock` plugin:
 
+<!-- illustrative-example: pytest-mock | Needs a consumer project. -->
+```python
 def test_patch_python_dependency(mocker):
     # Example: patch a helper function used by the script
     from scripts import helpers
@@ -596,7 +607,7 @@ def test_patch_python_dependency(mocker):
 
 Enable the plugin in `conftest.py`:
 
-<!-- tested-example: pytest-plugin -->
+<!-- illustrative-example: pytest-plugin | Needs a consumer project. -->
 ```python
 pytest_plugins = ("cmd_mox.pytest_plugin",)
 ```
@@ -738,7 +749,7 @@ results and exceptions that prevent completion.
 
 ## CI wiring: GitHub Actions (Cyclopts‑first)
 
-<!-- tested-example: ci-build-workflow -->
+<!-- illustrative-example: ci-build-workflow | Needs GitHub Actions. -->
 ```yaml
 - name: Build
   shell: bash

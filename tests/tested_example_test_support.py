@@ -5,13 +5,17 @@ The documentation style guide's "Tested correctness" bullet
 executable fenced example in a published, user-facing document to carry a
 ``<!-- tested-example: <identifier> -->`` marker on the line immediately
 before its fence, so a shared loader can pull the example straight out of the
-shipped Markdown and hand it to a test.
+shipped Markdown and hand it to a test. Illustrative examples use
+``<!-- illustrative-example: <identifier> | <reason> -->`` instead.
 
 This module is that loader. It reads a Markdown file from disk, by path, and
 returns the fenced examples the contract covers, or raises with a message
 naming the file and line for every violation the contract forbids: an
-executable fence with no marker, a marker with an empty identifier, a
-duplicate identifier within the document, and a fence that is never closed.
+executable fence with no marker, a marker with an empty identifier, an
+illustrative marker without a reason, a duplicate identifier within the
+document, and a fence that is never closed. Tested examples are returned by
+default; ``include_illustrative=True`` also returns illustrative fences, while
+both marker types are always validated.
 
 Executable-language decision
 -----------------------------
@@ -76,6 +80,10 @@ _MARKER_RE = re.compile(
     r"^[ \t]*<!--\s*tested-example:\s*(?P<identifier>.*?)\s*-->\s*$"
 )
 
+_ILLUSTRATIVE_MARKER_RE = re.compile(
+    r"^[ \t]*<!--\s*illustrative-example:\s*(?P<content>.*?)\s*-->\s*$"
+)
+
 #: Matches a fence's opening line, capturing the opening backtick run (three
 #: or more, per CommonMark) and its language tag (which may be empty when
 #: the author omitted one). The closing fence must use a run of backticks at
@@ -110,6 +118,8 @@ class TestedExample:
     line
         The 1-indexed line number of the fence's opening line, for
         diagnostics.
+    reason
+        The stated reason for an illustrative fence, or None for a tested fence.
     """
 
     #: Not a pytest test class; the name matches the contract it models, so
@@ -120,6 +130,7 @@ class TestedExample:
     language: str
     body: str
     line: int
+    reason: str | None = None
 
 
 class TestedExampleError(ValueError):
@@ -129,7 +140,9 @@ class TestedExampleError(ValueError):
     __test__ = False
 
 
-def load_tested_examples(path: Path) -> list[TestedExample]:
+def load_tested_examples(
+    path: Path, *, include_illustrative: bool = False
+) -> list[TestedExample]:
     """Load every tested example from a published Markdown file.
 
     Parameters
@@ -137,11 +150,13 @@ def load_tested_examples(path: Path) -> list[TestedExample]:
     path
         The Markdown file to read, from the document as shipped rather than
         a copied fixture.
+    include_illustrative
+        Also return illustrative fences. Both marker types are always validated.
 
     Returns
     -------
     list[TestedExample]
-        One entry per executable fence, in document order.
+        The selected examples, in document order.
 
     Raises
     ------
@@ -155,77 +170,123 @@ def load_tested_examples(path: Path) -> list[TestedExample]:
     seen_at: dict[str, int] = {}
 
     index = 0
-    total = len(lines)
-    while index < total:
-        fence_match = _FENCE_OPEN_RE.match(lines[index])
-        if fence_match is None:
-            index += 1
+    while index < len(lines):
+        example, index = _read_example(lines, index, path)
+        if example is None:
             continue
 
-        fence_line = index + 1
-        fence = fence_match.group("fence")
-        language = fence_match.group("language")
-        marker_identifier = _marker_identifier_before(lines, index, path, fence_line)
-
-        body_lines, body_end_index = _read_fence_body(
-            lines, index, fence, path, fence_line
-        )
-
-        if language in NON_EXECUTABLE_LANGUAGES:
-            index = body_end_index + 1
-            continue
-
-        if marker_identifier is None:
-            raise TestedExampleError(
-                f"{path}:{fence_line}: executable fence (language "
-                f"{language!r}) is missing a `tested-example` marker "
-                "immediately before it"
-            )
-
-        first_seen = seen_at.get(marker_identifier)
+        first_seen = seen_at.get(example.identifier)
         if first_seen is not None:
             raise TestedExampleError(
-                f"{path}:{fence_line}: duplicate tested-example identifier "
-                f"{marker_identifier!r} (first used at line {first_seen})"
+                f"{path}:{example.line}: duplicate tested-example identifier "
+                f"{example.identifier!r} (first used at line {first_seen})"
             )
-        seen_at[marker_identifier] = fence_line
+        seen_at[example.identifier] = example.line
 
-        examples.append(
-            TestedExample(
-                identifier=marker_identifier,
-                language=language,
-                body="\n".join(body_lines),
-                line=fence_line,
-            )
-        )
-        index = body_end_index + 1
+        if example.reason is None or include_illustrative:
+            examples.append(example)
 
     return examples
 
 
-def _marker_identifier_before(
-    lines: list[str], fence_index: int, path: Path, fence_line: int
-) -> str | None:
-    """Return the identifier of the marker immediately above a fence.
+def _read_example(
+    lines: list[str], index: int, path: Path
+) -> tuple[TestedExample | None, int]:
+    """Read the line at ``index`` and return its example, if any, and the next index.
 
-    Returns ``None`` when no marker line sits directly above the fence.
-    Raises when a marker is present but its identifier is empty.
+    Plain prose advances one line. A fence advances past its body, and is
+    returned only when it is executable and carries a marker.
     """
+    fence_match = _FENCE_OPEN_RE.match(lines[index])
+    if fence_match is None:
+        return None, index + 1
+
+    fence_line = index + 1
+    fence = fence_match.group("fence")
+    language = fence_match.group("language")
+    marker = _marker_before(lines, index, path, fence_line)
+
+    body_lines, body_end_index = _read_fence_body(lines, index, fence, path)
+    next_index = body_end_index + 1
+
+    if language in NON_EXECUTABLE_LANGUAGES:
+        return None, next_index
+
+    identifier, reason = _require_marker(marker, path, fence_line, language)
+    return (
+        TestedExample(
+            identifier=identifier,
+            language=language,
+            body="\n".join(body_lines),
+            line=fence_line,
+            reason=reason,
+        ),
+        next_index,
+    )
+
+
+def _require_marker(
+    marker: tuple[str, str | None] | None,
+    path: Path,
+    fence_line: int,
+    language: str,
+) -> tuple[str, str | None]:
+    """Return an executable fence's marker, or raise naming the fence."""
+    if marker is not None:
+        return marker
+    raise TestedExampleError(
+        f"{path}:{fence_line}: executable fence (language "
+        f"{language!r}) is missing a `tested-example` marker "
+        "or an `illustrative-example` marker immediately before it"
+    )
+
+
+def _marker_before(
+    lines: list[str], fence_index: int, path: Path, fence_line: int
+) -> tuple[str, str | None] | None:
+    """Return the adjacent marker's identifier and optional illustrative reason."""
     if fence_index == 0:
         return None
-    marker_match = _MARKER_RE.match(lines[fence_index - 1])
-    if marker_match is None:
+    line = lines[fence_index - 1]
+    illustrative = _ILLUSTRATIVE_MARKER_RE.match(line)
+    if illustrative is not None:
+        return _parse_illustrative_marker(illustrative, path, fence_line)
+
+    tested = _MARKER_RE.match(line)
+    if tested is None:
         return None
-    identifier = marker_match.group("identifier")
+    return _parse_tested_marker(tested, path, fence_line)
+
+
+def _parse_illustrative_marker(
+    match: re.Match[str], path: Path, fence_line: int
+) -> tuple[str, str]:
+    """Return an illustrative marker's identifier and required reason."""
+    identifier, _, reason = match.group("content").partition("|")
+    identifier = identifier.strip()
+    reason = reason.strip()
+    if not identifier or not reason:
+        raise TestedExampleError(
+            f"{path}:{fence_line}: `illustrative-example` marker "
+            "requires an identifier and a reason"
+        )
+    return identifier, reason
+
+
+def _parse_tested_marker(
+    match: re.Match[str], path: Path, fence_line: int
+) -> tuple[str, None]:
+    """Return a tested marker's identifier when it is nonempty."""
+    identifier = match.group("identifier")
     if not identifier:
         raise TestedExampleError(
             f"{path}:{fence_line}: `tested-example` marker has no identifier"
         )
-    return identifier
+    return identifier, None
 
 
 def _read_fence_body(
-    lines: list[str], fence_index: int, fence: str, path: Path, fence_line: int
+    lines: list[str], fence_index: int, fence: str, path: Path
 ) -> tuple[list[str], int]:
     """Return a fence's body lines and the index of its closing line.
 
@@ -236,8 +297,9 @@ def _read_fence_body(
 
     Raises when the fence is never closed before the document ends.
     """
+    fence_line = fence_index + 1
     close_re = _fence_close_pattern(fence)
-    cursor = fence_index + 1
+    cursor = fence_line
     total = len(lines)
     while cursor < total:
         if close_re.match(lines[cursor]):

@@ -181,7 +181,11 @@ this means operators, end users, or integrators.
   unterminated fence, a missing identifier, or a duplicate identifier. Share
   that loader between integration tests and behaviour-driven scenarios, so a
   documented example becomes a contract the implementation must satisfy and
-  cannot drift from the behaviour it claims.
+  cannot drift from the behaviour it claims. For a published example without
+  execution coverage, use
+  `<!-- illustrative-example: <identifier> | <reason> -->` and explain why it
+  is illustrative. Syntax checks alone count as illustrative coverage. Keep
+  identifiers unique across both marker types.
 
 ### Migration guide
 

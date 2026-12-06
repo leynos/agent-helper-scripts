@@ -19,9 +19,10 @@ from typing import Any
 import pytest
 
 from scripting_standards_example_support import (
+    ExampleExecutionLog,
     example_source,
-    execute_example,
     execute_source,
+    load_example,
 )
 
 DRY_RUN_SCRIPT_EXAMPLES = ("cyclopts-cli", "reference-script")
@@ -93,6 +94,7 @@ VERSION_CASES = tuple(
     pytest.param(
         (identifier, version),
         id=f"{identifier}-{version}",
+        marks=pytest.mark.executes_example(identifier),
     )
     for identifier in DRY_RUN_SCRIPT_EXAMPLES
     for version in ("1.2.3", "9.9.9")
@@ -121,6 +123,7 @@ def test_reference_scripts_read_the_version_from_the_environment(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """Both reference scripts report the environment version as JSON."""
     identifier, version = case
@@ -129,12 +132,19 @@ def test_reference_scripts_read_the_version_from_the_environment(
     monkeypatch.setenv("INPUT_VERSION", version)
     outdir = tmp_path / "out"
 
-    namespace = execute_example(
+    namespace = load_example(
         identifier,
         filename=tmp_path / "scripts" / "package.py",
     )
 
-    payload = _run_app_and_parse_json(namespace, [], outdir, capsys)
+    payload = execution_log.invoke(
+        identifier,
+        _run_app_and_parse_json,
+        namespace,
+        [],
+        outdir,
+        capsys,
+    )
     assert payload["version"] == version, (
         "the script output must propagate the configured version exactly"
     )
@@ -146,13 +156,14 @@ def test_reference_scripts_accept_cli_version_tokens(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """Both reference scripts report an explicit version token as JSON."""
     identifier, version = case
     _clear_input_environment(monkeypatch)
     outdir = tmp_path / "out"
 
-    namespace = execute_example(
+    namespace = load_example(
         identifier,
         filename=tmp_path / "scripts" / "package.py",
     )
@@ -160,7 +171,14 @@ def test_reference_scripts_accept_cli_version_tokens(
     # Cyclopts reserves the bare --version meta flag, so the parameter is
     # addressed with the equals form.
     tokens = ["--bin-name", "demo", f"--version={version}"]
-    payload = _run_app_and_parse_json(namespace, tokens, outdir, capsys)
+    payload = execution_log.invoke(
+        identifier,
+        _run_app_and_parse_json,
+        namespace,
+        tokens,
+        outdir,
+        capsys,
+    )
     assert payload["version"] == version, (
         "the script output must propagate the configured version exactly"
     )
@@ -177,18 +195,26 @@ def _load_published_environment_test(
         monkeypatch,
         example_source("reference-script"),
     )
-    return execute_example("pytest-environment")["test_reads_env_and_defaults"]
+    return load_example("pytest-environment")["test_reads_env_and_defaults"]
 
 
+@pytest.mark.executes_example("pytest-environment")
 def test_published_environment_example_accepts_the_reported_version(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    execution_log: ExampleExecutionLog,
 ) -> None:
     """The shipped environment test passes for the documented happy path."""
     published_test = _load_published_environment_test(monkeypatch, tmp_path)
 
-    published_test(monkeypatch, tmp_path, capsys)
+    execution_log.invoke(
+        "pytest-environment",
+        published_test,
+        monkeypatch,
+        tmp_path,
+        capsys,
+    )
 
 
 def test_published_environment_example_rejects_a_different_version(
