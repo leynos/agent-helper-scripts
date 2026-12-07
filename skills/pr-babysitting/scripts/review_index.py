@@ -57,7 +57,9 @@ _SOURCE_LINK = re.compile(
 )
 _REQUEST_URL = re.compile(r"https?://[^)\s>]+")
 _RESPONSE_URL = re.compile(r"https?://[^\s()<>]+")
-_FENCED = re.compile(r"(?ms)^```.*?^```")
+_FENCED = re.compile(
+    r"(?ms)^[ ]{0,3}(?:`{3,}|~{3,}).*?^[ ]{0,3}(?:`{3,}|~{3,})[ \t]*$"
+)
 
 
 @dataclass(frozen=True)
@@ -576,6 +578,9 @@ def merge_findings(
                 confirmation=row.confirmation,
                 confirmed_candidate=row.confirmed_candidate,
                 request=row.request or finding.request,
+                confirmation_note=(
+                    row.confirmation_note or finding.confirmation_note
+                ),
                 github_evidence=github_evidence,
                 github_confirmation=aux_confirmation,
                 github_confirmed_candidate=aux_candidate,

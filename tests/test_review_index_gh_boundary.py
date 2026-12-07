@@ -283,7 +283,13 @@ def test_stand_in_refuses_a_write_method_without_a_body(tmp_path: Path) -> None:
     """An explicit POST with no body is still a write and is refused."""
     shim = _shim(tmp_path)
     (tmp_path / "comments.json").write_text("[]", encoding="utf-8")
-    for method in ("--method POST", "-X POST"):
+    for method in (
+        "--method POST",
+        "-X POST",
+        "-XPOST",
+        "-X=POST",
+        "--method=POST",
+    ):
         done = subprocess.run(
             [str(shim), "api", *method.split(), ROUTE],
             capture_output=True,

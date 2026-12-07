@@ -32,6 +32,8 @@ def request_method(argv: list[str]) -> str:
             return argv[index + 1].upper()
         if part.startswith("--method="):
             return part.split("=", 1)[1].upper()
+        if part.startswith("-X") and len(part) > 2:
+            return part[2:].lstrip("=").upper()
     return "GET"
 
 

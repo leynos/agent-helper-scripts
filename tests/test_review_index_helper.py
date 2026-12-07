@@ -324,6 +324,60 @@ def test_parse_index_table_ignores_fenced_rows() -> None:
     assert len(review_index.parse_index_table(body)) == 1
 
 
+@pytest.mark.parametrize(
+    "fenced_body",
+    [
+        "~~~text\n<!-- pr-review-index -->\nPR: #326\n~~~\n",
+        "   ```text\n   <!-- pr-review-index -->\n   PR: #326\n   ```\n",
+    ],
+    ids=["tilde", "indented"],
+)
+def test_other_fence_forms_are_ignored(fenced_body: str) -> None:
+    """Tilde and indented fences do not create a competing index."""
+    fenced = _comment(1, fenced_body)
+    lookup = review_index.find_index(((fenced, _index(7)),), 326)
+    assert lookup.state == review_index.FOUND
+    assert lookup.comment is not None and lookup.comment.id == 7
+    body = _index(7, rows=(_row(),)).body + fenced_body
+    assert len(review_index.parse_index_table(body)) == 1
+
+
+def test_confirmation_note_survives_an_index_change(tmp_path: Path) -> None:
+    """A retained confirmation note is not dropped when the index changes."""
+    first_body = _index(
+        7,
+        rows=(
+            _row(confirmation=f"confirmed: {CONFIRMATION} for {BASE}..{HEAD}"),
+        ),
+    ).body
+    first_pages = _write(
+        tmp_path, "first.json", [[{"id": 7, "body": first_body}]]
+    )
+    first = _run_helper("rebuild", "--pr", "326", str(first_pages))
+    assert first.returncode == 0, first.stderr
+    result = json.loads(first.stdout)
+    note = result["findings"][0]["confirmation_note"]
+    assert note.startswith("confirmed:")
+    handoff = _write(tmp_path, "handoff.json", result)
+    changed_pages = _write(
+        tmp_path,
+        "changed.json",
+        [[{"id": 7, "body": _index(
+            7, rows=(_row(confirmation="pending"),)
+        ).body}]],
+    )
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff),
+        str(changed_pages),
+    )
+    assert second.returncode == 0, second.stderr
+    assert json.loads(second.stdout)["findings"][0]["confirmation_note"] == note
+
+
 def test_parse_index_table_preserves_escaped_pipes() -> None:
     """An escaped pipe stays in its cell rather than shifting the columns."""
     body = _index(
