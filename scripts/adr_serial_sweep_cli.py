@@ -33,6 +33,7 @@ incomplete or a Git command failed. Status ``2`` takes precedence over ``1``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 import sys
 from typing import Annotated
@@ -46,10 +47,44 @@ if str(_SCRIPT_DIRECTORY) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIRECTORY))
 
 import adr_serial_sweep
-import adr_serial_sweep_git
+from adr_serial_sweep_git import open_git_reader
+from adr_serial_sweep_model import GitReader
 
 #: Environment-variable prefix for command parameters.
 ENVIRONMENT_PREFIX = "ADR_SERIAL_SWEEP_"
+
+#: A callable that resolves a repository into a `GitReader`.
+ReaderFactory = Callable[[Path], GitReader]
+
+
+def execute(
+    repository: Path,
+    reader_factory: ReaderFactory = open_git_reader,
+) -> int:
+    """Scan ``repository`` and print the report, returning its exit status.
+
+    Parameters
+    ----------
+    repository
+        Git repository to inspect.
+    reader_factory
+        Resolves the repository into a reader. The default opens the real
+        cuprum adapter; tests can inject a fake to cover the status mapping.
+
+    Returns
+    -------
+    int
+        The documented scan status: ``0`` for clean, ``1`` for collisions, or
+        ``2`` for an incomplete scan.
+    """
+    try:
+        reader = reader_factory(repository)
+        report = adr_serial_sweep.sweep(reader)
+    except adr_serial_sweep.SweepError as error:
+        print(f"adr-serial-sweep: error: {error}", file=sys.stderr)
+        return adr_serial_sweep.EXIT_ERROR
+    print(adr_serial_sweep.format_report(report))
+    return report.exit_code
 
 
 def run_command(
@@ -75,14 +110,7 @@ def run_command(
         The documented scan status: ``0`` for clean, ``1`` for collisions, or
         ``2`` for an incomplete scan.
     """
-    try:
-        reader = adr_serial_sweep_git.CuprumGitReader(repository)
-        report = adr_serial_sweep.sweep(reader)
-    except adr_serial_sweep.SweepError as error:
-        print(f"adr-serial-sweep: error: {error}", file=sys.stderr)
-        return adr_serial_sweep.EXIT_ERROR
-    print(adr_serial_sweep.format_report(report))
-    return report.exit_code
+    return execute(repository)
 
 
 def build_app() -> App:

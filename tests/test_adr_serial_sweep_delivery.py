@@ -38,6 +38,7 @@ from adr_serial_sweep_test_support import (
 )
 
 import adr_serial_sweep_git
+import adr_serial_sweep_parse
 
 
 def test_refreshing_exposes_a_collision_introduced_after_a_clean_scan(
@@ -235,10 +236,20 @@ def test_a_repository_path_with_trailing_space_is_preserved(
     assert "docs/adrs/adr-0001-example.md" in result.stdout
 
 
+def test_constructing_a_reader_performs_no_io(tmp_path: Path) -> None:
+    """Construction stores inputs; the factory owns resolution and policy."""
+    reader = adr_serial_sweep_git.CuprumGitReader(
+        tmp_path / "does-not-exist"
+    )
+
+    with pytest.raises(adr_serial_sweep_git.SweepError, match="not open"):
+        _ = reader.root
+
+
 def test_an_unsupported_git_date_is_a_sweep_error() -> None:
     """An out-of-range commit date is an incomplete scan, not a traceback."""
     with pytest.raises(adr_serial_sweep_git.SweepError, match="git date"):
-        adr_serial_sweep_git._parse_git_date(
+        adr_serial_sweep_parse.parse_git_date(
             "10000-01-01T00:00:00Z",
             "docs/adrs/adr-0001-example.md",
         )
@@ -249,7 +260,7 @@ def test_an_unsupported_date_reaches_the_introduction_error_path(
 ) -> None:
     """An out-of-range date from git log raises through the production call site."""
     repository = init_repository(tmp_path / "repo")
-    reader = adr_serial_sweep_git.CuprumGitReader(repository)
+    reader = adr_serial_sweep_git.open_git_reader(repository)
     reader._run = lambda *args, **kwargs: types.SimpleNamespace(
         stdout="abc\t10000-01-01T00:00:00Z\t10000-01-01T00:00:00Z\n"
     )
@@ -430,15 +441,15 @@ def test_a_blobless_clone_collision_never_lazy_fetches(
 def test_the_partial_clone_guard_requires_git_with_no_lazy_fetch() -> None:
     """Git before 2.45 cannot scan a partial clone without lazy fetching."""
     assert (
-        adr_serial_sweep_git._lazy_fetch_guard_error("git version 2.44.0\n")
+        adr_serial_sweep_parse.lazy_fetch_guard_error("git version 2.44.0\n")
         is not None
     )
     assert (
-        adr_serial_sweep_git._lazy_fetch_guard_error("git version 2.45.0\n")
+        adr_serial_sweep_parse.lazy_fetch_guard_error("git version 2.45.0\n")
         is None
     )
     assert (
-        adr_serial_sweep_git._lazy_fetch_guard_error(
+        adr_serial_sweep_parse.lazy_fetch_guard_error(
             "git version 2.45.0.windows.1\n"
         )
         is None
@@ -447,11 +458,11 @@ def test_the_partial_clone_guard_requires_git_with_no_lazy_fetch() -> None:
 
 def test_git_version_output_is_parsed_or_rejected() -> None:
     """Version parsing accepts Git's common output and rejects surprises."""
-    assert adr_serial_sweep_git._parse_git_version(
+    assert adr_serial_sweep_parse.parse_git_version(
         "git version 2.52.0\n"
     ) == (2, 52, 0)
     assert (
-        adr_serial_sweep_git._parse_git_version("not a git version")
+        adr_serial_sweep_parse.parse_git_version("not a git version")
         is None
     )
 

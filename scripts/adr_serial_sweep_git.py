@@ -2,20 +2,19 @@
 
 `CuprumGitReader` implements the `GitReader` port defined in
 `adr_serial_sweep_model`, which the orchestrator in `adr_serial_sweep`
-consumes. It runs fixed Git plumbing commands through cuprum, each in a
-replacement environment that blocks inherited repository selectors, pathspec
-modes, and lazy fetching. Git failures, timeouts, and partial clones whose Git
-cannot disable lazy fetching raise `SweepError`, so the caller reports an
-incomplete scan instead of a clean one.
+consumes. The module separates three responsibilities: `GitCommandRunner` owns
+the cuprum process boundary, timeout, and failure translation; the pure
+functions in `adr_serial_sweep_parse` parse command output and decide the
+partial-clone policy; and `CuprumGitReader` composes them into the port.
+`open_git_reader` is the explicit factory that resolves the repository and
+applies the policy before any scan runs.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from datetime import datetime
+from collections.abc import Iterable, Mapping
 import os
 from pathlib import Path
-import re
 
 from cuprum import (
     GIT,
@@ -32,22 +31,19 @@ from adr_serial_sweep_model import (
     ADR_DIRECTORY,
     CommitInfo,
     RefInventory,
-    RefTip,
     SweepError,
+)
+from adr_serial_sweep_parse import (
+    lazy_fetch_guard_error,
+    parse_for_each_ref,
+    parse_log_records,
+    parse_ls_tree_paths,
+    parse_promisor_config,
+    strip_record_terminator,
 )
 
 #: Wall-clock limit for one Git command, in seconds.
 COMMAND_TIMEOUT_SECONDS = 120.0
-
-#: First Git release that honours ``GIT_NO_LAZY_FETCH``. Earlier releases
-#: ignore the variable and may start a promisor fetch for a missing object.
-LAZY_FETCH_GUARD_VERSION = (2, 45, 0)
-
-#: Matches the version line printed by ``git version``.
-_GIT_VERSION_PATTERN = re.compile(
-    r"^git version (?P<major>[0-9]+)\.(?P<minor>[0-9]+)"
-    r"(?:\.(?P<patch>[0-9]+))?"
-)
 
 #: ``for-each-ref`` reports a ref it skipped with this warning prefix while
 #: still exiting zero, so the warning must be treated as an incomplete scan.
@@ -93,67 +89,6 @@ _PATHSPEC_MODE_VARIABLES = frozenset(
 _DISCARDED_VARIABLES = _REPOSITORY_SELECTORS | _PATHSPEC_MODE_VARIABLES
 
 
-def _strip_record_terminator(output: str) -> str:
-    """Remove exactly one trailing record terminator from Git output.
-
-    ``rev-parse`` paths are printed verbatim followed by one newline, so the
-    final newline is the terminator. A path that itself ends in a newline
-    prints two, and only the last one is removed.
-    """
-    return output[:-1] if output.endswith("\n") else output
-
-
-def _parse_git_version(output: str) -> tuple[int, int, int] | None:
-    """Parse the version tuple from a ``git version`` line."""
-    match = _GIT_VERSION_PATTERN.match(output.strip())
-    if match is None:
-        return None
-    return (
-        int(match.group("major")),
-        int(match.group("minor")),
-        int(match.group("patch") or "0"),
-    )
-
-
-def _lazy_fetch_guard_error(version_output: str) -> str | None:
-    """Return why a partial clone cannot be scanned safely, if it cannot.
-
-    A partial clone may be missing the ADR blobs the report reads for title
-    evidence. Git releases before 2.45 ignore ``GIT_NO_LAZY_FETCH`` and would
-    fetch such a blob from the promisor remote, writing objects into the
-    checkout.
-    """
-    version = _parse_git_version(version_output)
-    if version is None:
-        return f"unexpected git version output: {version_output.strip()!r}"
-    if version < LAZY_FETCH_GUARD_VERSION:
-        return (
-            "this is a partial clone, and the installed Git "
-            f"({version_output.strip()}) does not support GIT_NO_LAZY_FETCH; "
-            "upgrade to Git 2.45 or newer, or scan a full clone, so the "
-            "sweep cannot fetch missing objects"
-        )
-    return None
-
-
-def _parse_git_date(value: str, path: str) -> datetime:
-    """Parse one ISO 8601 date emitted by ``git log``.
-
-    Raises
-    ------
-    SweepError
-        If the value is outside Python's supported date range or otherwise
-        unparsable, so the scan reports an incomplete status instead of
-        surfacing a traceback.
-    """
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError as error:
-        raise SweepError(
-            f"unsupported git date for {path!r}: {value!r}"
-        ) from error
-
-
 def git_environment() -> dict[str, str]:
     """Return a complete, non-inheriting environment for one Git command."""
     environment = {
@@ -174,35 +109,147 @@ def git_environment() -> dict[str, str]:
     return environment
 
 
-class CuprumGitReader:
-    """Read Git objects through cuprum without checking out a branch."""
+class GitCommandRunner:
+    """Run fixed read-only Git commands through cuprum.
 
-    def __init__(self, repository: Path) -> None:
-        """Resolve ``repository`` to a Git root and build the Git catalogue."""
+    The runner owns the process boundary: the program catalogue, the replaced
+    environment (defaulted from `git_environment`), the timeout, and the
+    translation of start, timeout, and exit failures into `SweepError`.
+    Tests can inject a flat environment mapping instead of changing process
+    state.
+    """
+
+    def __init__(
+        self, *, environment: Mapping[str, str] | None = None
+    ) -> None:
+        """Build the runner with an optional replaced environment."""
+        self._catalogue = ProgramCatalogue.from_programs(
+            GIT, name="adr-serial-sweep"
+        )
+        self._make = sh.make(GIT, catalogue=self._catalogue)
+        self._environment = environment
+
+    def run(
+        self,
+        cwd: Path,
+        *args: str,
+        allow_failure: bool = False,
+    ) -> CommandResult:
+        """Run one read-only Git command and capture its output.
+
+        Parameters
+        ----------
+        cwd
+            Directory in which Git runs.
+        *args
+            Git subcommand and arguments.
+        allow_failure
+            Return a non-zero result instead of raising. Callers that inspect a
+            documented non-zero status, such as ``merge-base --is-ancestor``,
+            set this.
+
+        Returns
+        -------
+        CommandResult
+            The captured process result.
+
+        Raises
+        ------
+        SweepError
+            If Git cannot be started, times out, or exits non-zero while
+            ``allow_failure`` is false.
+        """
+        command = self._make(*args)
+        environment = (
+            dict(self._environment)
+            if self._environment is not None
+            else git_environment()
+        )
         try:
-            expanded = repository.expanduser()
+            with scoped(catalogue=self._catalogue):
+                result = command.run_sync(
+                    context=ExecutionContext(
+                        cwd=cwd,
+                        env=environment,
+                        env_mode=EnvMode.REPLACE,
+                        timeout=COMMAND_TIMEOUT_SECONDS,
+                    ),
+                    output=RunOutputOptions(capture=True),
+                )
+        except FileNotFoundError as error:
+            raise SweepError(
+                "git is required, but was not found on PATH"
+            ) from error
+        except OSError as error:
+            raise SweepError(f"cannot run git: {error}") from error
+
+        if getattr(result, "timed_out", False):
+            raise SweepError(
+                f"git {' '.join(args)} timed out after "
+                f"{COMMAND_TIMEOUT_SECONDS:g}s"
+            )
+        if not allow_failure and not result.ok:
+            raise SweepError(self.failure(args, result))
+        return result
+
+    @staticmethod
+    def failure(args: Iterable[str], result: CommandResult) -> str:
+        """Return one deterministic diagnostic for a failed Git command."""
+        detail = (result.stderr or "").strip()
+        command = " ".join(args)
+        if detail:
+            return (
+                f"git {command} failed with status {result.exit_code}: {detail}"
+            )
+        return f"git {command} failed with status {result.exit_code}"
+
+
+class CuprumGitReader:
+    """Read Git objects through a command runner without checking out a branch.
+
+    Construction stores the inputs only. `open_git_reader` resolves the
+    repository path and applies the partial-clone policy before the port is
+    used; a reader that was not opened raises `SweepError` on `root`.
+    """
+
+    def __init__(
+        self,
+        repository: Path,
+        *,
+        runner: GitCommandRunner | None = None,
+    ) -> None:
+        """Store the repository input and command runner."""
+        self._repository = repository
+        self._runner = runner or GitCommandRunner()
+        self._requested: Path | None = None
+        self._root: Path | None = None
+
+    @property
+    def root(self) -> Path:
+        """Return the resolved repository root or bare Git directory."""
+        if self._root is None:
+            raise SweepError(
+                "Git reader is not open; use open_git_reader to resolve it"
+            )
+        return self._root
+
+    def _open(self) -> None:
+        """Resolve the repository path and apply the partial-clone policy."""
+        try:
+            expanded = self._repository.expanduser()
         except RuntimeError as error:
             raise SweepError(
-                f"cannot expand repository path {repository}: {error}"
+                f"cannot expand repository path {self._repository}: {error}"
             ) from error
         try:
             requested = expanded.resolve()
         except (OSError, RuntimeError) as error:
             raise SweepError(
-                f"cannot resolve repository path {repository}: {error}"
+                f"cannot resolve repository path {self._repository}: {error}"
             ) from error
         self._requested = requested
-        self._catalogue = ProgramCatalogue.from_programs(
-            GIT, name="adr-serial-sweep"
-        )
-        self._make = sh.make(GIT, catalogue=self._catalogue)
         self._root = self._resolve_root()
         self._ensure_partial_clone_is_read_only()
-
-    @property
-    def root(self) -> Path:
-        """Return the resolved repository root or bare Git directory."""
-        return self._root
 
     def _ensure_partial_clone_is_read_only(self) -> None:
         """Refuse a partial clone whose Git cannot disable lazy fetching.
@@ -213,7 +260,7 @@ class CuprumGitReader:
         if not self._is_partial_clone():
             return
         version_result = self._run("version")
-        message = _lazy_fetch_guard_error(version_result.stdout)
+        message = lazy_fetch_guard_error(version_result.stdout)
         if message is not None:
             raise SweepError(message)
 
@@ -264,45 +311,42 @@ class CuprumGitReader:
             )
         if promisor.exit_code == 1:
             return False
-        for line in promisor.stdout.split("\n"):
-            _name, separator, value = line.partition(" ")
-            if separator and value.strip() == "true":
-                return True
-        return False
+        return parse_promisor_config(promisor.stdout)
 
     def _resolve_root(self) -> Path:
         """Return the work-tree root, falling back to a bare repository path."""
+        requested = self._requested
+        if requested is None:
+            raise SweepError("Git reader has no repository path to resolve")
         try:
-            exists = self._requested.exists()
+            exists = requested.exists()
         except OSError as error:
             raise SweepError(
-                f"cannot inspect repository path {self._requested}: {error}"
+                f"cannot inspect repository path {requested}: {error}"
             ) from error
         if not exists:
-            raise SweepError(
-                f"repository path does not exist: {self._requested}"
-            )
+            raise SweepError(f"repository path does not exist: {requested}")
         top_level = self._run_command(
-            self._requested,
+            requested,
             "rev-parse",
             "--show-toplevel",
             allow_failure=True,
         )
-        top_level_path = _strip_record_terminator(top_level.stdout)
+        top_level_path = strip_record_terminator(top_level.stdout)
         if top_level.ok and top_level_path:
             return self._resolved_path(top_level_path)
         git_directory = self._run_command(
-            self._requested,
+            requested,
             "rev-parse",
             "--absolute-git-dir",
             allow_failure=True,
         )
-        git_directory_path = _strip_record_terminator(git_directory.stdout)
+        git_directory_path = strip_record_terminator(git_directory.stdout)
         if git_directory.ok and git_directory_path:
             return self._resolved_path(git_directory_path)
         detail = (top_level.stderr or git_directory.stderr or "").strip()
         suffix = f" ({detail})" if detail else ""
-        raise SweepError(f"not a Git repository: {self._requested}{suffix}")
+        raise SweepError(f"not a Git repository: {requested}{suffix}")
 
     @staticmethod
     def _resolved_path(value: str) -> Path:
@@ -320,74 +364,21 @@ class CuprumGitReader:
         *args: str,
         allow_failure: bool = False,
     ) -> CommandResult:
-        """Run one read-only Git command and capture its output.
-
-        Parameters
-        ----------
-        cwd
-            Directory in which Git runs.
-        *args
-            Git subcommand and arguments.
-        allow_failure
-            Return a non-zero result instead of raising. Callers that inspect a
-            documented non-zero status, such as ``merge-base --is-ancestor``,
-            set this.
-
-        Returns
-        -------
-        CommandResult
-            The captured process result.
-
-        Raises
-        ------
-        SweepError
-            If Git cannot be started, times out, or exits non-zero while
-            ``allow_failure`` is false.
-        """
-        command = self._make(*args)
-        try:
-            with scoped(catalogue=self._catalogue):
-                result = command.run_sync(
-                    context=ExecutionContext(
-                        cwd=cwd,
-                        env=git_environment(),
-                        env_mode=EnvMode.REPLACE,
-                        timeout=COMMAND_TIMEOUT_SECONDS,
-                    ),
-                    output=RunOutputOptions(capture=True),
-                )
-        except FileNotFoundError as error:
-            raise SweepError(
-                "git is required, but was not found on PATH"
-            ) from error
-        except OSError as error:
-            raise SweepError(f"cannot run git: {error}") from error
-
-        if getattr(result, "timed_out", False):
-            raise SweepError(
-                f"git {' '.join(args)} timed out after "
-                f"{COMMAND_TIMEOUT_SECONDS:g}s"
-            )
-        if not allow_failure and not result.ok:
-            raise SweepError(self._failure(args, result))
-        return result
+        """Run one command through the injected runner."""
+        return self._runner.run(cwd, *args, allow_failure=allow_failure)
 
     def _run(
         self, *args: str, allow_failure: bool = False
     ) -> CommandResult:
         """Run a read-only Git command in the resolved repository root."""
-        return self._run_command(self._root, *args, allow_failure=allow_failure)
+        return self._runner.run(
+            self.root, *args, allow_failure=allow_failure
+        )
 
     @staticmethod
     def _failure(args: Iterable[str], result: CommandResult) -> str:
         """Return one deterministic diagnostic for a failed Git command."""
-        detail = (result.stderr or "").strip()
-        command = " ".join(args)
-        if detail:
-            return (
-                f"git {command} failed with status {result.exit_code}: {detail}"
-            )
-        return f"git {command} failed with status {result.exit_code}"
+        return GitCommandRunner.failure(args, result)
 
     def inventory(self) -> RefInventory:
         """Return every non-symbolic branch and remote-tracking ref."""
@@ -401,36 +392,13 @@ class CuprumGitReader:
             "refs/remotes",
         )
         self._reject_skipped_refs(result)
-        tips: list[RefTip] = []
-        local_count = 0
-        remote_count = 0
-        remote_names: set[str] = set()
-        for line in result.stdout.split("\n"):
-            if not line:
-                continue
-            fields = line.split("\t")
-            if len(fields) != 3:
-                raise SweepError(
-                    f"unexpected git for-each-ref output: {line!r}"
-                )
-            ref, commit, symref = fields
-            if symref:
-                continue
-            tips.append(RefTip(ref=ref, commit=commit))
-            if ref.startswith("refs/heads/"):
-                local_count += 1
-            elif ref.startswith("refs/remotes/"):
-                remote_count += 1
-                remainder = ref[len("refs/remotes/") :]
-                if "/" in remainder:
-                    remote_names.add(remainder.split("/", 1)[0])
-        tips.sort(key=lambda tip: tip.ref)
+        listing = parse_for_each_ref(result.stdout)
         return RefInventory(
-            tips=tuple(tips),
+            tips=listing.tips,
             detached_head=detached_head,
-            local_count=local_count,
-            remote_count=remote_count,
-            remote_names=tuple(sorted(remote_names)),
+            local_count=listing.local_count,
+            remote_count=listing.remote_count,
+            remote_names=listing.remote_names,
         )
 
     @staticmethod
@@ -466,7 +434,7 @@ class CuprumGitReader:
             "HEAD",
             allow_failure=True,
         )
-        head_commit = _strip_record_terminator(head.stdout)
+        head_commit = strip_record_terminator(head.stdout)
         if head.ok and head_commit:
             return head_commit
         if head.exit_code == 1:
@@ -487,7 +455,7 @@ class CuprumGitReader:
             "--",
             ADR_DIRECTORY,
         )
-        return tuple(path for path in result.stdout.split("\0") if path)
+        return parse_ls_tree_paths(result.stdout)
 
     def introductions(self, revision: str, path: str) -> tuple[CommitInfo, ...]:
         """Return every addition of ``path`` reachable from ``revision``.
@@ -497,7 +465,7 @@ class CuprumGitReader:
         is not shown by the default path-limited log, so the ``-m`` pass
         supplies candidates and a parent check keeps only genuine additions.
         """
-        found = self._parse_introductions(
+        found = parse_log_records(
             self._run(
                 "log",
                 "--no-follow",
@@ -513,7 +481,7 @@ class CuprumGitReader:
             ).stdout,
             path,
         )
-        merge_candidates = self._parse_introductions(
+        merge_candidates = parse_log_records(
             self._run(
                 "log",
                 "--no-follow",
@@ -537,30 +505,6 @@ class CuprumGitReader:
             if self._merge_adds_path(candidate.commit, path):
                 by_commit[candidate.commit] = candidate
         return tuple(by_commit.values())
-
-    @staticmethod
-    def _parse_introductions(
-        output: str, path: str
-    ) -> tuple[CommitInfo, ...]:
-        """Parse ``git log`` format output into commit records."""
-        introductions: list[CommitInfo] = []
-        for line in output.split("\n"):
-            if not line:
-                continue
-            fields = line.split("\t")
-            if len(fields) != 3:
-                raise SweepError(
-                    f"unexpected git log output for {path!r}: {line!r}"
-                )
-            commit, author_date, committer_date = fields
-            introductions.append(
-                CommitInfo(
-                    commit=commit,
-                    author_datetime=_parse_git_date(author_date, path),
-                    committer_datetime=_parse_git_date(committer_date, path),
-                )
-            )
-        return tuple(introductions)
 
     def _merge_adds_path(self, commit: str, path: str) -> bool:
         """Return whether a merge commit adds ``path`` relative to every parent."""
@@ -622,3 +566,25 @@ class CuprumGitReader:
         """Return the committed contents of ``path`` at ``revision``."""
         result = self._run("show", f"{revision}:{path}")
         return result.stdout
+
+
+def open_git_reader(
+    repository: Path, *, environment: Mapping[str, str] | None = None
+) -> CuprumGitReader:
+    """Resolve ``repository`` and return a reader ready for a read-only scan.
+
+    The factory performs the fallible work that construction deliberately
+    omits: it expands and resolves the path, resolves the Git root, and
+    refuses a partial clone whose Git cannot disable lazy fetching.
+
+    Raises
+    ------
+    SweepError
+        If the path cannot be resolved, is not a Git repository, or a partial
+        clone's Git cannot honour ``GIT_NO_LAZY_FETCH``.
+    """
+    reader = CuprumGitReader(
+        repository, runner=GitCommandRunner(environment=environment)
+    )
+    reader._open()
+    return reader

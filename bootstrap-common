@@ -80,6 +80,7 @@ HELPER_TOOLS_SPARSE_PATHS=(
   scripts/adr_serial_sweep_git.py
   scripts/adr_serial_sweep_model.py
   scripts/adr_serial_sweep_order.py
+  scripts/adr_serial_sweep_parse.py
   scripts/adr_serial_sweep_report.py
   skills
 )

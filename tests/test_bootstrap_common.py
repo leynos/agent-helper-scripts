@@ -567,6 +567,7 @@ def test_sparse_paths_include_the_adr_sweep_helper(tmp_path: Path) -> None:
         "scripts/adr_serial_sweep_git.py",
         "scripts/adr_serial_sweep_model.py",
         "scripts/adr_serial_sweep_order.py",
+        "scripts/adr_serial_sweep_parse.py",
         "scripts/adr_serial_sweep_report.py",
     ):
         assert module in sparse_paths, sparse_paths
@@ -664,6 +665,140 @@ def test_get_python_tooling_propagates_a_failed_launcher_install(
     assert not (home / ".local" / "bin" / "adr-serial-sweep").exists()
 
 
+def _write_restoring_git_shim(
+    bin_directory: Path,
+    git_log: Path,
+    *,
+    create_cli: bool,
+) -> None:
+    """Write a git shim that records and can materialise the sparse selection."""
+    restore = (
+        'mkdir -p "$HELPER_TOOLS_REPO_DIR/scripts"\n'
+        ': > "$HELPER_TOOLS_REPO_DIR/scripts/adr_serial_sweep_cli.py"\n'
+        if create_cli
+        else ""
+    )
+    shim = bin_directory / "git"
+    shim.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        "  version) printf 'git version 2.45.0\\n' ;;\n"
+        "  rev-parse) printf 'true\\n' ;;\n"
+        "  sparse-checkout)\n"
+        f"    printf '%s\\n' \"$*\" >> {shlex.quote(git_log.as_posix())}\n"
+        f"{textwrap.indent(restore, '    ')}"
+        "    ;;\n"
+        "esac\n"
+        "exit 0\n"
+    )
+    shim.chmod(0o755)
+
+
+def _run_get_python_tooling_with_shims(
+    tmp_path: Path,
+    helper_checkout: Path,
+    bin_directory: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run get-python-tooling with the checkout and shim directory provided."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        "HOME": home.as_posix(),
+        "PATH": f"{bin_directory}:{os.defpath}",
+        "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
+    }
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
+        ["bash", "--norc", "--noprofile", str(REPO_ROOT / "get-python-tooling")],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_get_python_tooling_restores_the_sweep_cli(tmp_path: Path) -> None:
+    """A rerun restores the sparse selection before warming the CLI."""
+    helper_checkout = tmp_path / "helpers"
+    helper_checkout.mkdir()
+    subprocess.run(  # noqa: S603 - fixed git argv, no shell.
+        ["git", "init", "--quiet", str(helper_checkout)],
+        check=True,
+        capture_output=True,
+    )
+    source = helper_checkout / "adr-serial-sweep"
+    source.write_text("#!/usr/bin/env bash\nexit 0\n")
+    source.chmod(0o755)
+    bin_directory = tmp_path / "bin"
+    bin_directory.mkdir()
+    git_log = tmp_path / "git.log"
+    _write_restoring_git_shim(bin_directory, git_log, create_cli=True)
+    uv_log = tmp_path / "uv.log"
+    uv_shim = bin_directory / "uv"
+    uv_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >> "${UV_LOG}"\n'
+        "exit 0\n"
+    )
+    uv_shim.chmod(0o755)
+
+    result = _run_get_python_tooling_with_shims(
+        tmp_path,
+        helper_checkout,
+        bin_directory,
+        extra_env={"UV_LOG": uv_log.as_posix()},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    sparse_calls = git_log.read_text().splitlines()
+    assert any(
+        line.startswith("sparse-checkout set --skip-checks")
+        and "scripts/adr_serial_sweep_cli.py" in line
+        for line in sparse_calls
+    ), sparse_calls
+    assert (helper_checkout / "scripts" / "adr_serial_sweep_cli.py").is_file()
+    uv_calls = uv_log.read_text().splitlines()
+    assert any(
+        call.startswith("run --script ")
+        and "adr_serial_sweep_cli.py --help" in call
+        for call in uv_calls
+    ), uv_calls
+
+
+def test_get_python_tooling_reports_a_cli_missing_after_restore(
+    tmp_path: Path,
+) -> None:
+    """A restore that still omits the CLI fails with a named diagnostic."""
+    helper_checkout = tmp_path / "helpers"
+    helper_checkout.mkdir()
+    subprocess.run(  # noqa: S603 - fixed git argv, no shell.
+        ["git", "init", "--quiet", str(helper_checkout)],
+        check=True,
+        capture_output=True,
+    )
+    source = helper_checkout / "adr-serial-sweep"
+    source.write_text("#!/usr/bin/env bash\nexit 0\n")
+    source.chmod(0o755)
+    bin_directory = tmp_path / "bin"
+    bin_directory.mkdir()
+    git_log = tmp_path / "git.log"
+    _write_restoring_git_shim(bin_directory, git_log, create_cli=False)
+    uv_shim = bin_directory / "uv"
+    uv_shim.write_text("#!/usr/bin/env bash\nexit 0\n")
+    uv_shim.chmod(0o755)
+
+    result = _run_get_python_tooling_with_shims(
+        tmp_path, helper_checkout, bin_directory
+    )
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "CLI is missing" in result.stderr, result.stderr
+
+
 def test_get_python_tooling_makes_the_launcher_symlink_absolute(
     tmp_path: Path,
 ) -> None:
@@ -691,6 +826,7 @@ def test_get_python_tooling_makes_the_launcher_symlink_absolute(
             "HOME": home.as_posix(),
             "PATH": f"{bin_directory}:{os.defpath}",
             "HELPER_TOOLS_REPO_DIR": "helpers",
+            "CDPATH": ".",
         },
         text=True,
         capture_output=True,

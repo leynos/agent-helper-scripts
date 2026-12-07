@@ -2550,10 +2550,12 @@ ref. It is delivered by these files:
 - `scripts/adr_serial_sweep_git.py` implements the cuprum Git adapter.
 - `scripts/adr_serial_sweep_order.py` collects evidence and applies the
   tie-break.
+- `scripts/adr_serial_sweep_parse.py` holds the pure Git-output parsers and
+  the partial-clone policy.
 - `scripts/adr_serial_sweep.py` orchestrates the scan.
 - `scripts/adr_serial_sweep_report.py` renders the deterministic report.
 
-`bootstrap-common` adds the launcher and all six modules to
+`bootstrap-common` adds the launcher and all seven modules to
 `HELPER_TOOLS_SPARSE_PATHS`, and `get-python-tooling` calls
 `install_helper_symlink adr-serial-sweep`. The symlink keeps the installed
 command bound to the checkout the bootstrap used; the launcher resolves its own
@@ -2563,15 +2565,21 @@ implementation.
 
 The modules follow the scripting standards: Python 3.14, Cyclopts parameters,
 cuprum for every Git process, and `pathlib` for filesystem paths. `sweep()`
-depends only on the `GitReader` protocol; `CuprumGitReader` implements it with
-read-only Git commands (`for-each-ref`, `symbolic-ref`, `rev-parse`, `ls-tree`,
-`log --full-history`, `show`, and `merge-base`). Each command runs with a
-replacement environment that removes inherited repository selectors such as
-`GIT_DIR` and `GIT_WORK_TREE`, strips `GIT_EXEC_PATH`, ambient `GIT_CONFIG_*`
-injection, and inherited pathspec modes, and sets `GIT_OPTIONAL_LOCKS=0` and
-`GIT_NO_LAZY_FETCH=1`. A partial clone is refused when the installed Git is
-older than 2.45 and ignores `GIT_NO_LAZY_FETCH`; a full clone works with older
-Git, so neither case writes objects into the checkout.
+depends only on the `GitReader` protocol. The adapter separates three
+responsibilities: `GitCommandRunner` owns the cuprum invocation, timeout, and
+failure translation; `adr_serial_sweep_parse.py` holds the pure output parsers
+and the partial-clone policy; and `CuprumGitReader` composes them into the port.
+`open_git_reader` is the explicit factory that resolves the repository and
+applies the partial-clone guard, so construction itself performs no I/O. The
+reader runs read-only Git commands (`for-each-ref`, `symbolic-ref`, `rev-parse`,
+`ls-tree`, `log --full-history`, `show`, and `merge-base`). Each command runs
+with a replacement environment that removes inherited repository selectors such
+as `GIT_DIR` and `GIT_WORK_TREE`, strips `GIT_EXEC_PATH`, ambient
+`GIT_CONFIG_*` injection, and inherited pathspec modes, and sets
+`GIT_OPTIONAL_LOCKS=0` and `GIT_NO_LAZY_FETCH=1`. A partial clone is refused
+when the installed Git is older than 2.45 and ignores `GIT_NO_LAZY_FETCH`; a
+full clone works with older Git, so neither case writes objects into the
+checkout.
 
 The exit statuses are `0` for a clean visible scan, `1` for a collision, and
 `2` for an incomplete scan. Evidence failures are recorded in the report and
@@ -2583,6 +2591,10 @@ The tests are:
 
 - `tests/test_adr_serial_sweep.py` exercises parsing, numeric ordering, and the
   tie-break with an in-memory `GitReader`.
+- `tests/test_adr_serial_sweep_parse.py` covers the pure parsers, version
+  policy, and promisor detection without a repository.
+- `tests/test_adr_serial_sweep_cli.py` injects a fake reader and pins the
+  documented `0`/`1`/`2` status mapping.
 - `tests/test_adr_serial_sweep_properties.py` states the tie-break, serial
   ordering, and collision-grouping invariants with Hypothesis.
 - `tests/test_adr_serial_sweep_report.py` pins the report variants with syrupy
@@ -2598,8 +2610,9 @@ The tests are:
   focused `load_marked_example` loader for a document not yet under the
   whole-document marker contract.
 - `tests/test_bootstrap_common.py` covers the sparse-checkout paths, the
-  absolute symlink installation, the environment warm-up, and the direct
-  invocation failure paths.
+  restore after the installer helpers, the missing-CLI diagnostic, the
+  relative-path symlink under `CDPATH=.`, the environment warm-up, and the
+  direct invocation failure paths.
 
 Do not add mandatory CI enforcement for the sweep. An ordinary CI checkout
 cannot establish estate-wide visibility of open branches and forks.
