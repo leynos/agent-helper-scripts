@@ -322,7 +322,7 @@ def load_marked_example(path: Path, identifier: str) -> TestedExample:
             # A marker-shaped line inside an illustrative example is part of
             # that example, not a marker for this document.
             _body, fence_end = _read_fence_body(
-                lines, index, fence_match.group("fence"), path, index + 1
+                lines, index, fence_match.group("fence"), path
             )
             index = fence_end + 1
             continue
@@ -359,7 +359,6 @@ def load_marked_example(path: Path, identifier: str) -> TestedExample:
         fence_index,
         fence_match.group("fence"),
         path,
-        fence_index + 1,
     )
     return TestedExample(
         identifier=identifier,
@@ -367,8 +366,6 @@ def load_marked_example(path: Path, identifier: str) -> TestedExample:
         body="\n".join(body_lines),
         line=fence_index + 1,
     )
-
-
 
 
 def _read_fence_body(
