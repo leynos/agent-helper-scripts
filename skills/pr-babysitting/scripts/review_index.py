@@ -55,8 +55,9 @@ _CONFIRMED_FOR = re.compile(
 _SOURCE_LINK = re.compile(
     r"^\[(?P<text>[^\]]*)\]\((?P<url>https?://[^)\s]+)\)\s*(?P<label>.*)$"
 )
-_REQUEST_URL = re.compile(r"https?://[^)\s]+")
+_REQUEST_URL = re.compile(r"https?://[^)\s>]+")
 _RESPONSE_URL = re.compile(r"https?://[^\s()<>]+")
+_FENCED = re.compile(r"(?ms)^```.*?^```")
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class Finding:
     confirmation: str = UNAVAILABLE
     confirmed_candidate: Candidate | None = None
     request: str | None = None
+    confirmation_note: str = ""
     github_evidence: str = ""
     github_confirmation: str = ""
     github_confirmed_candidate: Candidate | None = None
@@ -125,12 +127,13 @@ class IndexLookup:
 
 @dataclass(frozen=True)
 class RecoveredLedger:
-    """The findings, pending drafts and retained evidence after recovery."""
+    """The findings, drafts and retained evidence after recovery."""
 
     findings: tuple[Finding, ...]
     pending_drafts: tuple[Draft, ...]
     evidence: tuple[LocalEvidence, ...]
     conflicts: tuple[str, ...] = ()
+    posted_drafts: tuple[Draft, ...] = ()
 
 
 def names_pull_request(body: str, pr_number: int) -> bool:
@@ -188,8 +191,8 @@ def find_index(
     indexes = [
         comment
         for comment in comments
-        if INDEX_MARKER in comment.body
-        and names_pull_request(comment.body, pr_number)
+        if INDEX_MARKER in _outside_fences(comment.body)
+        and names_pull_request(_outside_fences(comment.body), pr_number)
     ]
     if agreed_comment_id is not None:
         agreed = [comment for comment in indexes if comment.id == agreed_comment_id]
@@ -232,7 +235,11 @@ def _cells(line: str) -> list[str] | None:
     escaped = False
     for character in body:
         if escaped:
-            current.append(character)
+            if character in "|\\":
+                current.append(character)
+            else:
+                current.append("\\")
+                current.append(character)
             escaped = False
         elif character == "\\":
             escaped = True
@@ -245,6 +252,11 @@ def _cells(line: str) -> list[str] | None:
         current.append("\\")
     cells.append("".join(current).strip())
     return cells
+
+
+def _outside_fences(body: str) -> str:
+    """Return a comment body without fenced code examples."""
+    return _FENCED.sub("", body)
 
 
 def _is_separator(cells: Sequence[str]) -> bool:
@@ -264,8 +276,7 @@ def _source_identity(cell: str) -> tuple[str, str] | None:
     text = cell.strip()
     link = _SOURCE_LINK.fullmatch(text)
     if link:
-        label = link.group("label").strip() or link.group("text")
-        return link.group("url"), label
+        return link.group("url"), link.group("label").strip()
     if text.startswith("http"):
         parts = text.split(None, 1)
         return parts[0], parts[1].strip() if len(parts) > 1 else ""
@@ -274,7 +285,7 @@ def _source_identity(cell: str) -> tuple[str, str] | None:
 
 def _parse_confirmation(
     cell: str,
-) -> tuple[str, Candidate | None, str | None]:
+) -> tuple[str, Candidate | None, str | None, str]:
     """Read a confirmation cell into its state, candidate and request link.
 
     An explicit ``pending`` or ``unavailable`` cell wins over any URL it
@@ -286,17 +297,23 @@ def _parse_confirmation(
     state = _confirmation_state_text(text)
     if state == PENDING:
         request_match = _REQUEST_URL.search(text)
-        return PENDING, None, request_match.group(0) if request_match else None
+        return (
+            PENDING,
+            None,
+            request_match.group(0) if request_match else None,
+            "",
+        )
     if state == UNAVAILABLE:
-        return UNAVAILABLE, None, None
+        return UNAVAILABLE, None, None, ""
     match = _CONFIRMED_FOR.fullmatch(text)
     if match:
         return (
             match.group("url"),
             Candidate(match.group("base"), match.group("head")),
             match.group("request"),
+            "",
         )
-    return text, None, None
+    return UNAVAILABLE, None, None, text
 
 
 def parse_index_table(body: str) -> tuple[Finding, ...]:
@@ -324,7 +341,7 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
     findings: list[Finding] = []
     seen_sources: set[tuple[str, str]] = set()
     seen_header = False
-    for line in body.splitlines():
+    for line in _outside_fences(body).splitlines():
         cells = _cells(line)
         if cells is None:
             if seen_header and findings:
@@ -345,7 +362,9 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
         if identity in seen_sources:
             raise ValueError(f"index table repeats finding identity: {line}")
         seen_sources.add(identity)
-        confirmation_text, candidate, request = _parse_confirmation(confirmation)
+        confirmation_text, candidate, request, note = _parse_confirmation(
+            confirmation
+        )
         findings.append(
             Finding(
                 source=permalink,
@@ -355,6 +374,7 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
                 confirmation=confirmation_text,
                 confirmed_candidate=candidate,
                 request=request,
+                confirmation_note=note,
             )
         )
     if not seen_header:
@@ -431,7 +451,7 @@ def merge_findings(
         row = rows.pop(finding.key, None)
         if row is None:
             positions[finding.key] = len(merged)
-            merged.append(finding)
+            merged.append(replace(finding, conflicted=True))
             continue
         if row.confirmation == UNAVAILABLE and _bound(finding):
             conflicts.append(
@@ -522,6 +542,24 @@ def merge_findings(
             aux_confirmation = ""
             aux_candidate = None
         if (
+            not supplied_confirmation
+            and _bound(row)
+            and finding.github_confirmation
+            and (
+                finding.github_confirmation != row.confirmation
+                or finding.github_confirmed_candidate
+                != row.confirmed_candidate
+            )
+        ):
+            conflicts.append(
+                f"{finding.source} {finding.label}: retained auxiliary"
+                f" confirmation {finding.github_confirmation}"
+                f" {_candidate_text(finding.github_confirmed_candidate)}"
+                f" differs from published {row.confirmation}"
+                f" {_candidate_text(row.confirmed_candidate)}"
+            )
+            conflicted = True
+        if (
             row.request
             and finding.request
             and row.request != finding.request
@@ -600,14 +638,18 @@ def rebuild_ledger(
         if lookup.state == FOUND and lookup.comment is not None
         else ()
     )
+    draft_list = tuple(drafts)
     findings, conflicts = merge_findings(index_findings, github_findings)
     return RecoveredLedger(
         findings=findings,
         pending_drafts=tuple(
-            draft for draft in drafts if draft.published_url is None
+            draft for draft in draft_list if draft.published_url is None
         ),
         evidence=tuple(local_evidence),
         conflicts=tuple(prior_conflicts) + conflicts,
+        posted_drafts=tuple(
+            draft for draft in draft_list if draft.published_url is not None
+        ),
     )
 
 
@@ -837,6 +879,7 @@ def _findings(payload: object) -> tuple[Finding, ...]:
                 confirmation=confirmation,
                 confirmed_candidate=confirmed,
                 request=item.get("request"),
+                confirmation_note=str(item.get("confirmation_note", "")),
                 github_evidence=str(item.get("github_evidence", "")),
                 github_confirmation=github_confirmation,
                 github_confirmed_candidate=supplied_candidate,
@@ -866,6 +909,7 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
                 "disposition": finding.disposition,
                 "evidence": finding.evidence,
                 "confirmation": finding.confirmation,
+                "confirmation_note": finding.confirmation_note,
                 "request": finding.request,
                 "conflicted": finding.conflicted,
                 "github_evidence": finding.github_evidence,
@@ -895,6 +939,10 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
         "evidence": [
             {"revision": item.revision, "summary": item.summary}
             for item in ledger.evidence
+        ],
+        "posted_drafts": [
+            {"body": draft.body, "published_url": draft.published_url}
+            for draft in ledger.posted_drafts
         ],
         "conflicts": list(ledger.conflicts),
     }

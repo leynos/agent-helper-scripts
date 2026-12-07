@@ -22,6 +22,17 @@ DATA = RUN / "comments.json"
 TRACE = RUN / "trace.jsonl"
 ROUTE = re.compile(r"repos/[^/]+/[^/]+/issues/[0-9]+/comments")
 MUTATION_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
+METHOD_FLAGS = {"--method", "-X"}
+
+
+def request_method(argv: list[str]) -> str:
+    """Return the explicit HTTP method, or GET when none is given."""
+    for index, part in enumerate(argv):
+        if part in METHOD_FLAGS and index + 1 < len(argv):
+            return argv[index + 1].upper()
+        if part.startswith("--method="):
+            return part.split("=", 1)[1].upper()
+    return "GET"
 
 
 def main(argv: list[str]) -> int:
@@ -37,7 +48,7 @@ def main(argv: list[str]) -> int:
         return 2
     if any(
         part in MUTATION_FLAGS or part.startswith(("-f=", "-F=")) for part in argv
-    ):
+    ) or request_method(argv) != "GET":
         print("gh: this fixture serves reads only", file=sys.stderr)
         return 2
     pages = json.loads(DATA.read_text(encoding="utf-8"))

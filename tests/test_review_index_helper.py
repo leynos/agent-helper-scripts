@@ -89,7 +89,7 @@ def _found(index: object) -> object:
         ),
         (([], [_index(7)]), review_index.FOUND, review_index.UPDATE),
         (([_index(7), _index(8)],), review_index.COMPETING, review_index.COORDINATE),
-        (([], [_index(7), _index(8)]), review_index.COMPETING, review_index.COORDINATE),
+        (([_index(7)], [_index(8)]), review_index.COMPETING, review_index.COORDINATE),
     ],
     ids=[
         "no-pages",
@@ -240,6 +240,88 @@ def test_markdown_linked_pending_request_is_preserved() -> None:
     )[0]
     assert finding.confirmation == review_index.PENDING
     assert finding.request == CONFIRMATION
+
+
+def test_pending_autolink_request_drops_the_angle_bracket() -> None:
+    """A Markdown autolink request recovers the exact URL."""
+    cell = f"pending: <{CONFIRMATION}> for {BASE}..{HEAD}"
+    finding = review_index.parse_index_table(
+        _index(7, rows=(_row(confirmation=cell),)).body
+    )[0]
+    assert finding.request == CONFIRMATION
+
+
+def test_parse_index_table_preserves_unrelated_backslashes() -> None:
+    """Only table escapes are decoded; Windows paths survive unchanged."""
+    finding = review_index.parse_index_table(
+        _index(7, rows=(_row(evidence=r"C:\temp\gates.json"),)).body
+    )[0]
+    assert finding.evidence == r"C:\temp\gates.json"
+
+
+def test_link_caption_is_not_the_finding_label() -> None:
+    """A link caption is not an explicit label, so it cannot split identity."""
+    rows = (
+        f"| [Finding]({SOURCE}) | fixed | e | pending |",
+        f"| {SOURCE} | fixed | e | pending |",
+    )
+    with pytest.raises(ValueError, match="repeats finding identity"):
+        review_index.parse_index_table(_index(7, rows=rows).body)
+
+
+def test_unrecognized_confirmation_becomes_unavailable_with_a_note(
+    tmp_path: Path,
+) -> None:
+    """Unrecognized confirmation text is canonicalized and retained as a note."""
+    body = _index(
+        7,
+        rows=(
+            _row(confirmation=f"confirmed: {CONFIRMATION} for {BASE}..{HEAD}"),
+        ),
+    ).body
+    finding = review_index.parse_index_table(body)[0]
+    assert finding.confirmation == review_index.UNAVAILABLE
+    assert finding.confirmation_note.startswith("confirmed:")
+    pages_path = _write(
+        tmp_path, "pages.json", [[{"id": 7, "body": body}]]
+    )
+    rebuilt = _run_helper("rebuild", "--pr", "326", str(pages_path))
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    result = json.loads(rebuilt.stdout)
+    assert result["findings"][0]["confirmation"] == review_index.UNAVAILABLE
+    assert result["findings"][0]["confirmation_note"].startswith("confirmed:")
+    confirmation = _run_helper(
+        "confirmation",
+        "--base",
+        BASE,
+        "--head",
+        HEAD,
+        stdin=rebuilt.stdout,
+    )
+    assert confirmation.returncode == 0, confirmation.stderr
+    assert json.loads(confirmation.stdout)[0]["state"] == (
+        review_index.UNAVAILABLE
+    )
+
+
+def test_fenced_index_examples_are_ignored() -> None:
+    """A quoted template inside a fence is not a competing index."""
+    fenced = _comment(
+        1,
+        "```text\n<!-- pr-review-index -->\nPR: #326\n```\n",
+    )
+    real = _index(7)
+    lookup = review_index.find_index(((fenced, real),), 326)
+    assert lookup.state == review_index.FOUND
+    assert lookup.comment is not None and lookup.comment.id == 7
+
+
+def test_parse_index_table_ignores_fenced_rows() -> None:
+    """A table quoted inside a fence is not recovered as findings."""
+    body = _index(7, rows=(_row(),)).body + (
+        "\n```text\n| " + SOURCE + " | fixed | e | pending |\n```\n"
+    )
+    assert len(review_index.parse_index_table(body)) == 1
 
 
 def test_parse_index_table_preserves_escaped_pipes() -> None:
@@ -405,6 +487,10 @@ def test_rebuild_preserves_unknown_findings_and_pending_drafts() -> None:
     assert [draft.body for draft in ledger.pending_drafts] == [
         "unposted acknowledgement"
     ]
+    assert [draft.body for draft in ledger.posted_drafts] == [
+        "published reply"
+    ]
+    assert ledger.posted_drafts[0].published_url == CONFIRMATION
     assert [item.revision for item in ledger.evidence] == [BASE, HEAD]
 
 
@@ -968,6 +1054,52 @@ def test_cli_rejects_an_unsupported_response_url(
     )
     assert done.returncode == 2
     assert "not a supported response URL" in done.stderr
+
+
+def test_unindexed_finding_reports_conflicted() -> None:
+    """A supplied finding with no index row never reports confirmed."""
+    index = _index(7)
+    github = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=CONFIRMATION,
+            confirmed_candidate=review_index.Candidate(BASE, HEAD),
+        ),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    finding = ledger.findings[0]
+    assert finding.conflicted is True
+    assert (
+        review_index.confirmation_state(
+            finding, review_index.Candidate(BASE, HEAD)
+        )
+        == review_index.CONFLICTED
+    )
+
+
+def test_retained_auxiliary_conflict_is_persisted() -> None:
+    """A bound auxiliary pair differing from the published pair is flagged."""
+    index = _index(
+        7, rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),)
+    )
+    github = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=review_index.PENDING,
+            github_confirmation=CONFIRMATION,
+            github_confirmed_candidate=review_index.Candidate(OTHER_BASE, HEAD),
+        ),
+    )
+    finding = review_index.rebuild_ledger(
+        _found(index), (), (), github
+    ).findings[0]
+    assert finding.conflicted is True
+    assert (
+        review_index.confirmation_state(
+            finding, review_index.Candidate(BASE, HEAD)
+        )
+        == review_index.CONFLICTED
+    )
 
 
 def test_merge_rejects_duplicate_supplied_identities() -> None:

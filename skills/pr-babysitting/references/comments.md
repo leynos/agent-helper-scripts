@@ -242,8 +242,9 @@ based on <base SHA>.
 
 All referenced repairs have been pushed. Please confirm which findings are
 resolved and provide an AI coding agent prompt for any valid remaining work.
-Link each source in your reply and identify the reviewed head/base and any
-findings you could not reassess. Keep the reconciliation scoped to these items.
+Link each source, the fix and evidence you assessed, and the reviewed
+head/base in your reply; identify any findings you could not reassess. Keep
+the reconciliation scoped to these items.
 ```
 
 ## Pre-merge checks

@@ -178,6 +178,25 @@ RULE_CITATIONS = {
         " differs from the published pair, including a bound response edited"
         " to an unbound one.",
     ),
+    "edit-route": RuleCitation(
+        "index",
+        "Find or recover the ledger and index",
+        "To update the index in place, select the comment-token whose login"
+        " matches the index author, scope it to the PATCH, and read the body"
+        " back.",
+    ),
+    "unindexed-conflict": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "A supplied finding with no index row is retained but reported"
+        " conflicted; a supplied record alone never confirms.",
+    ),
+    "confirmation-note": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "An unrecognized confirmation cell becomes `unavailable` and keeps its"
+        " original text as a note",
+    ),
     "pending-request-link": RuleCitation(
         "index",
         "Maintain the published index",

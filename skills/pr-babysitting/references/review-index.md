@@ -32,6 +32,13 @@ covers the candidate pair. Pass any GitHub findings not yet in the index to
 `rebuild` so recovery preserves them. The helper never posts or edits; publish
 through the comment routes below.
 
+To update the index in place, select the comment-token whose login matches the
+index author, scope it to the PATCH, and read the body back. The posting helper
+only creates comments, so use the same token-selection and identity rules with
+`gh api --method PATCH repos/<owner>/<repo>/issues/comments/<id> -F
+body=@<file>`.
+Never print the token.
+
 If the ledger is lost, rebuild it from the current GitHub objects and available
 local execution evidence. Preserve findings whose disposition is unknown. Label
 any recovered local result as local and any unsent draft as pending. Publish
@@ -82,6 +89,10 @@ the table short.
   confirmation.
 - Report a confirmation conflict when a supplied response or candidate differs
   from the published pair, including a bound response edited to an unbound one.
+- A supplied finding with no index row is retained but reported conflicted;
+  a supplied record alone never confirms. Restore the row or reconcile first.
+- An unrecognized confirmation cell becomes `unavailable` and keeps its
+  original text as a note, so it can be reconciled without blocking a handoff.
 - Link evidence for a rejection. For a deferral, link the maintainer's
   authorization and the follow-up issue, and ensure that issue links the
   original finding. Apply the existing readiness and merge rules.

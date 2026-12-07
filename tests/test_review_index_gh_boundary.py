@@ -133,9 +133,18 @@ def test_agreed_id_and_uneditable_index_through_gh(tmp_path: Path) -> None:
     assert agreed.returncode == 0, agreed.stderr
     assert json.loads(agreed.stdout)["comment_id"] == 8
     uneditable = _run_helper(
-        "find", "--pr", "326", "--no-edit", str(served_path)
+        "find",
+        "--pr",
+        "326",
+        "--agreed-id",
+        "8",
+        "--no-edit",
+        str(served_path),
     )
-    assert json.loads(uneditable.stdout)["action"] == "coordinate"
+    uneditable_result = json.loads(uneditable.stdout)
+    assert uneditable_result["state"] == "found"
+    assert uneditable_result["comment_id"] == 8
+    assert uneditable_result["action"] == "coordinate"
 
 
 def test_lost_ledger_recovery_through_gh(tmp_path: Path) -> None:
@@ -268,3 +277,19 @@ def test_stand_in_refuses_mutation_flags(tmp_path: Path) -> None:
     )
     assert done.returncode == 2
     assert "serves reads only" in done.stderr
+
+
+def test_stand_in_refuses_a_write_method_without_a_body(tmp_path: Path) -> None:
+    """An explicit POST with no body is still a write and is refused."""
+    shim = _shim(tmp_path)
+    (tmp_path / "comments.json").write_text("[]", encoding="utf-8")
+    for method in ("--method POST", "-X POST"):
+        done = subprocess.run(
+            [str(shim), "api", *method.split(), ROUTE],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert done.returncode == 2
+        assert "serves reads only" in done.stderr

@@ -71,12 +71,16 @@ def test_page_partition_preserves_the_located_index(
     split = review_index.find_index(
         tuple(tuple(page) for page in pages), pr_number
     )
-    assert (flat.state, flat.action) == (split.state, split.action)
+    assert (flat.state, flat.action) == (split.state, split.action), (
+        "splitting the same comments into pages changed the lookup decision"
+    )
     expected = {
         0: (review_index.ABSENT, review_index.CREATE),
         1: (review_index.FOUND, review_index.UPDATE),
     }.get(count, (review_index.COMPETING, review_index.COORDINATE))
-    assert (flat.state, flat.action) == expected
+    assert (flat.state, flat.action) == expected, (
+        f"marker count {count} selected {flat.state}/{flat.action}"
+    )
 
 
 @settings(max_examples=50, deadline=None)
@@ -97,13 +101,15 @@ def test_marker_count_selects_absent_found_or_competing(
         0: (review_index.ABSENT, review_index.CREATE),
         1: (review_index.FOUND, review_index.UPDATE),
     }.get(count, (review_index.COMPETING, review_index.COORDINATE))
-    assert (lookup.state, lookup.action) == expected
+    assert (lookup.state, lookup.action) == expected, (
+        f"marker count {count} selected {lookup.state}/{lookup.action}"
+    )
 
 
 @settings(max_examples=50, deadline=None)
-@given(base=HEX, head=HEX, other_base=HEX)
+@given(base=HEX, head=HEX, other_base=HEX, other_head=HEX)
 def test_confirmation_binds_only_its_candidate_pair(
-    base: str, head: str, other_base: str
+    base: str, head: str, other_base: str, other_head: str
 ) -> None:
     """A confirmation is confirmed only for its own base and head."""
     candidate = review_index.Candidate(base, head)
@@ -115,13 +121,19 @@ def test_confirmation_binds_only_its_candidate_pair(
     assert (
         review_index.confirmation_state(finding, candidate)
         == review_index.CONFIRMED
-    )
+    ), "the identical candidate pair must be confirmed"
     assume(other_base != base)
     retargeted = review_index.Candidate(other_base, head)
     assert (
         review_index.confirmation_state(finding, retargeted)
         == review_index.STALE
-    )
+    ), "a changed base must make the confirmation stale"
+    assume(other_head != head)
+    reheaded = review_index.Candidate(base, other_head)
+    assert (
+        review_index.confirmation_state(finding, reheaded)
+        == review_index.STALE
+    ), "a changed head must make the confirmation stale"
 
 
 @settings(max_examples=50, deadline=None)
@@ -144,7 +156,7 @@ def test_rebuild_keeps_exactly_the_unpublished_drafts(
     )
     assert ledger.pending_drafts == tuple(
         draft for draft in drafts if draft.published_url is None
-    )
+    ), "pending drafts must be exactly the unpublished drafts"
 
 
 @settings(max_examples=50, deadline=None)
@@ -167,4 +179,4 @@ def test_rebuild_preserves_every_published_disposition(
     ledger = review_index.rebuild_ledger(lookup, (), ())
     assert [finding.disposition for finding in ledger.findings] == [
         disposition or review_index.UNKNOWN for disposition in dispositions
-    ]
+    ], "rebuild must preserve every published disposition"
