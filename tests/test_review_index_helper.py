@@ -949,10 +949,34 @@ def test_merge_reports_duplicate_supplied_identities() -> None:
     )
     ledger = review_index.rebuild_ledger(_found(index), (), (), github)
     assert len(ledger.findings) == 1
+    assert "one" in ledger.findings[0].github_evidence
+    assert "two" in ledger.findings[0].github_evidence
     assert any(
         "duplicate supplied finding identity" in conflict
         for conflict in ledger.conflicts
     )
+
+
+def test_merge_reports_the_same_response_with_different_candidates() -> None:
+    """A changed candidate for one response URL is a conflict, not a silent edit."""
+    index = _index(7, rows=(_row(),))
+    github = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=CONFIRMATION,
+            confirmed_candidate=review_index.Candidate(OTHER_BASE, HEAD),
+            github_confirmation=CONFIRMATION,
+            github_confirmed_candidate=review_index.Candidate(BASE, HEAD),
+        ),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    conflict = next(
+        conflict
+        for conflict in ledger.conflicts
+        if "competing supplied confirmations" in conflict
+    )
+    assert BASE in conflict
+    assert OTHER_BASE in conflict
 
 
 def test_handoff_reports_competing_supplied_confirmations(

@@ -413,17 +413,35 @@ def merge_findings(
     rows = {finding.key: finding for finding in index_findings}
     merged: list[Finding] = []
     conflicts: list[str] = []
-    seen: set[tuple[str, str]] = set()
+    positions: dict[tuple[str, str], int] = {}
     for finding in github_findings:
-        if finding.key in seen:
+        if finding.key in positions:
+            position = positions[finding.key]
+            existing = merged[position]
+            github_evidence = "; ".join(
+                dict.fromkeys(
+                    value
+                    for value in (
+                        existing.github_evidence,
+                        finding.evidence,
+                        finding.github_evidence,
+                    )
+                    if value
+                )
+            )
+            merged[position] = replace(
+                existing, github_evidence=github_evidence
+            )
             conflicts.append(
                 f"{finding.source} {finding.label}: duplicate supplied"
-                " finding identity"
+                f" finding identity; evidence {github_evidence or 'none'};"
+                f" confirmation {finding.confirmation or 'none'}"
+                f" {_candidate_text(finding.confirmed_candidate)}"
             )
             continue
-        seen.add(finding.key)
         row = rows.pop(finding.key, None)
         if row is None:
+            positions[finding.key] = len(merged)
             merged.append(finding)
             continue
         adopted = row.confirmation == UNAVAILABLE and _bound(finding)
@@ -441,7 +459,10 @@ def merge_findings(
         if (
             finding.github_confirmation
             and supplied_confirmation
-            and finding.github_confirmation != supplied_confirmation
+            and (
+                finding.github_confirmation != supplied_confirmation
+                or finding.github_confirmed_candidate != supplied_candidate
+            )
         ):
             conflicts.append(
                 f"{finding.source} {finding.label}: competing supplied"
@@ -457,6 +478,7 @@ def merge_findings(
                 if value
             )
         )
+        positions[finding.key] = len(merged)
         merged.append(
             replace(
                 row,
