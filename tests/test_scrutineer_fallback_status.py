@@ -687,3 +687,19 @@ def test_status_only_new_runs_hand_off_to_verification(tmp_path: Path) -> None:
     assert candidate["databaseId"] == int(discovered)
     observed = json.loads((bundle / "run.json").read_text())
     assert observed["attempt"] == int(Assignment().attempt)
+
+
+def test_rate_limit_without_headers_uses_the_endpoint(tmp_path: Path) -> None:
+    """A headerless rate limit uses the core reset from gh api rate_limit."""
+    reset_at = int(time.time()) + 600
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 1,
+            "pr_checks_stderr": "HTTP 403: API rate limit exceeded.\n",
+            "rate_limit_reset": reset_at,
+        },
+    )
+
+    assert int((bundle / "status-check.backoff").read_text()) == reset_at

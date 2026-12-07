@@ -144,6 +144,7 @@ class GhDoubleOptions:
     watch_exit: int = 0
     watch_delay: float = 0.0
     watch_stderr: str = ""
+    rate_limit_reset: int | None = None
     logs_exit: int = 0
     event_exit: int = 0
     event_delay: float = 0.0
@@ -245,6 +246,7 @@ class GhDouble:
         self.watch_exit = settings.watch_exit
         self.watch_delay = settings.watch_delay
         self.watch_stderr = settings.watch_stderr
+        self.rate_limit_reset = settings.rate_limit_reset
         self.logs_exit = settings.logs_exit
         self.event_exit = settings.event_exit
         self.event_delay = settings.event_delay
@@ -484,6 +486,14 @@ class GhDouble:
             }
         return (json.dumps(candidate), "", 0)
 
+    def _handle_api_rate_limit(
+        self, args: Sequence[str]
+    ) -> tuple[str, str, int]:
+        """Answer ``gh api rate_limit`` with the configured core reset."""
+        self._check_flags(args, ["--jq"])
+        reset = self.rate_limit_reset or 0
+        return (f"{reset}\n", "", 0)
+
     def _handle_event_listen(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh event listen`` with recorded notices, events, and status."""
         self._check_flags(args, ["--resource", "--event", "--timeout"])
@@ -536,6 +546,8 @@ class GhDouble:
                     return self._handle_run_view(args)
                 case ["event", "listen"]:
                     return self._handle_event_listen(args)
+                case ["api", "rate_limit"]:
+                    return self._handle_api_rate_limit(args)
                 case _:
                     self.violations.append(f"unexpected gh invocation: {args}")
                     return ("", f"unexpected gh invocation: {args}\n", 2)

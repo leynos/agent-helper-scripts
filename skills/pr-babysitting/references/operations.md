@@ -63,9 +63,22 @@ before listening. The set includes non-required, skipped, and non-Actions
 checks; do not reduce it to `gh pr checks --required`.
 
 ```bash
-gh pr view PR_NUMBER --repo OWNER/REPO \
-  --json state,isDraft,headRefOid,baseRefOid,url
-gh pr checks PR_NUMBER --repo OWNER/REPO
+status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+preflight_backoff=$(cat "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
+if [ -f "$status_state_dir/status-check.blocked" ] \
+  || [ "$(date +%s)" -lt "$preflight_backoff" ]; then
+  printf 'preflight deferred: backoff or block\n' \
+    > "$bundle_dir/preflight.deferred"
+else
+  preflight_status=0
+  timeout 30s gh pr view PR_NUMBER --repo OWNER/REPO \
+    --json state,isDraft,headRefOid,baseRefOid,url \
+    2> "$bundle_dir/preflight-view.stderr" || preflight_status=$?
+  if [ "$preflight_status" -eq 0 ]; then
+    timeout 30s gh pr checks PR_NUMBER --repo OWNER/REPO \
+      2> "$bundle_dir/preflight-checks.stderr" || true
+  fi
+fi
 ```
 
 Record `execution_allowance_seconds` from the runtime's foreground limit
@@ -116,6 +129,13 @@ record_rate_limit() {
     rate_retry_until=$(( now + rate_retry_after ))
     if [ "$rate_retry_until" -gt "$rate_backoff" ]; then
       rate_backoff=$rate_retry_until
+    fi
+  fi
+  if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
+    rate_api_reset=$(timeout 5s gh api rate_limit \
+      --jq '.resources.core.reset' 2>/dev/null) || rate_api_reset=""
+    if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt "$now" ]; then
+      rate_backoff=$rate_api_reset
     fi
   fi
   if [ "$rate_backoff" -gt "$now" ]; then
@@ -250,18 +270,36 @@ reconcile() {
   fi
 }
 
+expected_entry_present() {
+  entry=$1
+  entry_json=$2
+  case "$entry" in
+    *::*)
+      entry_workflow=${entry%%::*}
+      entry_name=${entry#*::}
+      jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
+        '.statusCheckRollup[] | select(
+          (.workflowName == $w or .context == $w)
+          and (.name == $n or .context == $n or .workflowName == $n)
+        )' "$entry_json" >/dev/null
+      ;;
+    *)
+      jq -e --arg name "$entry" \
+        '.statusCheckRollup[] | select(
+          .name == $name or .context == $name or .workflowName == $name
+        )' "$entry_json" >/dev/null
+      ;;
+  esac
+}
+
 expected_checks_present() {
   latest=$(( checkpoint - 1 ))
   latest_json="$call_dir/reconcile-$latest.json"
   [ -s "$latest_json" ] || return 1
   [ -s "$call_expected_checks" ] || return 0
-  while IFS= read -r expected; do
+  while IFS= read -r expected || [ -n "$expected" ]; do
     [ -n "$expected" ] || continue
-    jq -e --arg name "$expected" \
-      '.statusCheckRollup[] | select(
-        .name == $name or .context == $name or .workflowName == $name
-      )' \
-      "$latest_json" >/dev/null || return 1
+    expected_entry_present "$expected" "$latest_json" || return 1
   done < "$call_expected_checks"
   return 0
 }
@@ -363,12 +401,10 @@ checkpoint_cycle() {
       return 0
     fi
     if [ -s "$call_expected_checks" ]; then
-      while IFS= read -r expected; do
+      while IFS= read -r expected || [ -n "$expected" ]; do
         [ -n "$expected" ] || continue
-        if ! jq -e --arg name "$expected" \
-          '.statusCheckRollup[] | select(
-            .name == $name or .context == $name or .workflowName == $name
-          )' "$call_dir/confirm-$latest.json" >/dev/null; then
+        if ! expected_entry_present "$expected" \
+          "$call_dir/confirm-$latest.json"; then
           return 0
         fi
       done < "$call_expected_checks"
@@ -437,6 +473,18 @@ else
     kill "$listen_pid" 2>/dev/null || true
   fi
   wait "$listen_pid" || stream_status=$?
+  if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+    "$stderr_log" 2>/dev/null; then
+    record_rate_limit "$stderr_log"
+  fi
+  if [ "$stop_reason" = none ]; then
+    stderr_lines=$(wc -l < "$stderr_log") || stderr_lines=0
+    stdout_lines=$(wc -l < "$stdout_log") || stdout_lines=0
+    if [ "$stderr_lines" -gt "$seen_stderr" ] \
+      || [ "$stdout_lines" -gt "$seen_stdout" ]; then
+      if checkpoint_cycle; then :; fi
+    fi
+  fi
 fi
 printf '%s %s %s\n' "$stop_reason" "$stream_status" "$(date +%s)" \
   >> "$call_dir/event-stream.exit"

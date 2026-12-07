@@ -1024,6 +1024,13 @@ agent_tools_subagents:
               rate_backoff=$rate_retry_until
             fi
           fi
+          if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
+            rate_api_reset=$(timeout 5s gh api rate_limit \
+              --jq '.resources.core.reset' 2>/dev/null) || rate_api_reset=""
+            if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt "$now" ]; then
+              rate_backoff=$rate_api_reset
+            fi
+          fi
           if [ "$rate_backoff" -gt "$now" ]; then
             printf '%s\n' "$rate_backoff" \
               > "$status_state_dir/status-check.backoff"
@@ -1156,18 +1163,36 @@ agent_tools_subagents:
           fi
         }
 
+        expected_entry_present() {
+          entry=$1
+          entry_json=$2
+          case "$entry" in
+            *::*)
+              entry_workflow=${entry%%::*}
+              entry_name=${entry#*::}
+              jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
+                '.statusCheckRollup[] | select(
+                  (.workflowName == $w or .context == $w)
+                  and (.name == $n or .context == $n or .workflowName == $n)
+                )' "$entry_json" >/dev/null
+              ;;
+            *)
+              jq -e --arg name "$entry" \
+                '.statusCheckRollup[] | select(
+                  .name == $name or .context == $name or .workflowName == $name
+                )' "$entry_json" >/dev/null
+              ;;
+          esac
+        }
+
         expected_checks_present() {
           latest=$(( checkpoint - 1 ))
           latest_json="$call_dir/reconcile-$latest.json"
           [ -s "$latest_json" ] || return 1
           [ -s "$call_expected_checks" ] || return 0
-          while IFS= read -r expected; do
+          while IFS= read -r expected || [ -n "$expected" ]; do
             [ -n "$expected" ] || continue
-            jq -e --arg name "$expected" \
-              '.statusCheckRollup[] | select(
-                .name == $name or .context == $name or .workflowName == $name
-              )' \
-              "$latest_json" >/dev/null || return 1
+            expected_entry_present "$expected" "$latest_json" || return 1
           done < "$call_expected_checks"
           return 0
         }
@@ -1269,12 +1294,10 @@ agent_tools_subagents:
               return 0
             fi
             if [ -s "$call_expected_checks" ]; then
-              while IFS= read -r expected; do
+              while IFS= read -r expected || [ -n "$expected" ]; do
                 [ -n "$expected" ] || continue
-                if ! jq -e --arg name "$expected" \
-                  '.statusCheckRollup[] | select(
-                    .name == $name or .context == $name or .workflowName == $name
-                  )' "$call_dir/confirm-$latest.json" >/dev/null; then
+                if ! expected_entry_present "$expected" \
+                  "$call_dir/confirm-$latest.json"; then
                   return 0
                 fi
               done < "$call_expected_checks"
@@ -1343,6 +1366,18 @@ agent_tools_subagents:
             kill "$listen_pid" 2>/dev/null || true
           fi
           wait "$listen_pid" || stream_status=$?
+          if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            "$stderr_log" 2>/dev/null; then
+            record_rate_limit "$stderr_log"
+          fi
+          if [ "$stop_reason" = none ]; then
+            stderr_lines=$(wc -l < "$stderr_log") || stderr_lines=0
+            stdout_lines=$(wc -l < "$stdout_log") || stdout_lines=0
+            if [ "$stderr_lines" -gt "$seen_stderr" ] \
+              || [ "$stdout_lines" -gt "$seen_stdout" ]; then
+              if checkpoint_cycle; then :; fi
+            fi
+          fi
         fi
         printf '%s %s %s\n' "$stop_reason" "$stream_status" "$(date +%s)" \
           >> "$call_dir/event-stream.exit"
@@ -1444,6 +1479,13 @@ agent_tools_subagents:
               rate_backoff=$rate_retry_until
             fi
           fi
+          if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
+            rate_api_reset=$(timeout 5s gh api rate_limit \
+              --jq '.resources.core.reset' 2>/dev/null) || rate_api_reset=""
+            if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt "$now" ]; then
+              rate_backoff=$rate_api_reset
+            fi
+          fi
           if [ "$rate_backoff" -gt "$now" ]; then
             printf '%s\n' "$rate_backoff" \
               > "$status_state_dir/status-check.backoff"
@@ -1527,6 +1569,13 @@ agent_tools_subagents:
               rate_backoff=$rate_retry_until
             fi
           fi
+          if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
+            rate_api_reset=$(timeout 5s gh api rate_limit \
+              --jq '.resources.core.reset' 2>/dev/null) || rate_api_reset=""
+            if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt "$now" ]; then
+              rate_backoff=$rate_api_reset
+            fi
+          fi
           if [ "$rate_backoff" -gt "$now" ]; then
             printf '%s\n' "$rate_backoff" > "$status_backoff_file"
             printf 'backoff until %s\n' "$rate_backoff" \
@@ -1536,6 +1585,27 @@ agent_tools_subagents:
             printf 'blocked: status read needs a reset\n' \
               > "$status_deferred_file"
           fi
+        }
+        expected_entry_present() {
+          entry=$1
+          entry_json=$2
+          case "$entry" in
+            *::*)
+              entry_workflow=${entry%%::*}
+              entry_name=${entry#*::}
+              jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
+                '.statusCheckRollup[] | select(
+                  (.workflowName == $w or .context == $w)
+                  and (.name == $n or .context == $n or .workflowName == $n)
+                )' "$entry_json" >/dev/null
+              ;;
+            *)
+              jq -e --arg name "$entry" \
+                '.statusCheckRollup[] | select(
+                  .name == $name or .context == $name or .workflowName == $name
+                )' "$entry_json" >/dev/null
+              ;;
+          esac
         }
         status_only_stop=deadline
         status_only_seconds=$(( deadline_epoch - status_only_start ))
@@ -1627,12 +1697,9 @@ agent_tools_subagents:
             fi
             expected_present=1
             if [ -s "$expected_checks_file" ]; then
-              while IFS= read -r expected; do
+              while IFS= read -r expected || [ -n "$expected" ]; do
                 [ -n "$expected" ] || continue
-                if ! jq -e --arg name "$expected" \
-                  '.statusCheckRollup[] | select(
-                    .name == $name or .context == $name or .workflowName == $name
-                  )' "$status_view" >/dev/null; then
+                if ! expected_entry_present "$expected" "$status_view"; then
                   expected_present=0
                   break
                 fi
@@ -1684,7 +1751,7 @@ agent_tools_subagents:
                 fi
                 if [ "$status_only_hold" -eq 0 ]; then
                   : > "$bundle_dir/status-only.new-runs"
-                  while IFS= read -r run_id; do
+                  while IFS= read -r run_id || [ -n "$run_id" ]; do
                     [ -n "$run_id" ] || continue
                     if ! grep -qx "$run_id" "$bundle_dir/candidate-runs.txt" \
                       2>/dev/null; then
@@ -1704,7 +1771,7 @@ agent_tools_subagents:
                 if [ "$confirm_seconds" -gt 0 ]; then
                   timeout "${confirm_seconds}s" \
                     gh pr view "$pr_number" --repo "$repo" \
-                      --json headRefOid,baseRefOid \
+                      --json headRefOid,baseRefOid,statusCheckRollup \
                       > "$bundle_dir/status-check-status-only-confirm.json" \
                       2> "$bundle_dir/status-check-status-only-confirm.stderr" \
                       || confirm_status=$?
@@ -1742,6 +1809,29 @@ agent_tools_subagents:
                       > "$bundle_dir/attempt.superseded"
                     status_only_stop=superseded
                     break
+                  fi
+                  if [ "$status_only_hold" -eq 0 ] \
+                    && ! jq -e '
+                      (.statusCheckRollup | length) > 0
+                      and ([.statusCheckRollup[] | select(
+                        (.__typename == "CheckRun" and .status != "COMPLETED")
+                        or (.__typename == "StatusContext"
+                          and (.state == "PENDING" or .state == "EXPECTED"))
+                      )] | length == 0)
+                    ' "$bundle_dir/status-check-status-only-confirm.json" \
+                      >/dev/null; then
+                    status_only_hold=1
+                  fi
+                  if [ "$status_only_hold" -eq 0 ] \
+                    && [ -s "$expected_checks_file" ]; then
+                    while IFS= read -r expected || [ -n "$expected" ]; do
+                      [ -n "$expected" ] || continue
+                      if ! expected_entry_present "$expected" \
+                        "$bundle_dir/status-check-status-only-confirm.json"; then
+                        status_only_hold=1
+                        break
+                      fi
+                    done < "$expected_checks_file"
                   fi
                 fi
               fi
@@ -1863,6 +1953,16 @@ agent_tools_subagents:
           else
             candidate_state=verified
           fi
+          if [ "$candidate_state" = verified ] && [ -n "${pr_number:-}" ]; then
+            base_status=0
+            base_json=$(timeout 10s gh pr view "$pr_number" --repo "$repo" \
+              --json baseRefOid 2>/dev/null) || base_status=$?
+            base_oid=$(printf '%s' "$base_json" \
+              | jq -r '.baseRefOid // ""' 2>/dev/null) || base_oid=""
+            if [ "$base_status" -ne 0 ] || [ "$base_oid" != "$expected_base" ]; then
+              candidate_state=base-mismatch
+            fi
+          fi
           printf 'state=%s event=%s observed=%s expected=%s\n' \
             "$candidate_state" "$observed_event" "$observed_sha" \
             "$expected_sha" > "$bundle_dir/candidate-identity.txt"
@@ -1963,6 +2063,13 @@ agent_tools_subagents:
                 backoff_until=$retry_until
               fi
             fi
+            if [ "$backoff_until" -le "$now" ] && [ -z "$retry_after" ]; then
+              reset_api=$(timeout 5s gh api rate_limit \
+                --jq '.resources.core.reset' 2>/dev/null) || reset_api=""
+              if [ -n "$reset_api" ] && [ "$reset_api" -gt "$now" ]; then
+                backoff_until=$reset_api
+              fi
+            fi
             if [ "$backoff_until" -gt "$now" ]; then
               printf '%s\n' "$backoff_until" > "$status_backoff_file"
             elif grep -qiE 'rate limit|HTTP 403|HTTP 429' \
@@ -2037,6 +2144,13 @@ agent_tools_subagents:
               watch_backoff=$watch_retry_until
             fi
           fi
+          if [ "$watch_backoff" -le "$now" ] && [ -z "$watch_retry_after" ]; then
+            watch_api_reset=$(timeout 5s gh api rate_limit \
+              --jq '.resources.core.reset' 2>/dev/null) || watch_api_reset=""
+            if [ -n "$watch_api_reset" ] && [ "$watch_api_reset" -gt "$now" ]; then
+              watch_backoff=$watch_api_reset
+            fi
+          fi
           if [ "$watch_backoff" -gt "$now" ]; then
             printf '%s\n' "$watch_backoff" > "$status_backoff_file"
           elif grep -qiE 'rate limit|HTTP 403|HTTP 429' \
@@ -2099,17 +2213,33 @@ agent_tools_subagents:
 
         ```bash
         view_status=0
-        deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
+        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        deferred_file="$status_state_dir/status-check.deferred"
         if [ -f "$deferred_file" ]; then
           {
             printf 'snapshot deferred: '
             cat "$deferred_file" 2>/dev/null || true
           } > "$bundle_dir/view.deferred"
         else
+          if [ -n "${watch_call:-}" ] && [ -d "$watch_call" ]; then
+            run_json="$watch_call/run.json"
+            view_stderr="$watch_call/view.stderr"
+          else
+            run_json="$bundle_dir/run.json"
+            view_stderr="$bundle_dir/view.stderr"
+          fi
           gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
             --json status,conclusion,headSha,attempt,jobs,url \
-            > "$bundle_dir/run.json" 2> "$bundle_dir/view.stderr" \
-            || view_status=$?
+            > "$run_json" 2> "$view_stderr" || view_status=$?
+          if [ "$view_status" -eq 0 ]; then
+            cp "$run_json" "$bundle_dir/run.json"
+            cp "$view_stderr" "$bundle_dir/view.stderr"
+          elif grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            "$view_stderr" 2>/dev/null; then
+            : > "$status_state_dir/status-check.blocked"
+            printf 'blocked: evidence read rate limited\n' \
+              > "$status_state_dir/status-check.deferred"
+          fi
         fi
         ```
 
@@ -2135,6 +2265,11 @@ agent_tools_subagents:
             --json attempt,status,conclusion,headSha \
             > "$bundle_dir/recheck.json" 2> "$bundle_dir/recheck.stderr" \
             || recheck_status=$?
+          if [ "$recheck_status" -ne 0 ] \
+            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              "$bundle_dir/recheck.stderr" 2>/dev/null; then
+            : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
+          fi
           latest_attempt=$(jq -r '.attempt // 0' \
             "$bundle_dir/recheck.json" 2>/dev/null) || latest_attempt=0
         fi
@@ -2193,6 +2328,11 @@ agent_tools_subagents:
           gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
             --log-failed > "$bundle_dir/failed.log" \
             2> "$bundle_dir/failed-log.stderr" || logs_status=$?
+          if [ "$logs_status" -ne 0 ] \
+            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              "$bundle_dir/failed-log.stderr" 2>/dev/null; then
+            : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
+          fi
         else
           printf 'no failed-step log: status=%s conclusion=%s\n' \
             "$run_status" "$run_conclusion" \
