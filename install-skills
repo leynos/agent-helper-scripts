@@ -218,7 +218,7 @@ function clone_or_update_repo() {
 }
 
 clone_or_update_repo "${REPO_URL}" "${REPO_DIR}" "skills" "${HELPER_TOOLS_REPO_BRANCH}"
-# A fresh clone may not have materialised bootstrap-common until now.
+# A fresh clone may not have materialized bootstrap-common until now.
 if [[ -f "${REPO_DIR}/bootstrap-common" ]]; then
   # shellcheck source=/dev/null
   source "${REPO_DIR}/bootstrap-common"
