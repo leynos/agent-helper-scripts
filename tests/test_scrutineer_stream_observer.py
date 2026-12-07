@@ -90,6 +90,9 @@ case "$1 $2" in
     if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
       pending=1
     fi
+    if [ "${FAKE_CONFIRM_PENDING_ONCE:-0}" = 1 ] && [ "$count" -eq 2 ]; then
+      pending=1
+    fi
     if [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ]; then
       if [ "$count" -eq 1 ]; then
         rollup='[{"__typename":"StatusContext","context":"legacy-status",\
@@ -145,11 +148,18 @@ case "$1 $2" in
       printf 'HTTP 500: server error\\n' >&2
       exit 1
     fi
+    if [ "${FAKE_CHECKS_PARTIAL:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      printf 'Makefile gates\\tpass\\t1s\\t\\t\\n'
+      exit 1
+    fi
     pending=0
     if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
       pending=1
     fi
     if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
+      pending=1
+    fi
+    if [ "${FAKE_CONFIRM_PENDING_ONCE:-0}" = 1 ] && [ "$count" -eq 2 ]; then
       pending=1
     fi
     if [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ] && [ "$count" -eq 1 ]; then
@@ -209,6 +219,8 @@ class ObserverOptions:
     checks_stall: bool = False
     checks_stall_first: bool = False
     checks_empty_fail: bool = False
+    checks_partial: bool = False
+    confirm_pending_once: bool = False
     url_stall: bool = False
     url_fail: bool = False
     url_rate_limit: bool = False
@@ -275,6 +287,10 @@ def _environment(
             "FAKE_CHECKS_STALL_FIRST": "1" if options.checks_stall_first else "0",
             "FAKE_CHECKS_EMPTY_FAIL": (
                 "1" if options.checks_empty_fail else "0"
+            ),
+            "FAKE_CHECKS_PARTIAL": "1" if options.checks_partial else "0",
+            "FAKE_CONFIRM_PENDING_ONCE": (
+                "1" if options.confirm_pending_once else "0"
             ),
             "FAKE_URL_STALL": "1" if options.url_stall else "0",
             "FAKE_URL_FAIL": "1" if options.url_fail else "0",
@@ -755,3 +771,28 @@ def test_canonical_observer_waits_on_an_empty_checks_table(
     call = _latest_call(outcome.bundle)
     assert (call / "reconcile-0.tsv").read_text() == ""
     assert (call / "confirm-1.json").is_file()
+
+
+@pytest.mark.parametrize("canonical", [False, True], ids=["manifest", "canonical"])
+def test_partial_checks_table_cannot_terminal_on_a_pending_rollup(
+    tmp_path: Path,
+    canonical: bool,
+) -> None:
+    """A non-empty partial table still cannot terminal on a pending rollup."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            checks_partial=True,
+            confirm_pending_once=True,
+            status_checkpoint=1,
+            reconcile_timeout=2,
+        ),
+        canonical=canonical,
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "pass" in (call / "reconcile-0.tsv").read_text()
+    assert "IN_PROGRESS" in (call / "confirm-0.json").read_text()
+    assert "COMPLETED" in (call / "confirm-1.json").read_text()

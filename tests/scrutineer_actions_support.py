@@ -468,12 +468,20 @@ class GhDouble:
                 return ("", LOG_RETRIEVAL_ERROR, self.logs_exit)
             return (FAILED_STEP_LOG, "", 0)
         self._check_flags(args, ["--json"])
-        requested = (_flag_value(args, "--json") or "").split(",")
+        requested = [
+            field.strip()
+            for field in (_flag_value(args, "--json") or "").split(",")
+            if field.strip()
+        ]
         candidate = (
             self._default_candidate() if self.candidate is None else dict(self.candidate)
         )
         if "attempt" in requested and self.latest_attempt is not None:
             candidate["attempt"] = int(self.latest_attempt)
+        if requested:
+            candidate = {
+                key: value for key, value in candidate.items() if key in requested
+            }
         return (json.dumps(candidate), "", 0)
 
     def _handle_event_listen(self, args: Sequence[str]) -> tuple[str, str, int]:

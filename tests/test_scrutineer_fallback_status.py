@@ -607,6 +607,34 @@ def test_status_only_preserves_a_new_run_across_a_failed_confirmation(
     assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
     runs = (bundle / "candidate-runs.txt").read_text().split()
     assert "34537499940" in runs
+    discovered = runs[0]
+    verify, _ = _run_fallback(
+        tmp_path,
+        {"watch_exit": 1},
+        bundle=bundle,
+        budget=10,
+        snippets=(
+            "candidate_state=",
+            "gh run watch",
+            "--json status,conclusion",
+            "--json attempt,status,conclusion,headSha",
+            "--log-failed",
+        ),
+        assignment=dc.replace(Assignment(), run_id=discovered),
+    )
+
+    view_calls = verify.calls("run", "view")
+    assert any(discovered in call for call in view_calls)
+    log_calls = [call for call in view_calls if "--log-failed" in call]
+    assert log_calls
+    assert all(discovered in call for call in log_calls)
+    assert all("--attempt" in call for call in log_calls)
+    candidate = json.loads((bundle / "candidate.json").read_text())
+    assert candidate["databaseId"] == int(discovered)
+    snapshot = json.loads((bundle / "run.json").read_text())
+    assert snapshot["attempt"] == int(Assignment().attempt)
+    assert (bundle / "recheck.json").is_file()
+    assert (bundle / "failed.log").is_file()
 
 
 def test_status_only_new_runs_hand_off_to_verification(tmp_path: Path) -> None:
@@ -645,5 +673,7 @@ def test_status_only_new_runs_hand_off_to_verification(tmp_path: Path) -> None:
     assert (bundle / "run.json").is_file()
     assert (bundle / "recheck.json").is_file()
     assert (bundle / "failed.log").is_file()
+    candidate = json.loads((bundle / "candidate.json").read_text())
+    assert candidate["databaseId"] == int(discovered)
     observed = json.loads((bundle / "run.json").read_text())
-    assert observed["databaseId"] == int(discovered)
+    assert observed["attempt"] == int(Assignment().attempt)
