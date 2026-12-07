@@ -430,13 +430,40 @@ def merge_findings(
                 )
             )
             merged[position] = replace(
-                existing, github_evidence=github_evidence
+                existing,
+                github_evidence=github_evidence,
+                request=existing.request or finding.request,
+                github_confirmation=(
+                    existing.github_confirmation
+                    or finding.github_confirmation
+                    or (
+                        finding.confirmation
+                        if _bound(finding)
+                        else ""
+                    )
+                ),
+                github_confirmed_candidate=(
+                    existing.github_confirmed_candidate
+                    or finding.github_confirmed_candidate
+                    or (
+                        finding.confirmed_candidate
+                        if _bound(finding)
+                        else None
+                    )
+                ),
             )
             conflicts.append(
                 f"{finding.source} {finding.label}: duplicate supplied"
                 f" finding identity; evidence {github_evidence or 'none'};"
                 f" confirmation {finding.confirmation or 'none'}"
-                f" {_candidate_text(finding.confirmed_candidate)}"
+                f" {_candidate_text(finding.confirmed_candidate)};"
+                f" supplied confirmation"
+                f" {finding.github_confirmation or 'none'}"
+                f" {_candidate_text(finding.github_confirmed_candidate)};"
+                f" existing supplied confirmation"
+                f" {existing.github_confirmation or 'none'}"
+                f" {_candidate_text(existing.github_confirmed_candidate)};"
+                f" request {finding.request or 'none'}"
             )
             continue
         row = rows.pop(finding.key, None)

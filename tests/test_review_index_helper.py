@@ -957,6 +957,34 @@ def test_merge_reports_duplicate_supplied_identities() -> None:
     )
 
 
+def test_duplicate_handoff_records_preserve_auxiliary_records() -> None:
+    """A duplicate record's response, candidate and request survive the merge."""
+    index = _index(7, rows=(_row(),))
+    first = review_index.Finding(SOURCE, confirmation=review_index.PENDING)
+    second = review_index.Finding(
+        SOURCE,
+        confirmation=review_index.PENDING,
+        request=REQUEST,
+        github_confirmation=CONFIRMATION,
+        github_confirmed_candidate=review_index.Candidate(BASE, HEAD),
+    )
+    ledger = review_index.rebuild_ledger(
+        _found(index), (), (), (first, second)
+    )
+    finding = ledger.findings[0]
+    assert finding.request == REQUEST
+    assert finding.github_confirmation == CONFIRMATION
+    assert finding.github_confirmed_candidate == review_index.Candidate(BASE, HEAD)
+    conflict = next(
+        conflict
+        for conflict in ledger.conflicts
+        if "duplicate supplied finding identity" in conflict
+    )
+    assert CONFIRMATION in conflict
+    assert BASE in conflict
+    assert REQUEST in conflict
+
+
 def test_merge_reports_the_same_response_with_different_candidates() -> None:
     """A changed candidate for one response URL is a conflict, not a silent edit."""
     index = _index(7, rows=(_row(),))
