@@ -253,14 +253,18 @@ replays.
 
 A narrower alternative is safe only when no tracked, clone-local, or system
 rule can select Weave for any path in the replay, and no custom `text` driver
-is configured:
+is configured. It changes only the merge configuration, so run it on the
+detached candidate of
+[Gate a rebase before the branch moves](#gate-a-rebase-before-the-branch-moves)
+with that procedure's review step, boundary, and finish:
 
 ```bash
 git config --get-regexp '^merge\.text\.'   # must print nothing and exit 1
 git -c core.attributesFile=/dev/null \
     -c merge.default=text \
     -c merge.conflictStyle=zdiff3 \
-    rebase "$TARGET"
+    rebase --no-reschedule-failed-exec --no-update-refs \
+    --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE"
 ```
 
 `-c merge.default=text` closes the other route to Weave: disabling the user
@@ -1173,22 +1177,16 @@ before using the `merge.weave.recursive=text` override.
 git rebase --abort
 git reset --hard "$OLD_HEAD"
 
-# An originally plain rebase keeps its gate and review step: reuse the first
-# attempt's REPLAY_STEP and LEDGER on the same detached candidate, and finish
-# with the same ledger check; untrusted commits run the whole retry in an
-# isolated checkout:
+# A rebase retry keeps its gate and review step and its recorded boundary:
+# BRANCH_BASE is the replay boundary the first attempt used, so an original
+# --onto boundary carries over. Reuse the first attempt's REPLAY_STEP and LEDGER
+# on the same detached candidate, and finish with the same ledger check;
+# untrusted commits run the whole retry in an isolated checkout:
 git -c merge.conflictStyle=zdiff3 \
     -c merge.weave.driver='git merge-file --zdiff3 --marker-size=%L %A %O %B' \
     -c merge.weave.recursive=text \
     rebase --no-reschedule-failed-exec --no-update-refs \
     --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE"
-
-# An --onto replay keeps its recorded boundaries and its guard; untrusted
-# commits run the whole retry in an isolated checkout:
-git -c merge.conflictStyle=zdiff3 \
-    -c merge.weave.driver='git merge-file --zdiff3 --marker-size=%L %A %O %B' \
-    -c merge.weave.recursive=text \
-    rebase --onto "$TARGET" "$OLD_BASE" --exec '<original guard>'
 
 # For a merge, abort it or reset to "$OLD_HEAD", then retry with the same
 # original arguments resolved against the recorded target:

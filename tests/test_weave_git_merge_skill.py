@@ -698,7 +698,7 @@ def test_skill_keeps_operation_specific_global_fallbacks() -> None:
     assert "check-attr merge -- path" in _prose(skill), (
         "the pre-rebase check remains as diagnosis, not as the safeguard"
     )
-    assert 'rebase --onto "$TARGET" "$OLD_BASE" --exec' in skill, (
+    assert "an original\n# --onto boundary carries over" in skill, (
         "an --onto replay must keep its recorded boundary and its per-commit guard"
     )
     assert (
@@ -706,11 +706,8 @@ def test_skill_keeps_operation_specific_global_fallbacks() -> None:
         "that are not trusted to execute as the local user, run the retry, guard "
         "included, in an isolated checkout" in _prose(skill)
     ), "a retry must keep the guard and apply the same trust condition"
-    assert "plain rebase keeps its gate and review step" in skill, (
+    assert "rebase retry keeps its gate and review step" in skill, (
         "a plain-rebase retry must not drop the per-replay gate and review stop"
-    )
-    assert "keeps its recorded boundaries and its guard" in skill, (
-        "the --onto example must qualify its guard in place"
     )
     assert "every continuation starts a new merge" in _prose(skill), (
         "each --continue and authorized --skip must repeat the override"
@@ -736,7 +733,8 @@ def test_skill_pins_merge_default_in_the_ambient_rebase_example() -> None:
         "git -c core.attributesFile=/dev/null \\\n"
         "    -c merge.default=text \\\n"
         "    -c merge.conflictStyle=zdiff3 \\\n"
-        '    rebase "$TARGET"'
+        "    rebase --no-reschedule-failed-exec --no-update-refs \\\n"
+        '    --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE"'
     ) in skill, (
         "an ambient-rule rebase must pin `merge.default` as well as disable the "
         "user attributes file, and must resolve the recorded target"
@@ -1091,3 +1089,45 @@ def test_behaviour_reference_states_propagation_and_global_default_path() -> Non
     assert "an absent setting is not an absent rule" in _prose(behaviour), (
         "an unset core.attributesFile must not be read as no global rule"
     )
+
+
+REBASE_EXAMPLE_SOURCES = (
+    REPO_ROOT / "skills" / "weave-git-merge" / "SKILL.md",
+    *sorted((REPO_ROOT / "skills" / "weave-git-merge" / "references").glob("*.md")),
+    REPO_ROOT / "docs" / "developers-guide.md",
+)
+REPLAY_BOUNDARY_EXCEPTION = "# replay-boundary exception:"
+
+
+def _rebase_invocations(text: str) -> list[tuple[str, str]]:
+    """Return each starting `git rebase` command in bash blocks, with its comment."""
+    found = []
+    for block in re.findall(r"```bash\n(.*?)```", text, re.S):
+        comment = ""
+        for line in block.replace("\\\n", " ").splitlines():
+            if line.lstrip().startswith("#"):
+                comment += line
+                continue
+            starts_replay = re.search(r"\bgit\b.*\srebase(\s|$)", line) and not (
+                re.search(r"\srebase --(continue|abort|skip|quit|edit-todo)\b", line)
+            )
+            if starts_replay:
+                found.append((line, comment))
+            comment = ""
+    return found
+
+
+def test_every_rebase_example_runs_the_gated_procedure() -> None:
+    """No documented rebase can move a branch early or widen the replay range."""
+    invocations = [
+        (path.name, line, comment)
+        for path in REBASE_EXAMPLE_SOURCES
+        for line, comment in _rebase_invocations(path.read_text(encoding="utf-8"))
+    ]
+    assert invocations, "the scan must find the documented rebase examples"
+    for name, line, comment in invocations:
+        if REPLAY_BOUNDARY_EXCEPTION in comment:
+            continue
+        assert "--no-update-refs" in line, f"{name}: {line.strip()}"
+        assert '--onto "$TARGET" "$BRANCH_BASE"' in line, f"{name}: {line.strip()}"
+        assert '--exec "$REPLAY_STEP"' in line, f"{name}: {line.strip()}"
