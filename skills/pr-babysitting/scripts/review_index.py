@@ -127,6 +127,7 @@ class RecoveredLedger:
     findings: tuple[Finding, ...]
     pending_drafts: tuple[Draft, ...]
     evidence: tuple[LocalEvidence, ...]
+    conflicts: tuple[str, ...] = ()
 
 
 def names_pull_request(body: str, pr_number: int) -> bool:
@@ -279,11 +280,11 @@ def _parse_confirmation(
     ``<permalink> for <base>..<head>`` form; anything else stays unbound.
     """
     text = cell.strip()
-    lowered = text.casefold()
-    if lowered.startswith(PENDING):
+    state = _confirmation_state_text(text)
+    if state == PENDING:
         request_match = _REQUEST_URL.search(text)
         return PENDING, None, request_match.group(0) if request_match else None
-    if not text or lowered in {"-", UNAVAILABLE}:
+    if state == UNAVAILABLE:
         return UNAVAILABLE, None, None
     match = _CONFIRMED_FOR.fullmatch(text)
     if match:
@@ -358,18 +359,28 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
     return tuple(findings)
 
 
+def _confirmation_state_text(text: str) -> str | None:
+    """Return the explicit pending or unavailable state a cell states."""
+    lowered = text.strip().casefold()
+    if lowered.startswith(PENDING):
+        return PENDING
+    if not lowered or lowered in {"-", UNAVAILABLE}:
+        return UNAVAILABLE
+    return None
+
+
 def _bound(finding: Finding) -> bool:
     """Return whether a finding carries a supported response and candidate."""
     return (
         finding.confirmed_candidate is not None
-        and finding.confirmation not in {"", PENDING, UNAVAILABLE}
+        and finding.confirmation.startswith("http")
     )
 
 
 def merge_findings(
     index_findings: Iterable[Finding],
     github_findings: Iterable[Finding],
-) -> tuple[Finding, ...]:
+) -> tuple[tuple[Finding, ...], tuple[str, ...]]:
     """Merge published index rows with GitHub findings by source identity.
 
     The index is authoritative for a source it names. A finding that exists
@@ -387,11 +398,13 @@ def merge_findings(
 
     Returns
     -------
-    tuple[Finding, ...]
-        One finding per source: GitHub order first, then index-only rows.
+    tuple[tuple[Finding, ...], tuple[str, ...]]
+        One finding per source (GitHub order first, then index-only rows),
+        and any competing supplied records that need reconciliation.
     """
     rows = {finding.key: finding for finding in index_findings}
     merged: list[Finding] = []
+    conflicts: list[str] = []
     for finding in github_findings:
         row = rows.pop(finding.key, None)
         if row is None:
@@ -409,6 +422,23 @@ def merge_findings(
         supplied_evidence = ""
         if finding.evidence and finding.evidence != row.evidence:
             supplied_evidence = finding.evidence
+        if (
+            finding.github_confirmation
+            and supplied_confirmation
+            and finding.github_confirmation != supplied_confirmation
+        ):
+            conflicts.append(
+                f"{finding.source} {finding.label}: competing supplied"
+                f" confirmations {finding.github_confirmation} and"
+                f" {supplied_confirmation}"
+            )
+        github_evidence = "; ".join(
+            dict.fromkeys(
+                value
+                for value in (supplied_evidence, finding.github_evidence)
+                if value
+            )
+        )
         merged.append(
             replace(
                 row,
@@ -422,9 +452,7 @@ def merge_findings(
                     else row.confirmed_candidate
                 ),
                 request=row.request or finding.request,
-                github_evidence=(
-                    supplied_evidence or finding.github_evidence
-                ),
+                github_evidence=github_evidence,
                 github_confirmation=(
                     supplied_confirmation or finding.github_confirmation
                 ),
@@ -434,7 +462,7 @@ def merge_findings(
             )
         )
     merged.extend(rows.values())
-    return tuple(merged)
+    return tuple(merged), tuple(conflicts)
 
 
 def rebuild_ledger(
@@ -486,12 +514,14 @@ def rebuild_ledger(
         if lookup.state == FOUND and lookup.comment is not None
         else ()
     )
+    findings, conflicts = merge_findings(index_findings, github_findings)
     return RecoveredLedger(
-        findings=merge_findings(index_findings, github_findings),
+        findings=findings,
         pending_drafts=tuple(
             draft for draft in drafts if draft.published_url is None
         ),
         evidence=tuple(local_evidence),
+        conflicts=conflicts,
     )
 
 
@@ -513,8 +543,11 @@ def confirmation_state(finding: Finding, candidate: Candidate) -> str:
         ``stale`` when it covered another pair; otherwise the recorded
         ``pending`` or ``unavailable`` state.
     """
-    if finding.confirmation == PENDING:
-        return PENDING
+    state = _confirmation_state_text(finding.confirmation)
+    if state is not None:
+        return state
+    if not finding.confirmation.startswith("http"):
+        return UNAVAILABLE
     if finding.confirmed_candidate is None:
         return UNAVAILABLE
     if finding.confirmed_candidate == candidate:
@@ -653,13 +686,16 @@ def _findings(payload: object) -> tuple[Finding, ...]:
                     "github_confirmed_candidate is missing base or head"
                 ) from error
         confirmation = str(item.get("confirmation", UNAVAILABLE))
-        if confirmation in {PENDING, UNAVAILABLE} and confirmed is not None:
+        if (
+            _confirmation_state_text(confirmation) is not None
+            and confirmed is not None
+        ):
             raise ValueError(
                 "contradictory confirmation state and candidate"
             )
         github_confirmation = str(item.get("github_confirmation", ""))
         if (
-            github_confirmation in {PENDING, UNAVAILABLE}
+            _confirmation_state_text(github_confirmation) is not None
             and supplied_candidate is not None
         ):
             raise ValueError(
@@ -731,6 +767,7 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
             {"revision": item.revision, "summary": item.summary}
             for item in ledger.evidence
         ],
+        "conflicts": list(ledger.conflicts),
     }
 
 

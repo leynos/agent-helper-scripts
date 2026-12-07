@@ -523,17 +523,40 @@ def test_merge_preserves_a_later_response_beside_a_known_disposition() -> None:
 
 def test_confirmation_state_pending_wins_over_a_stray_candidate() -> None:
     """A contradictory pending state never reports confirmed."""
-    finding = review_index.Finding(
-        SOURCE,
-        confirmation=review_index.PENDING,
-        confirmed_candidate=review_index.Candidate(BASE, HEAD),
-    )
-    assert (
-        review_index.confirmation_state(
-            finding, review_index.Candidate(BASE, HEAD)
+    for confirmation, expected in (
+        (review_index.PENDING, review_index.PENDING),
+        (f"pending: {REQUEST}", review_index.PENDING),
+        ("", review_index.UNAVAILABLE),
+    ):
+        finding = review_index.Finding(
+            SOURCE,
+            confirmation=confirmation,
+            confirmed_candidate=review_index.Candidate(BASE, HEAD),
         )
-        == review_index.PENDING
+        assert (
+            review_index.confirmation_state(
+                finding, review_index.Candidate(BASE, HEAD)
+            )
+            == expected
+        )
+
+
+def test_merge_does_not_adopt_a_contradictory_pending_response() -> None:
+    """A pending response with a candidate is not adopted as a confirmation."""
+    index = _index(7, rows=(_row(disposition="", confirmation="unavailable"),))
+    github = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=f"pending: {REQUEST}",
+            confirmed_candidate=review_index.Candidate(BASE, HEAD),
+        ),
     )
+    finding = review_index.rebuild_ledger(
+        _found(index), (), (), github
+    ).findings[0]
+    assert finding.confirmation == review_index.UNAVAILABLE
+    assert finding.confirmed_candidate is None
+    assert finding.github_confirmation == ""
 
 
 def test_merge_tracks_an_edited_source_banner() -> None:
@@ -831,15 +854,114 @@ def test_handoff_round_trip_preserves_auxiliary_evidence(
     assert json.loads(second.stdout) == json.loads(first.stdout)
 
 
-def test_cli_rejects_a_contradictory_confirmation(tmp_path: Path) -> None:
-    """Pending or unavailable state with a candidate is rejected, not confirmed."""
+def test_handoff_preserves_earlier_evidence_when_the_index_changes(
+    tmp_path: Path,
+) -> None:
+    """Changing the index between recoveries keeps the earlier evidence."""
+    first_pages = _write(
+        tmp_path,
+        "first.json",
+        [[{"id": 7, "body": _index(7, rows=(_row(evidence="index A"),)).body}]],
+    )
+    findings_path = _write(
+        tmp_path,
+        "github.json",
+        [
+            {
+                "source": SOURCE,
+                "evidence": "banner B",
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            }
+        ],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(first_pages),
+    )
+    assert first.returncode == 0, first.stderr
+    handoff_path = _write(tmp_path, "handoff.json", json.loads(first.stdout))
+    changed_pages = _write(
+        tmp_path,
+        "changed.json",
+        [[{"id": 7, "body": _index(7, rows=(_row(evidence="index C"),)).body}]],
+    )
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff_path),
+        str(changed_pages),
+    )
+    assert second.returncode == 0, second.stderr
+    finding = json.loads(second.stdout)["findings"][0]
+    assert finding["evidence"] == "index C"
+    assert "index A" in finding["github_evidence"]
+    assert "banner B" in finding["github_evidence"]
+    assert finding["github_confirmation"] == CONFIRMATION
+
+
+def test_handoff_reports_competing_supplied_confirmations(
+    tmp_path: Path,
+) -> None:
+    """Conflicting supplied responses are preserved and reported, not dropped."""
+    pages_path = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(7, rows=(_row(),)).body}]],
+    )
+    handoff_path = _write(
+        tmp_path,
+        "handoff.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": f"{CONFIRMATION}-new",
+                "confirmed_candidate": {"base": OTHER_BASE, "head": HEAD},
+                "github_confirmation": f"{CONFIRMATION}-old",
+                "github_confirmed_candidate": {"base": BASE, "head": HEAD},
+            }
+        ],
+    )
+    done = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff_path),
+        str(pages_path),
+    )
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout)
+    finding = result["findings"][0]
+    assert finding["github_confirmation"] == f"{CONFIRMATION}-new"
+    assert any(
+        "competing supplied confirmations" in conflict
+        for conflict in result["conflicts"]
+    )
+
+
+@pytest.mark.parametrize(
+    "confirmation",
+    ["", review_index.PENDING, f"pending: {REQUEST}"],
+    ids=["empty", "pending", "pending-with-request"],
+)
+def test_cli_rejects_a_contradictory_confirmation(
+    tmp_path: Path, confirmation: str
+) -> None:
+    """A state or empty response with a candidate is rejected, not confirmed."""
     findings_path = _write(
         tmp_path,
         "findings.json",
         [
             {
                 "source": SOURCE,
-                "confirmation": review_index.PENDING,
+                "confirmation": confirmation,
                 "confirmed_candidate": {"base": BASE, "head": HEAD},
             }
         ],
