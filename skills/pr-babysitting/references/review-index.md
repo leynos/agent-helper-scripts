@@ -63,10 +63,15 @@ the table short.
   reassessment.
 - When several findings share one source banner, add a short label after the
   permalink; the source and label pair is the finding identity.
-- Write confirmation cells as `<permalink> for <base>..<head>`, `pending`, or
-  `unavailable`, so `scripts/review_index.py rebuild` can recover the binding.
-  A pending cell may carry its request link; retain that link without treating
-  it as a confirmation.
+- Write confirmation cells as
+  `<response permalink> for <base>..<head>; request: <request permalink>`,
+  `pending`, or `unavailable`, so `scripts/review_index.py rebuild` can recover
+  the binding and both links. A pending cell may carry its request link; retain
+  that link without treating it as a confirmation.
+- If an agreed index ID is not present, report it and coordinate rather than
+  selecting another index.
+- Recovery rejects an index whose table header is not recognized rather than
+  returning no findings.
 - Link evidence for a rejection. For a deferral, link the maintainer's
   authorization and the follow-up issue, and ensure that issue links the
   original finding. Apply the existing readiness and merge rules.

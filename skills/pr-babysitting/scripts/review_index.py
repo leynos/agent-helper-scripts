@@ -30,6 +30,7 @@ INDEX_MARKER = "<!-- pr-review-index -->"
 ABSENT = "absent"
 FOUND = "found"
 COMPETING = "competing"
+AGREED_MISSING = "agreed-missing"
 
 CREATE = "create"
 UPDATE = "update"
@@ -46,7 +47,8 @@ _SEPARATOR = re.compile(r":?-{3,}:?")
 _PR_LINE = re.compile(r"(?m)^[ \t]*PR:[ \t]*#([0-9]+)[ \t]*$")
 _CONFIRMED_FOR = re.compile(
     r"(?P<url>https?://\S+)\s+for\s+"
-    r"(?P<base>[0-9a-f]{7,40})\.\.(?P<head>[0-9a-f]{7,40})",
+    r"(?P<base>[0-9a-f]{7,40})\.\.(?P<head>[0-9a-f]{7,40})"
+    r"(?:\s*;\s*request:\s*(?P<request>https?://\S+))?",
     re.IGNORECASE,
 )
 _SOURCE_LINK = re.compile(
@@ -191,6 +193,7 @@ def find_index(
                 agreed[0],
                 tuple(indexes),
             )
+        return IndexLookup(AGREED_MISSING, COORDINATE, None, tuple(indexes))
     if not indexes:
         return IndexLookup(ABSENT, CREATE, None, ())
     if len(indexes) > 1:
@@ -284,7 +287,7 @@ def _parse_confirmation(
         return (
             match.group("url"),
             Candidate(match.group("base"), match.group("head")),
-            None,
+            match.group("request"),
         )
     return text, None, None
 
@@ -347,6 +350,8 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
                 request=request,
             )
         )
+    if not seen_header:
+        raise ValueError("index table header not recognized")
     return tuple(findings)
 
 
@@ -381,7 +386,12 @@ def merge_findings(
         if row is None:
             merged.append(finding)
         elif row.disposition != UNKNOWN:
-            merged.append(row)
+            merged.append(
+                replace(
+                    row,
+                    request=row.request or finding.request,
+                )
+            )
         else:
             confirmation = row.confirmation
             candidate = row.confirmed_candidate
@@ -443,6 +453,10 @@ def rebuild_ledger(
     if lookup.state == COMPETING:
         raise ValueError(
             "competing review indexes require coordination; pass the agreed ID"
+        )
+    if lookup.state == AGREED_MISSING:
+        raise ValueError(
+            "the agreed index ID was not found; coordinate before recovery"
         )
     index_findings = (
         parse_index_table(lookup.comment.body)

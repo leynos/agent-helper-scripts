@@ -135,8 +135,21 @@ RULE_CITATIONS = {
     "confirmation-cell": RuleCitation(
         "index",
         "Maintain the published index",
-        "Write confirmation cells as `<permalink> for <base>..<head>`,"
-        " `pending`, or `unavailable`",
+        "Write confirmation cells as"
+        " `<response permalink> for <base>..<head>; request: <request"
+        " permalink>`, `pending`, or `unavailable`",
+    ),
+    "agreed-id-missing": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "If an agreed index ID is not present, report it and coordinate rather"
+        " than selecting another index.",
+    ),
+    "table-header": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "Recovery rejects an index whose table header is not recognized rather"
+        " than returning no findings.",
     ),
     "pending-request-link": RuleCitation(
         "index",

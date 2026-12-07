@@ -26,6 +26,7 @@ HEAD = "b" * 40
 OTHER_BASE = "c" * 40
 SOURCE = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecomment-1"
 CONFIRMATION = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecomment-2"
+REQUEST = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecomment-request"
 ROW = "| {source} | {disposition} | {evidence} | {confirmation} |"
 
 
@@ -323,6 +324,62 @@ def test_confirmation_cell_binds_the_base_and_head() -> None:
     )
 
 
+def test_confirmed_cell_retains_the_request_link() -> None:
+    """A confirmed cell carries the response, candidate and request links."""
+    cell = f"{CONFIRMATION} for {BASE}..{HEAD}; request: {REQUEST}"
+    finding = review_index.parse_index_table(
+        _index(7, rows=(_row(confirmation=cell),)).body
+    )[0]
+    assert finding.confirmation == CONFIRMATION
+    assert finding.confirmed_candidate == review_index.Candidate(BASE, HEAD)
+    assert finding.request == REQUEST
+    assert (
+        review_index.confirmation_state(
+            finding, review_index.Candidate(BASE, HEAD)
+        )
+        == review_index.CONFIRMED
+    )
+
+
+def test_merge_fills_a_request_on_a_known_disposition() -> None:
+    """A GitHub finding supplies a missing request link without changing state."""
+    index = _index(7, rows=(_row(disposition="fixed"),))
+    github = (
+        review_index.Finding(SOURCE, disposition="fixed", request=REQUEST),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    assert ledger.findings[0].disposition == "fixed"
+    assert ledger.findings[0].request == REQUEST
+
+
+def test_parse_index_table_rejects_an_unrecognized_header() -> None:
+    """A renamed table header fails recovery rather than hiding every row."""
+    body = (
+        "<!-- pr-review-index -->\nPR: #326\n\n"
+        "| Item | State | Notes | Result |\n"
+        "| --- | --- | --- | --- |\n"
+        f"| {SOURCE} | fixed | evidence | pending |\n"
+    )
+    with pytest.raises(ValueError, match="header not recognized"):
+        review_index.parse_index_table(body)
+
+
+def test_parse_index_table_accepts_a_recognized_empty_table() -> None:
+    """A recognized header with no rows is an empty index, not a failure."""
+    assert review_index.parse_index_table(_index(7).body) == ()
+
+
+def test_find_reports_a_missing_agreed_id() -> None:
+    """An agreed ID that is absent requires coordination, not a fallback."""
+    lookup = review_index.find_index(
+        ((_index(7),),), 326, agreed_comment_id=99
+    )
+    assert (lookup.state, lookup.action) == (
+        review_index.AGREED_MISSING,
+        review_index.COORDINATE,
+    )
+
+
 def test_rebuild_preserves_unknown_findings_and_pending_drafts() -> None:
     """Recovery keeps unresolved findings, pending drafts and revision evidence."""
     index = _index(
@@ -538,6 +595,15 @@ def test_cli_rebuild_uses_the_agreed_id_and_reports_competing(tmp_path: Path) ->
     )
     assert agreed.returncode == 0, agreed.stderr
     assert json.loads(agreed.stdout)["lookup"]["comment_id"] == 8
+    missing = _run_helper(
+        "find", "--pr", "326", "--agreed-id", "99", str(pages_path)
+    )
+    assert json.loads(missing.stdout)["state"] == review_index.AGREED_MISSING
+    missing_rebuild = _run_helper(
+        "rebuild", "--pr", "326", "--agreed-id", "99", str(pages_path)
+    )
+    assert missing_rebuild.returncode == 2
+    assert "agreed index ID" in missing_rebuild.stderr
 
 
 def test_cli_confirmation_reports_each_state(tmp_path: Path) -> None:
