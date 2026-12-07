@@ -1,4 +1,9 @@
-"""Deterministic text rendering for the ADR serial namespace sweep."""
+"""Deterministic text rendering for the ADR serial namespace sweep.
+
+`format_report` renders a `SweepReport` from `adr_serial_sweep_model` as
+stable, human-readable text. `adr_serial_sweep_cli` prints that output, and the
+snapshot tests in `tests/test_adr_serial_sweep_report.py` pin its exact shape.
+"""
 
 from __future__ import annotations
 
@@ -118,13 +123,13 @@ def _format_evidence(evidence: PathEvidence) -> list[str]:
     lines.extend(_format_introduction(evidence))
     lines.extend(_format_title(evidence))
     lines.append(
-        "      retrieve: git log --diff-filter=A --no-renames "
+        "      retrieve: git log --no-follow --diff-filter=A --no-renames "
         "--full-history --root --format='%H %aI %cI' <REF> -- "
         f"{evidence.adr.path}"
     )
     lines.append(
-        "      merge check: git log -m --diff-filter=A --no-renames "
-        "--full-history --root --format='%H %aI %cI' <REF> -- "
+        "      merge check: git log --no-follow -m --diff-filter=A "
+        "--no-renames --full-history --root --format='%H %aI %cI' <REF> -- "
         f"{evidence.adr.path}"
     )
     return lines

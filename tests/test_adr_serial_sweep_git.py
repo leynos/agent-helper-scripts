@@ -1,4 +1,10 @@
-"""Integration tests for the ADR serial namespace sweep against real Git."""
+"""Integration tests for the ADR serial namespace sweep against real Git.
+
+The tests drive `CuprumGitReader` through the published CLI in temporary
+repositories and local bare remotes. They cover ref inventory, numeric serial
+order, ancestry and title ordering, detached HEAD, non-origin remotes,
+rename-following, and malformed or delimiter-bearing ref and path names.
+"""
 
 from __future__ import annotations
 
@@ -235,6 +241,122 @@ def test_a_detached_head_candidate_is_included(tmp_path: Path) -> None:
     assert "refs scanned: 2" in result.stdout
     assert "detached HEAD: yes" in result.stdout
     assert "refs: HEAD" in result.stdout
+
+
+def test_log_follow_does_not_rewrite_introduction_history(
+    tmp_path: Path,
+) -> None:
+    """A configured log.follow cannot make a rename hide the real introduction."""
+    repository = init_repository(tmp_path / "repo")
+    old_alpha = "docs/adrs/adr-0083-alpha.md"
+    alpha = "docs/adrs/adr-0084-alpha.md"
+    beta = "docs/adrs/adr-0084-beta.md"
+    commit_adr(
+        repository,
+        old_alpha,
+        "Alpha",
+        author_date="2026-11-19T00:00:00+00:00",
+    )
+    commit_adr(
+        repository,
+        beta,
+        "Beta",
+        author_date="2026-11-20T00:00:00+00:00",
+    )
+    git(repository, "mv", old_alpha, alpha)
+    commit_all(
+        repository,
+        "renumber alpha to 0084",
+        author_date="2026-11-21T00:00:00+00:00",
+    )
+    git(repository, "config", "log.follow", "true")
+
+    result = run_cli(repository)
+
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert f"tie-break: {beta} is earlier" in result.stdout, result.stdout
+
+
+def test_a_broken_ref_is_an_incomplete_inventory(tmp_path: Path) -> None:
+    """Git's ignored-broken-ref warning is not a clean scan of the namespace."""
+    repository = init_repository(tmp_path / "repo")
+    commit_adr(
+        repository,
+        "docs/adrs/adr-0001-example.md",
+        "Example",
+    )
+    (repository / ".git" / "refs" / "heads" / "broken").write_text(
+        "deadbeef\n"
+    )
+
+    result = run_cli(repository)
+
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    assert "ignoring broken ref" in result.stderr, result.stderr
+
+
+def test_a_checkout_name_ending_in_a_newline_is_read_exactly(
+    tmp_path: Path,
+) -> None:
+    """Only the record terminator is removed from a Git-reported root path."""
+    plain = init_repository(tmp_path / "repo")
+    commit_adr(
+        plain,
+        "docs/adrs/adr-0001-plain.md",
+        "Plain",
+    )
+    newline = init_repository(Path(str(tmp_path / "repo") + "\n"))
+    commit_adr(
+        newline,
+        "docs/adrs/adr-0002-newline.md",
+        "Newline",
+    )
+
+    result = run_cli(newline)
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "docs/adrs/adr-0002-newline.md" in result.stdout
+    assert "docs/adrs/adr-0001-plain.md" not in result.stdout
+
+
+def test_a_file_name_with_a_line_separator_is_not_a_canonical_adr(
+    tmp_path: Path,
+) -> None:
+    """Only LF and NUL delimit Git records, so U+2028 stays inside one path."""
+    repository = init_repository(tmp_path / "repo")
+    commit_adr(
+        repository,
+        "docs/adrs/adr-0001-example.md",
+        "Example",
+    )
+    decoy = repository / "docs" / "adrs" / "adr-9999-fake.md\u2028draft"
+    decoy.write_text("# fake\n")
+    commit_all(repository, "add decoy")
+    git(repository, "config", "core.quotePath", "false")
+
+    result = run_cli(repository)
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "9999" not in result.stdout, result.stdout
+
+
+def test_a_ref_name_with_a_line_separator_is_one_record(
+    tmp_path: Path,
+) -> None:
+    """A ref containing U+2028 is inventoried as a single ref."""
+    repository = init_repository(tmp_path / "repo")
+    commit_adr(
+        repository,
+        "docs/adrs/adr-0001-example.md",
+        "Example",
+    )
+    ref = "feature\u2028separator"
+    git(repository, "branch", ref)
+
+    result = run_cli(repository)
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert f"refs/heads/{ref}" in result.stdout, result.stdout
 
 
 def test_symbolic_and_malformed_paths_are_excluded(tmp_path: Path) -> None:

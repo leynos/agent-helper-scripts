@@ -193,8 +193,10 @@ def _warnings(inventory: RefInventory, shallow: bool) -> tuple[str, ...]:
     warnings: list[str] = []
     if inventory.remote_count == 0:
         warnings.append(
-            "no remote-tracking refs are visible; fetch all configured "
-            "remotes before treating this as an estate-wide check"
+            "no remote-tracking refs are visible; fetch the configured "
+            "remotes before relying on this result, which covers only refs "
+            "visible to this checkout and may miss unconfigured forks or "
+            "refs outside the configured refspecs"
         )
     if shallow:
         warnings.append(

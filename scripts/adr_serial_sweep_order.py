@@ -1,4 +1,13 @@
-"""Introduction evidence and duplicate-serial ordering for the ADR sweep."""
+"""Introduction evidence and duplicate-serial ordering for the ADR sweep.
+
+`gather_evidence` reads each colliding path's introduction commits and
+level-one title through the `GitReader` port, and `decide_tie_break` applies
+the shared rule: ancestry first, then case-folded title order for paths
+introduced in the same commit. A result is unresolved when the history is
+shallow, three or more paths share the serial, a path has no single
+introduction, or the introduction commits are incomparable. The orchestrator
+in `adr_serial_sweep` calls both functions.
+"""
 
 from __future__ import annotations
 
@@ -88,6 +97,14 @@ def gather_evidence(
     return evidence, tuple([*introduction_errors, *title_errors])
 
 
+#: Reason reported whenever maintainers, rather than the tie-break, must
+#: choose which of several documents keeps a shared serial.
+MAINTAINER_CHOICE_REASON = (
+    "three or more ADR paths share this serial; the naming convention "
+    "requires maintainers to choose the retained document"
+)
+
+
 def _pair_key(first: str, second: str) -> tuple[str, str]:
     """Return an orientation-independent key for a pair of ADR paths."""
     return (first, second) if first < second else (second, first)
@@ -115,19 +132,12 @@ def decide_tie_break(
 
     indeterminate = _indeterminate_reasons(evidences)
     if indeterminate:
-        return _unresolved(paths, indeterminate), ()
+        reasons = list(indeterminate)
+        if len(evidences) > 2:
+            reasons.append(MAINTAINER_CHOICE_REASON)
+        return _unresolved(paths, tuple(reasons)), ()
     if len(evidences) > 2:
-        return (
-            _unresolved(
-                paths,
-                (
-                    "three or more ADR paths share this serial; the naming "
-                    "convention requires maintainers to choose the retained "
-                    "document",
-                ),
-            ),
-            (),
-        )
+        return _unresolved(paths, (MAINTAINER_CHOICE_REASON,)), ()
 
     evidence_by_path = {
         evidence.adr.path: evidence for evidence in evidences

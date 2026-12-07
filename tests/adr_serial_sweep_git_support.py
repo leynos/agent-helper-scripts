@@ -1,4 +1,11 @@
-"""Shared Git fixtures for the ADR serial namespace integration tests."""
+"""Shared Git fixtures for the ADR serial namespace integration tests.
+
+The autouse `isolated_git` fixture removes ambient Git configuration from the
+pytest process, and `set_remote_head` creates the symbolic remote `HEAD` that
+the sweep must exclude. `tests/test_adr_serial_sweep_git.py` and
+`tests/test_adr_serial_sweep_delivery.py` import them alongside the repository
+helpers in `adr_serial_sweep_test_support`.
+"""
 
 from __future__ import annotations
 

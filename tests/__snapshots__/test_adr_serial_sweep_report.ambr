@@ -7,7 +7,7 @@
   remotes: none
   history: complete
   warnings:
-    - no remote-tracking refs are visible; fetch all configured remotes before treating this as an estate-wide check
+    - no remote-tracking refs are visible; fetch the configured remotes before relying on this result, which covers only refs visible to this checkout and may miss unconfigured forks or refs outside the configured refspecs
   
   serials:
     (empty namespace)
@@ -26,7 +26,7 @@
   remotes: none
   history: complete
   warnings:
-    - no remote-tracking refs are visible; fetch all configured remotes before treating this as an estate-wide check
+    - no remote-tracking refs are visible; fetch the configured remotes before relying on this result, which covers only refs visible to this checkout and may miss unconfigured forks or refs outside the configured refspecs
   
   serials:
     0084  docs/adrs/adr-0084-alpha.md
@@ -39,13 +39,13 @@
       docs/adrs/adr-0084-alpha.md
         refs: refs/heads/first
         introduction: 1111111111111111111111111111111111111111 2026-11-20T00:00:00+00:00 (author date; seen on refs/heads/first)
-        retrieve: git log --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
-        merge check: git log -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+        retrieve: git log --no-follow --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+        merge check: git log --no-follow -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
       docs/adrs/adr-0084-beta.md
         refs: refs/heads/second
         introduction: unavailable (docs/adrs/adr-0084-beta.md: git log b1 -- docs/adrs/adr-0084-beta.md failed with status 128)
-        retrieve: git log --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
-        merge check: git log -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+        retrieve: git log --no-follow --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+        merge check: git log --no-follow -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
       tie-break: unresolved
         reason: docs/adrs/adr-0084-beta.md: docs/adrs/adr-0084-beta.md: git log b1 -- docs/adrs/adr-0084-beta.md failed with status 128
         action: resolve the order by hand before publication; the sweep does not renumber files
@@ -82,7 +82,7 @@
   remotes: none
   history: complete
   warnings:
-    - no remote-tracking refs are visible; fetch all configured remotes before treating this as an estate-wide check
+    - no remote-tracking refs are visible; fetch the configured remotes before relying on this result, which covers only refs visible to this checkout and may miss unconfigured forks or refs outside the configured refspecs
   
   serials:
     0084  docs/adrs/adr-0084-alpha.md
@@ -95,13 +95,13 @@
       docs/adrs/adr-0084-alpha.md
         refs: refs/heads/first
         introduction: 1111111111111111111111111111111111111111 2026-11-20T19:06:00+01:00 (author date; seen on refs/heads/first)
-        retrieve: git log --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
-        merge check: git log -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+        retrieve: git log --no-follow --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+        merge check: git log --no-follow -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
       docs/adrs/adr-0084-beta.md
         refs: refs/heads/second
         introduction: 2222222222222222222222222222222222222222 2026-11-24T02:24:00+01:00 (author date; seen on refs/heads/second)
-        retrieve: git log --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
-        merge check: git log -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+        retrieve: git log --no-follow --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+        merge check: git log --no-follow -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
       tie-break: docs/adrs/adr-0084-alpha.md is earlier
         reason: introduction commit 1111111111111111111111111111111111111111 is an ancestor of 2222222222222222222222222222222222222222
         retain: docs/adrs/adr-0084-alpha.md
@@ -118,7 +118,7 @@
   remotes: none
   history: complete
   warnings:
-    - no remote-tracking refs are visible; fetch all configured remotes before treating this as an estate-wide check
+    - no remote-tracking refs are visible; fetch the configured remotes before relying on this result, which covers only refs visible to this checkout and may miss unconfigured forks or refs outside the configured refspecs
   
   serials:
     0084  docs/adrs/adr-0084-alpha.md
@@ -131,13 +131,13 @@
       docs/adrs/adr-0084-alpha.md
         refs: refs/heads/first
         introduction: 1111111111111111111111111111111111111111 2026-11-20T00:00:00+00:00 (author date; seen on refs/heads/first)
-        retrieve: git log --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
-        merge check: git log -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+        retrieve: git log --no-follow --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
+        merge check: git log --no-follow -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-alpha.md
       docs/adrs/adr-0084-beta.md
         refs: refs/heads/second
         introduction: 2222222222222222222222222222222222222222 2026-11-20T00:00:00+00:00 (author date; seen on refs/heads/second)
-        retrieve: git log --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
-        merge check: git log -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+        retrieve: git log --no-follow --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
+        merge check: git log --no-follow -m --diff-filter=A --no-renames --full-history --root --format='%H %aI %cI' <REF> -- docs/adrs/adr-0084-beta.md
       tie-break: unresolved
         reason: docs/adrs/adr-0084-alpha.md and docs/adrs/adr-0084-beta.md: the introduction commits are incomparable; the canonical precedence rule requires introducing-PR or stack facts, which the sweep cannot recover offline (author dates are reported as evidence only)
         action: resolve the order by hand before publication; the sweep does not renumber files

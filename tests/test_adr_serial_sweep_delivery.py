@@ -1,7 +1,15 @@
-"""Delivery and failure tests for the ADR serial namespace sweep."""
+"""Delivery and failure tests for the ADR serial namespace sweep.
+
+The tests run the published CLI and launcher against isolated real Git
+repositories and bare remotes. They cover refresh-before-scan, read-only
+operation, inherited environment isolation, shallow and blobless clones, merge
+history, failure statuses, and symlinked or missing-helper delivery.
+"""
 
 from __future__ import annotations
 
+import hashlib
+import os
 from pathlib import Path
 import subprocess
 import types
@@ -10,6 +18,7 @@ import pytest
 
 from adr_serial_sweep_git_support import isolated_git
 from adr_serial_sweep_test_support import (
+    CLI_PATH,
     REPOSITORY_ROOT,
     commit_adr,
     commit_all,
@@ -24,6 +33,7 @@ from adr_serial_sweep_test_support import (
     run_cli,
     run_launcher,
     snapshot,
+    switch,
     write_adr,
 )
 
@@ -89,6 +99,33 @@ def test_scanning_is_read_only(tmp_path: Path) -> None:
     assert after == before
 
 
+def _index_digest(repository: Path) -> str:
+    """Return the digest of a repository's index file."""
+    index_path = Path(
+        git(repository, "rev-parse", "--git-path", "index").stdout.strip()
+    )
+    if not index_path.is_absolute():
+        index_path = repository / index_path
+    return hashlib.sha256(index_path.read_bytes()).hexdigest()
+
+
+def test_the_snapshot_does_not_refresh_a_stale_index(tmp_path: Path) -> None:
+    """Taking the before snapshot preserves a stale index byte for byte."""
+    repository = init_repository(tmp_path / "repo")
+    commit_adr(
+        repository,
+        "docs/adrs/adr-0001-example.md",
+        "Example",
+    )
+    tracked = repository / "README.md"
+    os.utime(tracked, (os.path.getmtime(tracked) + 3600,) * 2)
+    before = _index_digest(repository)
+
+    snapshot(repository)
+
+    assert _index_digest(repository) == before
+
+
 def test_the_git_environment_removes_repository_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -108,6 +145,8 @@ def test_the_git_environment_removes_repository_overrides(
         "GIT_EXEC_PATH",
         "GIT_SHALLOW_FILE",
         "GIT_GRAFT_FILE",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
         "GIT_CONFIG_KEY_0",
         "GIT_CONFIG_VALUE_0",
     ):
@@ -118,6 +157,8 @@ def test_the_git_environment_removes_repository_overrides(
     assert "GIT_DIR" not in environment
     assert "GIT_WORK_TREE" not in environment
     assert "GIT_EXEC_PATH" not in environment
+    assert "GIT_GLOB_PATHSPECS" not in environment
+    assert "GIT_ICASE_PATHSPECS" not in environment
     assert "GIT_CONFIG_KEY_0" not in environment
     assert environment["GIT_OPTIONAL_LOCKS"] == "0"
     assert environment["GIT_NO_LAZY_FETCH"] == "1"
@@ -306,6 +347,115 @@ def test_a_shallow_clone_reports_incomplete_evidence(tmp_path: Path) -> None:
     assert "git fetch --unshallow" in result.stdout
 
 
+def _blobless_clone(
+    tmp_path: Path,
+    source: Path,
+    remote_name: str,
+    *,
+    all_branches: bool = False,
+    extra_branches: tuple[str, ...] = (),
+) -> Path:
+    """Clone ``source``'s bare remote without checkouts or local blobs."""
+    remote = tmp_path / f"{remote_name}.git"
+    create_bare_remote(source, remote, remote_name)
+    for branch in extra_branches:
+        push_branch(source, remote_name, branch)
+    git(remote, "config", "uploadpack.allowFilter", "true")
+    arguments = ["clone", "--quiet", "--filter=blob:none", "--no-checkout"]
+    if all_branches:
+        arguments.append("--no-single-branch")
+    clone = tmp_path / f"{remote_name}-partial"
+    git(
+        tmp_path,
+        *arguments,
+        "--no-local",
+        remote.as_uri(),
+        str(clone),
+    )
+    return clone
+
+
+def test_a_blobless_clone_is_scanned_without_fetching_lazily(
+    tmp_path: Path,
+) -> None:
+    """A clean blobless clone stays offline and reports its namespace."""
+    source = init_repository(tmp_path / "source")
+    commit_adr(
+        source,
+        "docs/adrs/adr-0001-example.md",
+        "Example",
+    )
+    clone = _blobless_clone(tmp_path, source, "origin")
+
+    result = run_cli(clone)
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "docs/adrs/adr-0001-example.md" in result.stdout
+
+
+def test_a_blobless_clone_collision_never_lazy_fetches(
+    tmp_path: Path,
+) -> None:
+    """A missing ADR blob makes the scan incomplete instead of fetching it."""
+    source = init_repository(tmp_path / "source")
+    commit_adr(
+        source,
+        "docs/adrs/adr-0084-alpha.md",
+        "Alpha",
+        author_date="2026-11-20T00:00:00+00:00",
+    )
+    git(source, "switch", "--quiet", "--create", "beta", "main~1")
+    commit_adr(
+        source,
+        "docs/adrs/adr-0084-beta.md",
+        "Beta",
+        author_date="2026-11-24T00:00:00+00:00",
+    )
+    switch(source, "main")
+    clone = _blobless_clone(
+        tmp_path,
+        source,
+        "origin",
+        all_branches=True,
+        extra_branches=("beta",),
+    )
+
+    result = run_cli(clone)
+
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    assert "errors:" in result.stdout, result.stdout
+    assert "highest visible serial" in result.stdout
+
+
+def test_the_partial_clone_guard_requires_git_with_no_lazy_fetch() -> None:
+    """Git before 2.45 cannot scan a partial clone without lazy fetching."""
+    assert (
+        adr_serial_sweep_git._lazy_fetch_guard_error("git version 2.44.0\n")
+        is not None
+    )
+    assert (
+        adr_serial_sweep_git._lazy_fetch_guard_error("git version 2.45.0\n")
+        is None
+    )
+    assert (
+        adr_serial_sweep_git._lazy_fetch_guard_error(
+            "git version 2.45.0.windows.1\n"
+        )
+        is None
+    )
+
+
+def test_git_version_output_is_parsed_or_rejected() -> None:
+    """Version parsing accepts Git's common output and rejects surprises."""
+    assert adr_serial_sweep_git._parse_git_version(
+        "git version 2.52.0\n"
+    ) == (2, 52, 0)
+    assert (
+        adr_serial_sweep_git._parse_git_version("not a git version")
+        is None
+    )
+
+
 def test_diagnostics_are_deterministic(tmp_path: Path) -> None:
     """Repeating a scan produces byte-identical standard output."""
     repository = init_repository(tmp_path / "repo")
@@ -468,6 +618,33 @@ def test_the_bootstrap_launcher_runs_from_an_unrelated_checkout(
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "docs/adrs/adr-0001-example.md" in result.stdout
     assert "highest visible serial: 0001" in result.stdout
+
+
+def test_an_invalid_option_uses_the_usage_status_through_script_metadata(
+    tmp_path: Path,
+) -> None:
+    """The PEP 723 environment rejects an unknown option with status 2."""
+    repository = init_repository(tmp_path / "repo")
+
+    result = subprocess.run(  # noqa: S603 - fixed uv argv, no shell.
+        [
+            "uv",
+            "run",
+            "--script",
+            str(CLI_PATH),
+            "--repository",
+            str(repository),
+            "--bogus",
+        ],
+        env=isolated_git_environment(),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    assert "bogus" in result.stderr.casefold(), result.stderr
 
 
 def test_the_launcher_runs_offline_after_a_warm_invocation(

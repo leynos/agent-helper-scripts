@@ -581,6 +581,9 @@ def test_get_python_tooling_installs_the_adr_sweep_launcher(
     source = helper_checkout / "adr-serial-sweep"
     source.write_text(REPO_ROOT.joinpath("adr-serial-sweep").read_text())
     source.chmod(0o755)
+    scripts_directory = helper_checkout / "scripts"
+    scripts_directory.mkdir()
+    (scripts_directory / "adr_serial_sweep_cli.py").write_text("# cli\n")
     bin_directory = tmp_path / "bin"
     bin_directory.mkdir()
     uv_log = tmp_path / "uv.log"

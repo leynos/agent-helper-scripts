@@ -643,8 +643,11 @@ for installation, options, output, and exit statuses. The command is
 repository-agnostic: it assumes only the canonical `docs/adrs/` path shape and
 the Git repository named by `--repository`.
 
-The sweep reads committed trees without checking out or changing a branch. It
-enumerates every non-symbolic local branch and every remote-tracking ref for
+The sweep reads committed trees without checking out or changing a branch. In a
+partial clone it refuses to scan unless the installed Git honours
+`GIT_NO_LAZY_FETCH` (Git 2.45 or newer), so reading an ADR blob that the clone
+omitted cannot fetch it into the checkout; a full clone works with older Git.
+It enumerates every non-symbolic local branch and every remote-tracking ref for
 every configured remote, and it adds a detached `HEAD`. It matches
 `docs/adrs/adr-nnnn-title-slug.md`, compares serials numerically, and prints:
 

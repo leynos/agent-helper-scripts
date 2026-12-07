@@ -1,4 +1,13 @@
-"""In-memory `GitReader` fixtures for the ADR serial namespace sweep."""
+"""In-memory `GitReader` fixtures for the ADR serial namespace sweep.
+
+`FakeReader` simulates the `GitReader` port from `adr_serial_sweep_model` from
+simple mappings of refs, trees, introductions, ancestry, and file contents, so
+the ordering and report logic runs without a Git repository. `make_fake_reader`
+builds one, `commit_info` builds dated commits, and `sweep` re-exports the
+production facade. `tests/test_adr_serial_sweep.py`,
+`tests/test_adr_serial_sweep_properties.py`, and
+`tests/test_adr_serial_sweep_report.py` consume these helpers.
+"""
 
 from __future__ import annotations
 

@@ -1,12 +1,15 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.14"
-# dependencies = ["cyclopts>=4.3,<5", "cuprum==0.2.0b2"]
+# dependencies = ["cyclopts>=5.5.3,<6", "cuprum==0.2.0b2"]
 # ///
 """Check every visible Git ref for shared ADR serial collisions.
 
-The sweep is read-only and works offline. Run it from a repository after a
-``git fetch --all --prune`` so the refs it sees are current:
+The sweep is read-only and works offline. In a partial clone it refuses to run
+unless the installed Git honours ``GIT_NO_LAZY_FETCH`` (Git 2.45 or newer), so
+a missing ADR blob cannot be fetched into the checkout; a full clone works with
+older Git. Run it from a repository after a ``git fetch --all --prune`` so the
+refs it sees are current:
 
     adr-serial-sweep --repository .
 

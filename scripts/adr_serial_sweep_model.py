@@ -29,8 +29,16 @@ _ADR_TITLE_PREFIX_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-#: Leading or trailing Markdown emphasis and code markers on a heading title.
-_MARKDOWN_EDGE_EMPHASIS = re.compile(r"^(?:\*\*|__|\*|_|`)+|(?:\*\*|__|\*|_|`)+$")
+#: A Markdown ATX closing hash sequence: hashes preceded by whitespace, or the
+#: whole heading content. A trailing hash that is part of a word, such as the
+#: one in ``C#``, is title content rather than a closing sequence.
+_MARKDOWN_CLOSING_HASHES = re.compile(r"(?:^|\s+)#+\s*$")
+
+#: Leading Markdown emphasis and code markers on a heading or title.
+_MARKDOWN_LEADING_EMPHASIS = re.compile(r"^(?:\*\*|__|\*|_|`)+")
+
+#: Trailing Markdown emphasis and code markers on a heading or title.
+_MARKDOWN_TRAILING_EMPHASIS = re.compile(r"(?:\*\*|__|\*|_|`)+$")
 
 #: Status for a complete scan with no collisions.
 EXIT_CLEAN = 0
@@ -230,14 +238,34 @@ def parse_adr_path(path: str) -> AdrPath | None:
     )
 
 
+def _strip_markdown_title_decoration(text: str) -> str:
+    """Return ``text`` without closing hashes or edge emphasis markers.
+
+    Markdown closing hashes are removed first, so ``# ADR 0084: Alpha ###``
+    compares as ``Alpha``. The prefix and the title may each carry their own
+    emphasis span, so leading and trailing markers are removed repeatedly
+    until the text is stable. A hash that is part of a word, such as ``C#``,
+    never matches the closing-hash pattern.
+    """
+    title = _MARKDOWN_CLOSING_HASHES.sub("", text).strip()
+    while True:
+        trimmed = _MARKDOWN_LEADING_EMPHASIS.sub("", title)
+        trimmed = _MARKDOWN_TRAILING_EMPHASIS.sub("", trimmed)
+        trimmed = trimmed.strip()
+        if trimmed == title:
+            return title
+        title = trimmed
+
+
 def extract_adr_title_or_none(text: str) -> str | None:
     """Return the title from an ADR's first level-one heading, if any.
 
     The canonical heading is ``# Architectural decision record (ADR) nnnn:
     <title>``. Shorter headings such as ``# ADR nnnn: <title>`` and
-    ``# ADR nnnn — <title>`` are accepted. Leading and trailing Markdown
-    emphasis or code markers are removed before comparison. ``None`` means the
-    first non-empty line is not a usable heading.
+    ``# ADR nnnn — <title>`` are accepted. Markdown closing hashes and leading
+    and trailing emphasis or code markers are removed before comparison.
+    ``None`` means the first non-empty line is not a usable heading, or a
+    recognized ADR prefix is followed by an empty title.
     """
     for line in text.splitlines():
         stripped = line.strip()
@@ -245,16 +273,15 @@ def extract_adr_title_or_none(text: str) -> str | None:
             continue
         if not stripped.startswith("# "):
             return None
-        heading = stripped[2:].strip()
-        filtered_heading = _MARKDOWN_EDGE_EMPHASIS.sub("", heading).strip()
-        match = _ADR_TITLE_PREFIX_PATTERN.match(filtered_heading)
+        heading = _strip_markdown_title_decoration(stripped[2:].strip())
+        prefix_heading = _MARKDOWN_LEADING_EMPHASIS.sub("", heading).strip()
+        match = _ADR_TITLE_PREFIX_PATTERN.match(prefix_heading)
         if match is not None:
-            title = match.group("title").strip()
+            title = _strip_markdown_title_decoration(match.group("title"))
             if not title:
                 return None
         else:
-            title = heading
-        title = _MARKDOWN_EDGE_EMPHASIS.sub("", title).strip()
+            title = _strip_markdown_title_decoration(heading)
         return title or None
     return None
 

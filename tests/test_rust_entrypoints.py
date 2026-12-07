@@ -203,6 +203,9 @@ def create_helper_checkout(
             path / helper_name,
             f'printf "%s\\n" "{helper_name}" >> "${{RUN_LOG:?}}"',
         )
+    scripts_directory = path / "scripts"
+    scripts_directory.mkdir()
+    (scripts_directory / "adr_serial_sweep_cli.py").write_text("# cli\n")
 
 
 def create_system_helper_checkout(path: Path) -> None:

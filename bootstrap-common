@@ -137,6 +137,21 @@ function clone_or_update_helper_tools_repo()
       "${checkout_dir}"
   fi
 
+  apply_helper_sparse_paths "${checkout_dir}"
+}
+
+# Purpose:
+#   Apply the shared helper sparse selection to an existing checkout.
+# Parameters:
+#   $1 - Optional checkout directory; defaults to HELPER_TOOLS_REPO_DIR.
+# Returns:
+#   0 when the selection is applied.
+# Side effects:
+#   May initialize sparse-checkout and rewrites its selection.
+function apply_helper_sparse_paths()
+{
+  local checkout_dir=${1:-${HELPER_TOOLS_REPO_DIR}}
+
   if git_supports_sparse_checkout_skip_checks; then
     (cd "${checkout_dir}" && git_sparse_set --skip-checks "${HELPER_TOOLS_SPARSE_PATHS[@]}")
   else
@@ -185,7 +200,7 @@ function install_helper_symlink()
   local helper_root
   local source_path
 
-  if ! helper_root=$(cd -- "${HELPER_TOOLS_REPO_DIR}" 2>/dev/null && pwd); then
+  if ! helper_root=$(CDPATH= cd -- "${HELPER_TOOLS_REPO_DIR}" 2>/dev/null && pwd); then
     bootstrap_log "Error: HELPER_TOOLS_REPO_DIR is not a directory: ${HELPER_TOOLS_REPO_DIR}"
     exit 1
   fi

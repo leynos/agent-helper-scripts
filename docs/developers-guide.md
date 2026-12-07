@@ -2567,10 +2567,11 @@ depends only on the `GitReader` protocol; `CuprumGitReader` implements it with
 read-only Git commands (`for-each-ref`, `symbolic-ref`, `rev-parse`, `ls-tree`,
 `log --full-history`, `show`, and `merge-base`). Each command runs with a
 replacement environment that removes inherited repository selectors such as
-`GIT_DIR` and `GIT_WORK_TREE`, strips `GIT_EXEC_PATH` and ambient
-`GIT_CONFIG_*` injection, sets `GIT_OPTIONAL_LOCKS=0` and
-`GIT_NO_LAZY_FETCH=1`, and therefore stays read-only and offline in a partial
-clone.
+`GIT_DIR` and `GIT_WORK_TREE`, strips `GIT_EXEC_PATH`, ambient `GIT_CONFIG_*`
+injection, and inherited pathspec modes, and sets `GIT_OPTIONAL_LOCKS=0` and
+`GIT_NO_LAZY_FETCH=1`. A partial clone is refused when the installed Git is
+older than 2.45 and ignores `GIT_NO_LAZY_FETCH`; a full clone works with older
+Git, so neither case writes objects into the checkout.
 
 The exit statuses are `0` for a clean visible scan, `1` for a collision, and
 `2` for an incomplete scan. Evidence failures are recorded in the report and
@@ -2589,7 +2590,7 @@ The tests are:
 - `tests/test_adr_serial_sweep_git.py` builds isolated temporary repositories
   and local bare remotes for the inventory and collision cases.
 - `tests/test_adr_serial_sweep_delivery.py` covers refresh, read-only
-  operation, failure statuses, shallow history, merge history, inherited
+  operation, failure statuses, shallow and blobless history, inherited
   repository selectors, offline reuse, and launcher delivery.
 - `tests/test_adr_serial_sweep_example.py` executes the marked `sh` examples
   from the shipped style guide and the migration guide, and proves a failed

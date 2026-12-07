@@ -546,10 +546,13 @@ highest serial line says `none (empty namespace)`.
 The sweep sees fetched refs only. It never fetches, so run
 `git fetch --all --prune` before allocating a serial, after every rebase, and
 immediately before publication. If the refresh fails, a stale report is not a
-valid publication check. In a `--single-branch` clone, that fetch updates only
-the configured branches; add fetch refspecs for every relevant branch, or use a
-clone that tracks them, before treating a clean result as estate-wide. A remote
-with `remote.<name>.skipFetchAll=true` is skipped by `git fetch --all`; run
+valid publication check. In a partial clone it refuses to scan unless the
+installed Git honours `GIT_NO_LAZY_FETCH` (Git 2.45 or newer), so a missing
+blob cannot be fetched into the checkout; a full clone works with older Git. In
+a `--single-branch` clone, that fetch updates only the configured branches; add
+fetch refspecs for every relevant branch, or use a clone that tracks them,
+before treating a clean result as estate-wide. A remote with
+`remote.<name>.skipFetchAll=true` is skipped by `git fetch --all`; run
 `git fetch --prune <name>` for it explicitly. The sweep reads `refs/heads/` and
 `refs/remotes/`; a remote whose fetch refspec writes elsewhere is not visible.
 

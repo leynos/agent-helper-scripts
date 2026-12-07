@@ -1,4 +1,9 @@
-"""Run the published ADR serial namespace sweep examples."""
+"""Run the published ADR serial namespace sweep examples.
+
+The tests extract the marked shell fences from the shipped documentation style
+guide and v0.3.0 migration guide with `load_marked_example`, execute them from
+a consumer checkout, and prove that a failed refresh stops the sweep.
+"""
 
 from __future__ import annotations
 

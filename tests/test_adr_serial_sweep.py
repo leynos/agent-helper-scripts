@@ -1,4 +1,10 @@
-"""Unit tests for the ADR serial namespace sweep's pure logic."""
+"""Unit tests for the ADR serial namespace sweep's pure logic.
+
+The tests exercise canonical path parsing and title extraction from
+`adr_serial_sweep_model`, and the introduction evidence and tie-break in
+`adr_serial_sweep_order`, through the in-memory `GitReader` fixtures in
+`adr_serial_sweep_fake_support`.
+"""
 
 from __future__ import annotations
 
@@ -85,6 +91,35 @@ def test_an_emphasized_adr_prefix_is_recognized() -> None:
             fallback="slug",
         )
         == "Zulu"
+    )
+
+
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    (
+        ("# ADR 0084: Alpha ###", "Alpha"),
+        ("# ADR 0084: C#", "C#"),
+        ("# ADR 0084: C# #", "C#"),
+        (
+            "# **Architectural decision record (ADR) 0084:** **Zulu**",
+            "Zulu",
+        ),
+        ("# **ADR 0084:** **Zulu**", "Zulu"),
+    ),
+)
+def test_closing_hashes_and_independent_emphasis_do_not_affect_titles(
+    heading: str, expected: str
+) -> None:
+    """Markdown closing hashes and prefix/title emphasis are removed."""
+    assert (
+        sweep.extract_adr_title(heading + "\n", fallback="fallback") == expected
+    )
+
+
+def test_a_closing_hash_sequence_leaves_an_empty_title() -> None:
+    """A recognized ADR prefix followed only by closing hashes has no title."""
+    assert (
+        sweep.extract_adr_title("# ADR 0084: ###\n", fallback="slug") == "slug"
     )
 
 
@@ -359,6 +394,63 @@ def test_same_commit_empty_title_is_ambiguous(tmp_path: Path) -> None:
     assert report.exit_code == sweep.EXIT_COLLISION
 
 
+def test_same_commit_closing_hashes_leave_the_tie_unresolved(
+    tmp_path: Path,
+) -> None:
+    """A closing hash sequence does not make one identical title sort first."""
+    first_path = "docs/adrs/adr-0084-alpha.md"
+    second_path = "docs/adrs/adr-0084-beta.md"
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: (first_path, second_path)},
+        introductions={
+            (commit, first_path): (intro,),
+            (commit, second_path): (intro,),
+        },
+        files={
+            (commit, first_path): "# ADR 0084: Alpha ###\n",
+            (commit, second_path): "# ADR 0084: Alpha\n",
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+
+
+def test_same_commit_prefix_emphasis_still_orders_titles(
+    tmp_path: Path,
+) -> None:
+    """Emphasis around the prefix and title does not sort the title first."""
+    alpha_path = "docs/adrs/adr-0084-alpha.md"
+    zulu_path = "docs/adrs/adr-0084-zulu.md"
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: (alpha_path, zulu_path)},
+        introductions={
+            (commit, alpha_path): (intro,),
+            (commit, zulu_path): (intro,),
+        },
+        files={
+            (commit, alpha_path): "# ADR 0084: Alpha\n",
+            (commit, zulu_path): (
+                "# **Architectural decision record (ADR) 0084:** **Zulu**\n"
+            ),
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.retain == alpha_path
+
+
 def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:
     """Three claimants require the maintainers to choose the retained document."""
     paths = (
@@ -383,6 +475,39 @@ def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
     assert "three or more" in " ".join(collision.tie_break.reasons)
+
+
+def test_three_paths_with_an_indeterminate_claimant_explain_both_reasons(
+    tmp_path: Path,
+) -> None:
+    """Evidence gaps do not hide the maintainer choice required for three paths."""
+    paths = (
+        "docs/adrs/adr-0084-alpha.md",
+        "docs/adrs/adr-0084-beta.md",
+        "docs/adrs/adr-0084-gamma.md",
+    )
+    tip = "3" * 40
+    first_alpha = "1" * 40
+    second_alpha = "2" * 40
+    single = commit_info(tip, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": tip},
+        trees={tip: paths},
+        introductions={
+            (tip, paths[0]): (
+                commit_info(first_alpha, "2026-11-19T00:00:00+00:00"),
+                commit_info(second_alpha, "2026-11-20T00:00:00+00:00"),
+            ),
+            (tip, paths[1]): (single,),
+            (tip, paths[2]): (single,),
+        },
+    )
+    report = sweep.sweep(reader)
+
+    reasons = " ".join(report.collisions[0].tie_break.reasons)
+    assert "multiple introduction commits" in reasons
+    assert "three or more" in reasons
 
 
 def test_same_commit_missing_heading_is_ambiguous(tmp_path: Path) -> None:

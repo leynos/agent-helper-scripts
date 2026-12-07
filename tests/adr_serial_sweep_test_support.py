@@ -1,4 +1,11 @@
-"""Shared fixtures and helpers for ADR serial namespace sweep tests."""
+"""Shared fixtures and helpers for ADR serial namespace sweep tests.
+
+The module builds isolated repositories and bare remotes, writes and commits
+canonical ADRs, runs the real CLI and launcher, and snapshots a repository's
+refs, status, diff, and index digest. `adr_serial_sweep_git_support`,
+`tests/test_adr_serial_sweep_git.py`, `tests/test_adr_serial_sweep_delivery.py`,
+and `tests/test_adr_serial_sweep_example.py` consume these helpers.
+"""
 
 from __future__ import annotations
 
@@ -229,13 +236,35 @@ def fetch_all(repository: Path) -> None:
     git(repository, "fetch", "--all", "--prune", "--quiet")
 
 
+#: Environment for the snapshot's own Git reads. ``GIT_OPTIONAL_LOCKS=0``
+#: keeps ``git status`` from refreshing and rewriting a stale index, which
+#: would let the before snapshot erase the state the sweep must preserve.
+_READ_ONLY_GIT_ENVIRONMENT = {"GIT_OPTIONAL_LOCKS": "0"}
+
+
 def snapshot(repository: Path) -> tuple[str, str, str, str]:
     """Return refs, status, diff, and index digest for read-only assertions."""
-    refs = git(repository, "for-each-ref").stdout
-    status = git(repository, "status", "--porcelain").stdout
-    diff = git(repository, "diff", "--binary").stdout
+    read_only = _READ_ONLY_GIT_ENVIRONMENT
+    refs = git(repository, "for-each-ref", extra_env=read_only).stdout
+    status = git(
+        repository, "status", "--porcelain", extra_env=read_only
+    ).stdout
+    diff = git(
+        repository,
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "diff",
+        "--binary",
+        extra_env=read_only,
+    ).stdout
     index_path = Path(
-        git(repository, "rev-parse", "--git-path", "index").stdout.strip()
+        git(
+            repository,
+            "rev-parse",
+            "--git-path",
+            "index",
+            extra_env=read_only,
+        ).stdout.strip()
     )
     if not index_path.is_absolute():
         index_path = repository / index_path

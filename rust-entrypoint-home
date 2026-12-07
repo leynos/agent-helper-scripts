@@ -124,6 +124,16 @@ EOF
     bash -euo pipefail "${helper_tools_repo_dir}/$tool"
   done
 
+  # install-skills and install-hooks replace the sparse selection with their
+  # own paths. Restore the shared selection so the installed launcher still
+  # has its CLI and sibling modules.
+  bootstrap_log "Restoring the shared helper sparse selection"
+  apply_helper_sparse_paths "${helper_tools_repo_dir}"
+  if [[ ! -f "${helper_tools_repo_dir}/scripts/adr_serial_sweep_cli.py" ]]; then
+    bootstrap_log "Error: adr-serial-sweep CLI is missing after the home helpers"
+    exit 1
+  fi
+
   if [[ -n "${kopia_bucket}" ]]; then
     bootstrap_log "Creating KOPIA snapshot"
     kopia snapshot create "$cargo_kopia_dest"
