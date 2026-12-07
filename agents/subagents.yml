@@ -1299,6 +1299,7 @@ agent_tools_subagents:
         if [ "$status_only_seconds" -gt 1800 ]; then status_only_seconds=1800; fi
         status_only_deadline=$(( status_only_start + status_only_seconds ))
         status_only_reads=0
+        last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
         while [ "$(date +%s)" -lt "$status_only_deadline" ]; do
           now=$(date +%s)
           if [ -f "$status_blocked_file" ]; then
@@ -1312,6 +1313,14 @@ agent_tools_subagents:
             printf 'backoff until %s\n' "$backoff_until" \
               > "$status_deferred_file"
             sleep_for=$(( backoff_until - now ))
+            remaining=$(( status_only_deadline - now ))
+            if [ "$sleep_for" -gt "$remaining" ]; then sleep_for=$remaining; fi
+            if [ "$sleep_for" -gt 0 ]; then sleep "$sleep_for"; fi
+            continue
+          fi
+          if [ ! -f "$status_due_file" ] \
+            && [ $(( now - last_status )) -lt "$status_checkpoint_seconds" ]; then
+            sleep_for=$(( last_status + status_checkpoint_seconds - now ))
             remaining=$(( status_only_deadline - now ))
             if [ "$sleep_for" -gt "$remaining" ]; then sleep_for=$remaining; fi
             if [ "$sleep_for" -gt 0 ]; then sleep "$sleep_for"; fi
@@ -1369,7 +1378,8 @@ agent_tools_subagents:
               break
             fi
           else
-            date +%s > "$status_last_file"
+            last_status=$(date +%s)
+            printf '%s\n' "$last_status" > "$status_last_file"
             rm -f "$status_due_file" "$status_deferred_file"
             live_head=$(jq -r '.headRefOid // ""' "$status_view" 2>/dev/null) \
               || live_head=""
@@ -1424,6 +1434,10 @@ agent_tools_subagents:
           fi
           if [ "$sleep_for" -gt 0 ]; then sleep "$sleep_for"; fi
         done
+        if [ "$status_only_stop" = deadline ] \
+          && [ "$status_only_deadline" -lt "$deadline_epoch" ]; then
+          status_only_stop=bounded-call
+        fi
         printf '%s\n' "$status_only_stop" > "$bundle_dir/status-only.stop"
         printf 'reads=%s elapsed=%s end=%s\n' "$status_only_reads" \
           "$(( $(date +%s) - status_only_start ))" "$(date +%s)" \
@@ -1434,10 +1448,16 @@ agent_tools_subagents:
         `gh pr view`, compares the live head and base with the assigned
         candidate, and requires every name in `expected-checks.txt` before it
         can stop. A changed head or base writes `attempt.superseded`; a read
-        failure, unresolved block, terminal observation, or the deadline writes
-        its reason to `status-only.stop`. Never reduce the set to the
-        deduplicated `gh pr checks` table, and never request during an active
-        backoff or block. An empty candidate run list is not success.
+        failure, unresolved block, terminal observation, or the call bound
+        writes its reason to `status-only.stop`. Each checkpoint is due no more
+        often than `status_checkpoint_seconds` across calls: the loop reads
+        `status-check.last` and waits for the next interval unless
+        `status-check.due` asks for an immediate refresh. A `bounded-call`
+        stop means the foreground allowance or 30-minute cap expired first;
+        continue within the assignment budget. Only `deadline` means no
+        observation budget remains. Never reduce the set to the deduplicated
+        `gh pr checks` table, and never request during an active backoff or
+        block. An empty candidate run list is not success.
 
       - For an explicit commit, resolve candidates by exact commit instead.
         This resolution stays authoritative for commit-scoped assignments.

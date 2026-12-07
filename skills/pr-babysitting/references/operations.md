@@ -365,8 +365,10 @@ procedure resolves candidates, verifies every run identity, watches with
 private failure logs. When a pull request has no candidate Actions run, it
 reads the complete `statusCheckRollup` directly on the same bounded schedule,
 without a watcher, revalidates the live head and base, requires every expected
-check, and stops on a terminal observation, supersession, a block, or the
-deadline.
+check, and stops on a terminal observation, supersession, a block, or the call
+bound. It preserves `status-check.last` across calls so the next read is due no
+more often than every 60 seconds; a `bounded-call` stop means the foreground
+allowance expired first, while `deadline` means no assignment budget remains.
 
 Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment

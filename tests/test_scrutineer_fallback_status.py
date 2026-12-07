@@ -386,3 +386,53 @@ def test_status_only_refresh_stops_on_a_block(tmp_path: Path) -> None:
     assert (bundle / "status-check.deferred").is_file()
     assert (bundle / "status-only.stop").read_text().strip() == "blocked"
     assert (bundle / "status-only.bound").read_text().startswith("reads=1")
+
+
+def test_status_only_refresh_preserves_the_interval_across_calls(
+    tmp_path: Path,
+) -> None:
+    """A second call waits for the checkpoint interval before reading again."""
+    options: dict[str, typ.Any] = {
+        "status_check_rollup_sequence": [
+            list(PENDING_ROLLUP),
+            list(TERMINAL_ROLLUP),
+        ],
+    }
+    first, bundle = _run_fallback(
+        tmp_path,
+        options,
+        budget=300,
+        snippets=("Status-only pull requests",),
+        bindings="execution_allowance_seconds=2\nstatus_checkpoint_seconds=5\n",
+    )
+
+    assert len(first.calls("pr", "view")) == 1
+    assert (bundle / "status-only.stop").read_text().strip() == "bounded-call"
+
+    started = time.monotonic()
+    second, _ = _run_fallback(
+        tmp_path,
+        options,
+        bundle=bundle,
+        budget=300,
+        snippets=("Status-only pull requests",),
+        bindings="execution_allowance_seconds=10\nstatus_checkpoint_seconds=5\n",
+    )
+    elapsed = time.monotonic() - started
+
+    assert len(second.calls("pr", "view")) == 1
+    assert elapsed >= 1.0, "the second call must wait for the checkpoint interval"
+    assert (bundle / "status-only.stop").read_text().strip() == "terminal"
+
+
+def test_status_only_refresh_records_a_bounded_call(tmp_path: Path) -> None:
+    """A short foreground allowance is a bounded call, not the deadline."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {"status_check_rollup": list(PENDING_ROLLUP)},
+        budget=300,
+        snippets=("Status-only pull requests",),
+        bindings="execution_allowance_seconds=2\n",
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "bounded-call"

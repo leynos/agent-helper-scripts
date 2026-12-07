@@ -637,6 +637,7 @@ def test_scrutineer_description_puts_event_streams_before_polling() -> None:
         "Status-only pull requests",
         "status_only_deadline",
         "status_only_stop",
+        "status_only_stop=bounded-call",
         "status-only.bound",
         "status-only.stop",
         "bounded-call checkpoint",
