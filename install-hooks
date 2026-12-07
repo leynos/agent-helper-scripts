@@ -15,6 +15,13 @@ REPO_URL="https://github.com/leynos/agent-helper-scripts.git"
 REPO_DIR="${REPO_DIR:-${HELPER_TOOLS_REPO_DIR:-${HOME}/git/agent-helper-scripts}}"
 HELPER_TOOLS_REPO_BRANCH="${HELPER_TOOLS_REPO_BRANCH:-main}"
 
+# The shared selection is owned by bootstrap-common. Merge it into this
+# installer's own paths so the installed launcher keeps its CLI and modules.
+if [[ -f "${REPO_DIR}/bootstrap-common" ]]; then
+  # shellcheck source=/dev/null
+  source "${REPO_DIR}/bootstrap-common"
+fi
+
 INSTALL_BIN_DIR="${HOME}/.local/bin"
 INSTALL_HOOK_CMD="${INSTALL_BIN_DIR}/install-hook-cmd"
 
@@ -44,7 +51,17 @@ else
     "${REPO_DIR}"
 fi
 
-git -C "${REPO_DIR}" sparse-checkout set hooks bin
+# A fresh clone may not have materialised bootstrap-common until now.
+if [[ -f "${REPO_DIR}/bootstrap-common" ]]; then
+  # shellcheck source=/dev/null
+  source "${REPO_DIR}/bootstrap-common"
+fi
+if [[ -n "${HELPER_TOOLS_SPARSE_PATHS+x}" ]]; then
+  git -C "${REPO_DIR}" sparse-checkout set \
+    "${HELPER_TOOLS_SPARSE_PATHS[@]}" hooks bin
+else
+  git -C "${REPO_DIR}" sparse-checkout set hooks bin
+fi
 
 BIN_SRC="${REPO_DIR}/bin/install-hook-cmd.sh"
 HOOKS_SRC="${REPO_DIR}/hooks"

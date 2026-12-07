@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 import textwrap
 from pathlib import Path
@@ -797,6 +798,185 @@ def test_get_python_tooling_reports_a_cli_missing_after_restore(
 
     assert result.returncode != 0, result.stdout + result.stderr
     assert "CLI is missing" in result.stderr, result.stderr
+
+
+def _populate_sequence_checkout(checkout: Path) -> None:
+    """Populate a real Git checkout with the home installer inputs."""
+    subprocess.run(  # noqa: S603 - fixed git argv, no shell.
+        ["git", "init", "--quiet", str(checkout)],
+        check=True,
+        capture_output=True,
+    )
+    for helper_name in (
+        "adr-serial-sweep",
+        "bootstrap-adapters",
+        "bootstrap-common",
+        "get-python-tooling",
+        "install-hooks",
+        "install-skills",
+    ):
+        shutil.copy2(REPO_ROOT / helper_name, checkout / helper_name)
+        (checkout / helper_name).chmod(0o755)
+    scripts_directory = checkout / "scripts"
+    scripts_directory.mkdir()
+    for module in (REPO_ROOT / "scripts").glob("adr_serial_sweep*.py"):
+        shutil.copy2(module, scripts_directory / module.name)
+    (checkout / "skills" / "demo").mkdir(parents=True)
+    (checkout / "skills" / "demo" / "SKILL.md").write_text("# Demo\n")
+    (checkout / "hooks").mkdir()
+    (checkout / "hooks" / "demo.sh").write_text("#!/bin/sh\nexit 0\n")
+    (checkout / "bin").mkdir()
+    (checkout / "bin" / "install-hook-cmd.sh").write_text(
+        "#!/bin/sh\nexit 0\n"
+    )
+
+
+def _write_sequence_shims(
+    bin_directory: Path,
+    *,
+    backup: Path,
+    git_log: Path,
+) -> None:
+    """Write git, uv and fd shims that simulate sparse-checkout materialization."""
+    fake_sha = "1" * 40
+    git_shim = bin_directory / "git"
+    git_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -u\n"
+        'repo=""\n'
+        'if [[ "${1:-}" == "-C" ]]; then repo=$2; shift 2; fi\n'
+        'cmd=${1:-}; shift || true\n'
+        'case "$cmd" in\n'
+        "  version) printf 'git version 2.45.0\\n' ;;\n"
+        "  rev-parse)\n"
+        '    case "${1:-}" in\n'
+        "      --is-inside-work-tree) printf 'true\\n' ;;\n"
+        "      --is-shallow-repository) printf 'false\\n' ;;\n"
+        f"      *) printf '{fake_sha}\\n' ;;\n"
+        "    esac ;;\n"
+        "  sparse-checkout)\n"
+        '    sub=${1:-}; shift || true\n'
+        '    [[ "$sub" == "set" ]] || exit 0\n'
+        "    paths=()\n"
+        '    for arg in "$@"; do\n'
+        '      [[ "$arg" == "--skip-checks" ]] && continue\n'
+        '      paths+=("$arg")\n'
+        "    done\n"
+        f"    printf '%s\\n' \"$*\" >> {shlex.quote(git_log.as_posix())}\n"
+        '    rm -rf "$repo/scripts" "$repo/skills" "$repo/hooks" '
+        '"$repo/bin" "$repo/agents"\n'
+        '    for path in "${paths[@]}"; do\n'
+        f'      if [[ -e {shlex.quote(backup.as_posix())}/"$path" ]]; then\n'
+        '        mkdir -p "$(dirname "$repo/$path")"\n'
+        f'        cp -a {shlex.quote(backup.as_posix())}/"$path" '
+        '"$repo/$path"\n'
+        "      fi\n"
+        "    done ;;\n"
+        "  ls-remote)\n"
+        f"    printf 'ref: refs/heads/main\\tHEAD\\n{fake_sha}\\t"
+        "refs/heads/main\\n' ;;\n"
+        "  status) : ;;\n"
+        "  clone)\n"
+        '    target=${!#}\n'
+        '    mkdir -p "$target/skills/demo"\n'
+        '    printf "# Demo\\n" > "$target/skills/demo/SKILL.md" ;;\n'
+        "  fetch|reset|checkout|merge-base|add) : ;;\n"
+        "  rev-list) printf '0\\n' ;;\n"
+        "  *) : ;;\n"
+        "esac\n"
+        "exit 0\n"
+    )
+    git_shim.chmod(0o755)
+    uv_shim = bin_directory / "uv"
+    uv_shim.write_text("#!/usr/bin/env bash\nexit 0\n")
+    uv_shim.chmod(0o755)
+    fd_shim = bin_directory / "fd"
+    fd_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -u\n"
+        'args=("$@")\n'
+        'for i in "${!args[@]}"; do\n'
+        '  if [[ "${args[$i]}" == "-X" ]]; then\n'
+        '    src=${args[$((i - 1))]}\n'
+        '    dest=${args[$((i + 4))]}\n'
+        '    mkdir -p "$dest"\n'
+        '    for directory in "$src"/*/; do\n'
+        '      [[ -d "$directory" ]] && cp -a "$directory" "$dest"\n'
+        "    done\n"
+        "    exit 0\n"
+        "  fi\n"
+        "done\n"
+        "exit 0\n"
+    )
+    fd_shim.chmod(0o755)
+
+
+def test_the_home_installer_sequence_keeps_the_sweep_launcher(
+    tmp_path: Path,
+) -> None:
+    """get-python-tooling, install-skills and install-hooks keep the CLI usable."""
+    helper_checkout = tmp_path / "helpers"
+    helper_checkout.mkdir()
+    _populate_sequence_checkout(helper_checkout)
+    backup = tmp_path / "backup"
+    shutil.copytree(helper_checkout, backup)
+    bin_directory = tmp_path / "bin"
+    bin_directory.mkdir()
+    git_log = tmp_path / "git.log"
+    _write_sequence_shims(
+        bin_directory, backup=backup, git_log=git_log
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    environment = {
+        "HOME": home.as_posix(),
+        "PATH": f"{bin_directory}:{os.defpath}",
+        "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
+    }
+
+    for installer in (
+        "get-python-tooling",
+        "install-skills",
+        "install-hooks",
+    ):
+        result = subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
+            ["bash", "--norc", "--noprofile", str(helper_checkout / installer)],
+            cwd=tmp_path,
+            env=environment,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0, (
+            f"{installer} failed: {result.stdout}{result.stderr}"
+        )
+
+    cli = helper_checkout / "scripts" / "adr_serial_sweep_cli.py"
+    assert cli.is_file(), "the CLI must survive the full installer sequence"
+    for module in (
+        "adr_serial_sweep.py",
+        "adr_serial_sweep_git.py",
+        "adr_serial_sweep_model.py",
+        "adr_serial_sweep_order.py",
+        "adr_serial_sweep_parse.py",
+        "adr_serial_sweep_report.py",
+    ):
+        assert (helper_checkout / "scripts" / module).is_file(), module
+    launcher = home / ".local" / "bin" / "adr-serial-sweep"
+    assert launcher.is_symlink(), launcher
+    help_result = subprocess.run(  # noqa: S603 - fixed launcher argv, no shell.
+        [str(launcher), "--help"],
+        cwd=tmp_path,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert help_result.returncode == 0, help_result.stderr
+
+    sparse_calls = git_log.read_text()
+    assert "skills agents" in sparse_calls
+    assert "hooks bin" in sparse_calls
 
 
 def test_get_python_tooling_makes_the_launcher_symlink_absolute(

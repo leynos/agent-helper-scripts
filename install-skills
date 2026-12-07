@@ -15,6 +15,13 @@ REPO_URL="https://github.com/leynos/agent-helper-scripts.git"
 REPO_DIR="${REPO_DIR:-${HELPER_TOOLS_REPO_DIR:-${HOME}/git/agent-helper-scripts}}"
 HELPER_TOOLS_REPO_BRANCH="${HELPER_TOOLS_REPO_BRANCH:-main}"
 
+# The shared selection is owned by bootstrap-common. Merge it into this
+# installer's own paths so the installed launcher keeps its CLI and modules.
+if [[ -f "${REPO_DIR}/bootstrap-common" ]]; then
+  # shellcheck source=/dev/null
+  source "${REPO_DIR}/bootstrap-common"
+fi
+
 SKILL_CATALOGUES=(rust-skill python-skill rescript-skill typescript-skill)
 
 CODEX_SKILLS_DIR="${HOME}/.codex/skills"
@@ -211,7 +218,18 @@ function clone_or_update_repo() {
 }
 
 clone_or_update_repo "${REPO_URL}" "${REPO_DIR}" "skills" "${HELPER_TOOLS_REPO_BRANCH}"
-git -C "${REPO_DIR}" sparse-checkout add agents
+# A fresh clone may not have materialised bootstrap-common until now.
+if [[ -f "${REPO_DIR}/bootstrap-common" ]]; then
+  # shellcheck source=/dev/null
+  source "${REPO_DIR}/bootstrap-common"
+fi
+if [[ -n "${HELPER_TOOLS_SPARSE_PATHS+x}" ]]; then
+  git -C "${REPO_DIR}" sparse-checkout set \
+    "${HELPER_TOOLS_SPARSE_PATHS[@]}" skills agents
+else
+  git -C "${REPO_DIR}" sparse-checkout set skills
+  git -C "${REPO_DIR}" sparse-checkout add agents
+fi
 for catalogue in "${SKILL_CATALOGUES[@]}"; do
   clone_or_update_repo "https://github.com/leynos/${catalogue}.git" "${HOME}/git/${catalogue}" "skills"
 done

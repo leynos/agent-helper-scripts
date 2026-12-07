@@ -30,6 +30,9 @@ known local tree.
 - The launcher runs `scripts/adr_serial_sweep_cli.py` and its sibling modules
   from the managed checkout, so the sparse-checkout path list carries every
   module.
+- `install-skills` and `install-hooks` merge the shared
+  `HELPER_TOOLS_SPARSE_PATHS` selection with their own paths, so the launcher
+  keeps its modules after the full home sequence.
 - Before the home helper loop runs, the system phase scans the selected
   `get-*` and `install-*` scripts for `# requires-apt-packages: ...` metadata
   and installs the union of those packages in a single APT transaction.

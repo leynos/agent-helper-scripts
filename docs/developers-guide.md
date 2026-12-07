@@ -2555,8 +2555,10 @@ ref. It is delivered by these files:
 - `scripts/adr_serial_sweep.py` orchestrates the scan.
 - `scripts/adr_serial_sweep_report.py` renders the deterministic report.
 
-`bootstrap-common` adds the launcher and all seven modules to
-`HELPER_TOOLS_SPARSE_PATHS`, and `get-python-tooling` calls
+`bootstrap-common` owns `HELPER_TOOLS_SPARSE_PATHS` and adds the launcher and
+all seven modules to it. `install-skills` and `install-hooks` source that file
+and merge the shared selection with their own paths, so neither removes the
+sweep modules. `get-python-tooling` calls
 `install_helper_symlink adr-serial-sweep`. The symlink keeps the installed
 command bound to the checkout the bootstrap used; the launcher resolves its own
 real path, so a later shell does not need `HELPER_TOOLS_REPO_DIR`. The CLI runs
@@ -2612,7 +2614,9 @@ The tests are:
 - `tests/test_bootstrap_common.py` covers the sparse-checkout paths, the
   restore after the installer helpers, the missing-CLI diagnostic, the
   relative-path symlink under `CDPATH=.`, the environment warm-up, and the
-  direct invocation failure paths.
+  direct invocation failure paths. Its integrated sequence test runs
+  `get-python-tooling`, `install-skills`, and `install-hooks` against a local
+  checkout and proves the launcher still answers `--help` afterwards.
 
 Do not add mandatory CI enforcement for the sweep. An ordinary CI checkout
 cannot establish estate-wide visibility of open branches and forks.
