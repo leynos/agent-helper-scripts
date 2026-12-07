@@ -1455,20 +1455,27 @@ executed by `tests/test_weave_review_commands.py`; both test modules share
 `tests/weave_review_support.py`. The staged-content gate runs in a throwaway
 linked worktree on a temporary commit of the index, and
 `tests/test_weave_review_commands.py` checks that it sees the clean-filtered
-staged bytes while leaving unstaged edits and the index untouched. Every replay
-stops, not only one whose `changed_lines` output differs from its source
+staged bytes while leaving unstaged edits and the index untouched, and that a
+gate which rewrites a tracked file fails with its change kept as a patch. Every
+replay stops, not only one whose `changed_lines` output differs from its source
 commit, because a match cannot place an edit inside a long run of identical
 lines; the stop prints the replay's hunks with their line numbers for that
 read, and every rebase example in the skill carries the same review step with
 `--no-reschedule-failed-exec`, so a configured rescheduling cannot rerun a stop
-forever. Git runs each `--exec` step through `/bin/sh`, and where that is dash,
-as on the Ubuntu CI runner, exported bash functions are dropped, so the review
-script embeds the helper's definition instead of relying on `export -f`. The
-gated-rebase tests therefore run from a minimal environment holding only `PATH`,
-`HOME`, and fixed Git identity and configuration, with a `bash` shim first on
-`PATH` that discards `BASH_FUNC_*` variables; a step that leans on the caller's
-shell fails locally as it does in CI, even where `/bin/sh` is bash. The skill
-tests assert these requirements, so reword them only with the tests.
+forever, and `--no-update-refs`, so `rebase.updateRefs` cannot move the branch
+before the compare-and-swap finish. Each rebase replays exactly
+`BRANCH_BASE..OLD_HEAD` with `--onto`, the review step takes each replay's
+source from the last `pick` in Git's done list rather than from a position, so
+a skipped or dropped commit cannot shift the pairing, and the step quotes the
+review script's path with `printf %q`. Git runs each `--exec` step through
+`/bin/sh`, and where that is dash, as on the Ubuntu CI runner, exported bash
+functions are dropped, so the review script embeds the helper's definition
+instead of relying on `export -f`. The gated-rebase tests therefore run from a
+minimal environment holding only `PATH`, `HOME`, and fixed Git identity and
+configuration, with a `bash` shim first on `PATH` that discards `BASH_FUNC_*`
+variables; a step that leans on the caller's shell fails locally as it does in
+CI, even where `/bin/sh` is bash. The skill tests assert these requirements, so
+reword them only with the tests.
 
 ### Read-only primary checkout
 

@@ -178,6 +178,7 @@ def run_gated_rebase(
     inputs: dict[str, str],
     *,
     continue_past_gate_failures: bool = False,
+    tmpdir: Path | None = None,
 ) -> GatedRebaseRun:
     """Drive the documented gated rebase as an operator would, then finish it.
 
@@ -185,7 +186,8 @@ def run_gated_rebase(
     continuation runs after each review stop, and, only when
     `continue_past_gate_failures` is set, after a gate failure too, which models
     an operator who ignores the procedure. The finish block then runs whatever
-    state the rebase is in, so its own refusals are exercised.
+    state the rebase is in, so its own refusals are exercised. `tmpdir`, when
+    given, replaces the temporary directory, so a path needing quoting is tried.
     """
     state = repository.parent / "procedure-state.sh"
     env = (
@@ -194,7 +196,7 @@ def run_gated_rebase(
             "GATE": gate,
             "GIT_EDITOR": "true",
             "STATE": str(state),
-            "TMPDIR": str(repository.parent),
+            "TMPDIR": str(tmpdir or repository.parent),
         }
         | inputs
     )
@@ -210,5 +212,5 @@ def run_gated_rebase(
             break
         continuation = _gated_rebase_block("# At a review stop")
         steps.append(run_bash(repository, resume + continuation, env))
-    finish = run_bash(repository, resume + _gated_rebase_block("update-ref"), env)
+    finish = run_bash(repository, resume + _gated_rebase_block("git update-ref"), env)
     return GatedRebaseRun(steps=tuple(steps), finish=finish)

@@ -13,7 +13,13 @@ import re
 import typing as typ
 
 import pytest
-from weave_review_support import commit, git, init_repository, run_gated_rebase
+from weave_review_support import (
+    GatedRebaseRun,
+    commit,
+    git,
+    init_repository,
+    run_gated_rebase,
+)
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -148,3 +154,77 @@ def test_gated_rebase_stops_even_when_the_comparison_cannot_place_an_edit(
     )
     assert "does not prove placement" in stop
     assert HUNK_HEADER.search(stop), "the reviewer needs the applied line numbers"
+
+
+def _stop_showing(result: GatedRebaseRun, added_line: str) -> str:
+    """Return the one review stop whose hunks add `added_line`."""
+    stops = [s for s in result.review_stop_messages if f"\n+{added_line}\n" in s]
+    assert len(stops) == 1, result.stop_messages
+    return stops[0]
+
+
+def test_gated_rebase_names_the_source_when_an_earlier_commit_is_skipped(
+    repository: Path,
+) -> None:
+    """A commit Git skips as already applied does not shift the pairing."""
+    inputs = _two_commit_fixture(repository)
+    first, second = git(
+        repository, "rev-list", "--reverse", f"{inputs['BRANCH_BASE']}..feat"
+    ).split()
+    git(repository, "checkout", "-q", "main")
+    git(repository, "cherry-pick", first)
+    inputs["TARGET"] = git(repository, "rev-parse", "HEAD")
+    git(repository, "checkout", "-q", "feat")
+
+    result = run_gated_rebase(repository, "true", inputs)
+
+    stop = _stop_showing(result, "g2")
+    assert second in stop, "the stop must name the commit that produced the replay"
+    assert first not in stop
+    assert result.finish.returncode == 0, result.finish.stderr
+
+
+def test_gated_rebase_quotes_a_temporary_path_with_a_space(
+    repository: Path, tmp_path: Path
+) -> None:
+    """The review script still runs when its path needs shell quoting."""
+    inputs = _two_commit_fixture(repository)
+    spaced = tmp_path / "temporary files"
+    spaced.mkdir()
+
+    result = run_gated_rebase(repository, "true", inputs, tmpdir=spaced)
+
+    assert result.review_stops == 2, result.stop_messages
+    assert result.finish.returncode == 0, result.finish.stderr
+
+
+def test_gated_rebase_moves_the_branch_only_at_the_finish(repository: Path) -> None:
+    """`rebase.updateRefs` cannot move the branch ahead of the compare-and-swap."""
+    inputs = _two_commit_fixture(repository)
+    git(repository, "config", "rebase.updateRefs", "true")
+
+    result = run_gated_rebase(repository, "true", inputs)
+
+    assert result.finish.returncode == 0, result.finish.stderr
+    git(repository, "merge-base", "--is-ancestor", inputs["TARGET"], "feat")
+
+
+def test_gated_rebase_replays_only_the_branch_above_a_stacked_parent(
+    repository: Path,
+) -> None:
+    """An inherited parent series is neither replayed nor paired with a stop."""
+    git(repository, "checkout", "-q", "-b", "parent")
+    (repository / "p").write_text("p\n", encoding="utf-8")
+    commit(repository, "parent change")
+    inputs = _two_commit_fixture(repository)
+
+    result = run_gated_rebase(repository, "true", inputs)
+
+    assert result.review_stops == 2, result.stop_messages
+    first, second = git(
+        repository, "rev-list", "--reverse", f"{inputs['BRANCH_BASE']}..{inputs['OLD_HEAD']}"
+    ).split()
+    assert second in _stop_showing(result, "g2")
+    assert first in _stop_showing(result, "TWO")
+    assert result.finish.returncode == 0, result.finish.stderr
+    assert git(repository, "rev-list", "--count", f"{inputs['TARGET']}..feat") == "2"

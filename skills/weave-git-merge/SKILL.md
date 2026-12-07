@@ -215,7 +215,8 @@ does not edit the repository's attribute files:
 git -c merge.conflictStyle=zdiff3 \
     -c merge.weave.driver='git merge-file --zdiff3 --marker-size=%L %A %O %B' \
     -c merge.weave.recursive=text \
-        rebase --no-reschedule-failed-exec --exec "$REPLAY_STEP" "$TARGET"
+        rebase --no-reschedule-failed-exec --no-update-refs \
+        --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE"
 ```
 
 Run it on the detached candidate described in
@@ -417,8 +418,8 @@ override command-scoped rather than exporting it across an agent session:
 WEAVE_STDERR=$(mktemp -t weave-rebase.stderr.XXXXXX) || exit 1
 # REPLAY_STEP is the gate and review step from "Gate a rebase before the branch
 # moves"; capture each git rebase --continue the same way.
-env WEAVE_EVENT=1 git rebase --no-reschedule-failed-exec \
-  --exec "$REPLAY_STEP" "$TARGET" 2>"$WEAVE_STDERR"
+env WEAVE_EVENT=1 git rebase --no-reschedule-failed-exec --no-update-refs \
+  --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE" 2>"$WEAVE_STDERR"
 REBASE_STATUS=$?
 cat -- "$WEAVE_STDERR" >&2
 
@@ -528,15 +529,29 @@ GATE_DIR=$(mktemp -d -t weave-staged-gate.XXXXXX) || exit 1
 git worktree add --quiet --detach "$GATE_DIR/tree" "$STAGED_COMMIT" || exit 1
 (cd "$GATE_DIR/tree" && sh -c "$GATE")
 GATE_STATUS=$?
-git worktree remove --force "$GATE_DIR/tree" && rmdir "$GATE_DIR"
+# A gate that rewrites a tracked file, such as a regenerated lock or config file,
+# leaves the staged result stale; keep its change for review and fail.
+CHANGES="$GATE_DIR/gate-changes.patch"
+git -C "$GATE_DIR/tree" diff --binary --no-ext-diff --no-textconv HEAD > "$CHANGES" ||
+  GATE_STATUS=1
+git worktree remove --force "$GATE_DIR/tree" || exit 1
+if [ -s "$CHANGES" ]; then
+  echo "gate: the gate changed tracked files; review $CHANGES, restage, rerun" >&2
+  exit 1
+fi
+rm -f -- "$CHANGES" && rmdir "$GATE_DIR"
 [ "$GATE_STATUS" -eq 0 ] || { echo 'gate: the staged result failed' >&2; exit 1; }
 ```
 
 The index already holds the clean-filtered blobs Git will record, and the
 worktree checks them out through the normal smudge path, so the gate sees what
 any later checkout of the commit will see, not the operator's unstaged edits.
-Nothing in the operator's index or working tree is read or rewritten. That is
-why the procedure does not use
+Nothing in the operator's index or working tree is read or rewritten. A gate
+that rewrites a tracked file, as a spelling or lock-file gate may, fails the
+block even when the gate itself exits zero, because the staged result no longer
+matches what the gate accepted. The change is kept as a patch beside the
+removed worktree; review it, apply and restage what belongs in the result, and
+rerun the block. That is why the procedure does not use
 `git stash push --keep-index --include-untracked`: it rewrites the working
 tree, and restoring it can conflict, or lose untracked files, exactly when a
 gate failure needs attention. Nor does it use `git checkout-index --prefix`,
@@ -585,14 +600,22 @@ REVIEW=$(mktemp -t weave-replay-review.XXXXXX) || exit 1
   printf '#!/usr/bin/env bash\nset -euo pipefail\n'
   declare -f changed_lines || { echo 'review: define changed_lines first' >&2; exit 1; }
   cat <<'SH'
-n=$(git rev-list --count "$TARGET"..HEAD)
-original=$(git rev-list --reverse "$BRANCH_BASE..$OLD_HEAD" | sed -n "${n}p")
-[ -n "$original" ] || { echo 'review: cannot map the replayed commit' >&2; exit 1; }
+# The last pick in Git's done list is the source of this step, whatever Git
+# skipped or dropped before it; a position in a commit list is not.
+done_list="$(git rev-parse --git-path rebase-merge)/done"
+picked=$(sed -nE 's/^pick ([0-9a-f]+).*/\1/p' "$done_list" | tail -n 1)
+original=$(git rev-parse -q --verify "${picked:-none}^{commit}") ||
+  { echo 'review: cannot find the source of this replay' >&2; exit 1; }
+identity() { git log -1 --format='%an%n%ae%n%at%n%B' "$1"; }
+if [ "$(identity "$original")" != "$(identity HEAD)" ]; then
+  echo "review stop: $original produced no commit; confirm $TARGET already has it" >&2
+  exit 1
+fi
 intent=$(changed_lines "$original^" "$original")
 applied=$(changed_lines HEAD^ HEAD)
 git rev-parse HEAD >> "$LEDGER"
 {
-  echo "review stop: replay $n (from $original) passed the gate; read each hunk below"
+  echo "review stop: the replay of $original passed the gate; read each hunk below"
   if diff <(printf '%s\n' "$intent") <(printf '%s\n' "$applied"); then
     echo "changed_lines matches $original, which does not prove placement"
   else
@@ -605,25 +628,33 @@ SH
 } > "$REVIEW" || exit 1
 # GATE is the repository's full commit gate, for example 'make check-fmt lint test'.
 # It runs under /bin/sh too, so it must be a command line, not a shell function.
-REPLAY_STEP="$GATE && bash $REVIEW"
+# printf %q quotes the script path, which holds whatever TMPDIR holds.
+REPLAY_STEP="$GATE && bash $(printf '%q' "$REVIEW")"
 git switch --detach "$OLD_HEAD" || exit 1
-# Every replay stops. Without --no-reschedule-failed-exec, a configured
-# rebase.rescheduleFailedExec would rerun the review and stop again forever.
-git rebase --no-reschedule-failed-exec --exec "$REPLAY_STEP" "$TARGET"
+# Every replay stops. --no-reschedule-failed-exec keeps a configured
+# rebase.rescheduleFailedExec from rerunning a stop forever; --no-update-refs
+# keeps rebase.updateRefs from moving the branch before the finish below; --onto
+# replays exactly BRANCH_BASE..OLD_HEAD, never an inherited parent series.
+git rebase --no-reschedule-failed-exec --no-update-refs \
+  --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE"
 ```
 
 Every replay is a review stop. The full gate runs over each replayed commit,
 and only if it passes does the review step record the commit in the ledger and
 stop the rebase. The stop prints the replay's hunks with their line numbers and
 the comparison between the change the replay applied and the change its source
-commit made, using the same `changed_lines` helper as the scrutiny section.
-That comparison is a hint, not a verdict: a difference is expected only where
-the target edited nearby, and a match cannot place an edit inside a run of
-identical lines longer than its context, so a matching replay can still have
-landed in the wrong place. Read each hunk at its line numbers and confirm it
-lands where its source commit intended, read the paths Weave reported as
-auto-resolved or settled by rule and the non-code and literal hunks, write the
-explanation into the operation receipt, and only then continue:
+commit made, using the same `changed_lines` helper as the scrutiny section. The
+source is the last `pick` in Git's own done list, so a commit Git skipped or
+dropped as already applied never shifts the pairing, and a pick that produced
+no commit stops as well, naming its source, so the operator confirms the target
+already holds that change. That comparison is a hint, not a verdict: a
+difference is expected only where the target edited nearby, and a match cannot
+place an edit inside a run of identical lines longer than its context, so a
+matching replay can still have landed in the wrong place. Read each hunk at its
+line numbers and confirm it lands where its source commit intended, read the
+paths Weave reported as auto-resolved or settled by rule and the non-code and
+literal hunks, write the explanation into the operation receipt, and only then
+continue:
 
 ```bash
 # At a review stop, only after the read is recorded. Repeat any -c overrides the
@@ -704,9 +735,8 @@ event capture:
 
 ```bash
 WEAVE_STDERR=$(mktemp -t weave-rebase.stderr.XXXXXX) || exit 1
-env WEAVE_EVENT=1 git rebase --no-reschedule-failed-exec \
-  --exec "$REPLAY_STEP" \
-  "$TARGET" 2>"$WEAVE_STDERR"
+env WEAVE_EVENT=1 git rebase --no-reschedule-failed-exec --no-update-refs \
+  --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE" 2>"$WEAVE_STDERR"
 REBASE_STATUS=$?
 cat -- "$WEAVE_STDERR" >&2
 if [ ! -s "$WEAVE_STDERR" ] && [ "$REBASE_STATUS" -ne 0 ]; then
@@ -1150,7 +1180,8 @@ git reset --hard "$OLD_HEAD"
 git -c merge.conflictStyle=zdiff3 \
     -c merge.weave.driver='git merge-file --zdiff3 --marker-size=%L %A %O %B' \
     -c merge.weave.recursive=text \
-    rebase --no-reschedule-failed-exec --exec "$REPLAY_STEP" "$TARGET"
+    rebase --no-reschedule-failed-exec --no-update-refs \
+    --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE"
 
 # An --onto replay keeps its recorded boundaries and its guard; untrusted
 # commits run the whole retry in an isolated checkout:

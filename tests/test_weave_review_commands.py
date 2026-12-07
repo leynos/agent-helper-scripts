@@ -192,3 +192,23 @@ def test_staged_gate_sees_the_staged_bytes_not_the_working_tree(
     assert len(_git(repository, "worktree", "list").splitlines()) == 1, (
         "the throwaway worktree must be removed"
     )
+
+
+def test_staged_gate_rejects_and_keeps_tracked_changes_the_gate_makes(
+    repository: Path, tmp_path: Path
+) -> None:
+    """A gate that regenerates a tracked file fails, and its change is preserved."""
+    (repository / "a.txt").write_text("staged\n", encoding="utf-8")
+    _git(repository, "add", "a.txt")
+    (repository / "b.txt").write_text("operator work\n", encoding="utf-8")
+    env = minimal_env() | {"GATE": "echo regenerated > a.txt", "TMPDIR": str(tmp_path)}
+
+    result = run_bash(repository, _documented_staged_gate(), env)
+
+    assert result.returncode != 0, "a stale staged result must not pass the gate"
+    patches = list(tmp_path.glob("weave-staged-gate.*/gate-changes.patch"))
+    assert len(patches) == 1, result.stderr
+    assert "+regenerated" in patches[0].read_text(encoding="utf-8")
+    assert str(patches[0]) in result.stderr, "the operator must be told where it is"
+    assert (repository / "b.txt").read_text(encoding="utf-8") == "operator work\n"
+    assert len(_git(repository, "worktree", "list").splitlines()) == 1

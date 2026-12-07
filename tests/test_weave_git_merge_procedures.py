@@ -1688,9 +1688,12 @@ def test_check_guard_stops_on_a_stale_rebase_head_even_with_a_clean_verdict(
     _git(repository, *UNATTENDED_PREFIX, "rebase", "main", check=False)
     source.write_text(BASE_SOURCE.replace(_ALPHA_BASE, _ALPHA_TOPIC), encoding="utf-8")
     _git(repository, "add", "example.py")
+    stale = _git(repository, "rev-parse", "REBASE_HEAD").stdout.strip()
     _git(repository, "-c", "core.editor=true", "rebase", "--continue")
     if not _ref_exists(repository, "REBASE_HEAD"):
-        pytest.skip("this Git removes REBASE_HEAD when a rebase completes")
+        # Some Git versions remove the ref on completion; recreate it so the
+        # stale-ref predicate is exercised on every Git, not skipped.
+        _git(repository, "update-ref", "REBASE_HEAD", stale)
 
     stopped = _run_check_guard(
         repository, _fake_weave(tmp_path / "clean", CLEAN_CHECK_TRANSCRIPT).parent

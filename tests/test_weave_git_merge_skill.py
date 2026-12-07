@@ -517,9 +517,12 @@ def test_skill_gates_a_rebase_before_the_branch_moves() -> None:
     section = section.partition("\n## ")[0].partition("\nRun a per-replay guard")[0]
     for command in (
         "git switch --detach",
-        'REPLAY_STEP="$GATE && bash $REVIEW"',
-        'git rebase --no-reschedule-failed-exec --exec "$REPLAY_STEP" "$TARGET"',
-        "review stop: replay $n",
+        'REPLAY_STEP="$GATE && bash $(printf \'%q\' "$REVIEW")"',
+        "git rebase --no-reschedule-failed-exec --no-update-refs \\\n"
+        '  --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE"',
+        'done_list="$(git rev-parse --git-path rebase-merge)/done"',
+        "review stop: the replay of $original",
+        "produced no commit",
         "git diff -U0 --no-color --no-ext-diff --no-textconv HEAD^ HEAD",
         "exit 1\nSH",
         "# At a review stop",
@@ -551,10 +554,13 @@ def test_skill_runs_every_rebase_example_through_the_review_step() -> None:
         "must all carry the review step"
     )
     guarded = re.findall(
-        r'--no-reschedule-failed-exec(?: \\\n *| )--exec "\$REPLAY_STEP"', skill
+        r"--no-reschedule-failed-exec --no-update-refs \\\n *"
+        r'--exec "\$REPLAY_STEP" --onto "\$TARGET" "\$BRANCH_BASE"',
+        skill,
     )
     assert len(guarded) == skill.count('--exec "$REPLAY_STEP"'), (
-        "a rescheduled review stop would stop again on every --continue"
+        "every review-step rebase must refuse rescheduling and ref updates, and "
+        "replay exactly BRANCH_BASE..OLD_HEAD"
     )
 
 
@@ -671,7 +677,8 @@ def test_skill_keeps_operation_specific_global_fallbacks() -> None:
         "git rebase --abort",
         "git -c merge.conflictStyle=zdiff3 \\\n"
         f"    {driver_override} \\\n"
-        '    rebase --no-reschedule-failed-exec --exec "$REPLAY_STEP" "$TARGET"',
+        "    rebase --no-reschedule-failed-exec --no-update-refs \\\n"
+        '    --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE"',
         "git merge --abort",
         f"git {driver_override} \\\n    merge <same-original-arguments>",
         "git cherry-pick --abort",
