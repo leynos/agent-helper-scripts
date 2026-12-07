@@ -1452,20 +1452,23 @@ moves" procedure, executed by `tests/test_weave_gated_rebase.py`), and
 executable gate steps for untrusted changes run in an isolated, credential-free
 checkout. The review helper `changed_lines` is extracted from `SKILL.md` and
 executed by `tests/test_weave_review_commands.py`; both test modules share
-`tests/weave_review_support.py`. Every replay stops, not only one whose
-`changed_lines` output differs from its source commit, because a match cannot
-place an edit inside a long run of identical lines; the stop prints the
-replay's hunks with their line numbers for that read, and every rebase example
-in the skill carries the same review step with `--no-reschedule-failed-exec`,
-so a configured rescheduling cannot rerun a stop forever. Git runs each
-`--exec` step through `/bin/sh`, and where that is dash, as on the Ubuntu CI
-runner, exported bash functions are dropped, so the review script embeds the
-helper's definition instead of relying on `export -f`. The gated-rebase tests
-therefore run from a minimal environment holding only `PATH`, `HOME`, and fixed
-Git identity and configuration, with a `bash` shim first on `PATH` that discards
-`BASH_FUNC_*` variables; a step that leans on the caller's shell fails locally
-as it does in CI, even where `/bin/sh` is bash. The skill tests assert these
-requirements, so reword them only with the tests.
+`tests/weave_review_support.py`. The staged-content gate runs in a throwaway
+linked worktree on a temporary commit of the index, and
+`tests/test_weave_review_commands.py` checks that it sees the clean-filtered
+staged bytes while leaving unstaged edits and the index untouched. Every replay
+stops, not only one whose `changed_lines` output differs from its source
+commit, because a match cannot place an edit inside a long run of identical
+lines; the stop prints the replay's hunks with their line numbers for that
+read, and every rebase example in the skill carries the same review step with
+`--no-reschedule-failed-exec`, so a configured rescheduling cannot rerun a stop
+forever. Git runs each `--exec` step through `/bin/sh`, and where that is dash,
+as on the Ubuntu CI runner, exported bash functions are dropped, so the review
+script embeds the helper's definition instead of relying on `export -f`. The
+gated-rebase tests therefore run from a minimal environment holding only `PATH`,
+`HOME`, and fixed Git identity and configuration, with a `bash` shim first on
+`PATH` that discards `BASH_FUNC_*` variables; a step that leans on the caller's
+shell fails locally as it does in CI, even where `/bin/sh` is bash. The skill
+tests assert these requirements, so reword them only with the tests.
 
 ### Read-only primary checkout
 

@@ -516,6 +516,36 @@ gate over exactly that staged content, then continue the Git operation. Restage
 and rerun the gate after any further edit. A Weave-resolved result that has not
 passed the gate is not ready to commit, continue, or push.
 
+Run that gate in a throwaway linked worktree checked out from a temporary
+commit of the index, never in the operator's working tree:
+
+```bash
+# write-tree fails while any path is unmerged, so an unresolved index never gates.
+STAGED_TREE=$(git write-tree) || exit 1
+STAGED_COMMIT=$(git commit-tree -p HEAD -m 'weave: staged result under gate' \
+  "$STAGED_TREE") || exit 1
+GATE_DIR=$(mktemp -d -t weave-staged-gate.XXXXXX) || exit 1
+git worktree add --quiet --detach "$GATE_DIR/tree" "$STAGED_COMMIT" || exit 1
+(cd "$GATE_DIR/tree" && sh -c "$GATE")
+GATE_STATUS=$?
+git worktree remove --force "$GATE_DIR/tree" && rmdir "$GATE_DIR"
+[ "$GATE_STATUS" -eq 0 ] || { echo 'gate: the staged result failed' >&2; exit 1; }
+```
+
+The index already holds the clean-filtered blobs Git will record, and the
+worktree checks them out through the normal smudge path, so the gate sees what
+any later checkout of the commit will see, not the operator's unstaged edits.
+Nothing in the operator's index or working tree is read or rewritten. That is
+why the procedure does not use
+`git stash push --keep-index --include-untracked`: it rewrites the working
+tree, and restoring it can conflict, or lose untracked files, exactly when a
+gate failure needs attention. Nor does it use `git checkout-index --prefix`,
+which gives the gate a tree with no repository for tools that call Git. The
+temporary commit is unreferenced, and Git collects it like any other
+unreachable object. The worktree holds no untracked or ignored files, so build
+caches start cold. For untrusted changes, run this in the isolated checkout as
+well.
+
 ## Guard every replayed commit
 
 A cleanly returned but corrupted early replay becomes an input to later

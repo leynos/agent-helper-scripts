@@ -8,6 +8,7 @@ text-conversion command on repository content.
 
 from __future__ import annotations
 
+import re
 import stat
 import typing as typ
 
@@ -15,7 +16,7 @@ import pytest
 from weave_review_support import changed_lines as _changed_lines
 from weave_review_support import commit as _commit
 from weave_review_support import git as _git
-from weave_review_support import init_repository
+from weave_review_support import SKILL_PATH, init_repository, minimal_env, run_bash
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -151,4 +152,43 @@ def test_changed_lines_cannot_place_an_edit_in_a_long_identical_run(
 
     assert outputs[0].stdout == outputs[1].stdout, (
         "the skill documents that matching output does not prove placement"
+    )
+
+
+def _documented_staged_gate() -> str:
+    """Extract the skill's gate-exactly-the-staged-content block."""
+    blocks = [
+        block
+        for block in re.findall(r"```bash\n(.*?)```", SKILL_PATH.read_text(), re.S)
+        if "STAGED_TREE=" in block
+    ]
+    assert len(blocks) == 1, "the skill must document one staged-content gate"
+    return blocks[0]
+
+
+def test_staged_gate_sees_the_staged_bytes_not_the_working_tree(
+    repository: Path, tmp_path: Path
+) -> None:
+    """The gate reads the recorded, filtered bytes; unstaged work is untouched."""
+    _git(repository, "config", "filter.upper.clean", "tr a-z A-Z")
+    _git(repository, "config", "filter.upper.smudge", "cat")
+    (repository / ".gitattributes").write_text("*.txt filter=upper\n", encoding="utf-8")
+    _commit(repository, "filter")
+    (repository / "a.txt").write_text("staged\n", encoding="utf-8")
+    _git(repository, "add", "a.txt")
+    (repository / "a.txt").write_text("unstaged\n", encoding="utf-8")
+    index_before = _git(repository, "ls-files", "-s")
+    seen = tmp_path / "seen"
+    env = minimal_env() | {"GATE": f"cat a.txt > {seen}", "TMPDIR": str(tmp_path)}
+
+    result = run_bash(repository, _documented_staged_gate(), env)
+
+    assert result.returncode == 0, result.stderr
+    assert seen.read_text(encoding="utf-8") == "STAGED\n", (
+        "the gate must see the clean-filtered bytes Git will record"
+    )
+    assert (repository / "a.txt").read_text(encoding="utf-8") == "unstaged\n"
+    assert _git(repository, "ls-files", "-s") == index_before
+    assert len(_git(repository, "worktree", "list").splitlines()) == 1, (
+        "the throwaway worktree must be removed"
     )
