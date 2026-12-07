@@ -1037,6 +1037,70 @@ def test_confirmation_state_reports_a_conflict() -> None:
     )
 
 
+def test_confirmation_state_reports_conflict_before_state() -> None:
+    """A persisted conflict is reported before pending or unavailable."""
+    for confirmation in (review_index.PENDING, review_index.UNAVAILABLE):
+        finding = review_index.Finding(
+            SOURCE, confirmation=confirmation, conflicted=True
+        )
+        assert (
+            review_index.confirmation_state(
+                finding, review_index.Candidate(BASE, HEAD)
+            )
+            == review_index.CONFLICTED
+        )
+
+
+def test_unavailable_index_does_not_restore_an_old_confirmation(
+    tmp_path: Path,
+) -> None:
+    """An old handoff cannot restore a confirmation over `unavailable`."""
+    pages_path = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(
+            7, rows=(_row(confirmation="unavailable"),)
+        ).body}]],
+    )
+    findings_path = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            }
+        ],
+    )
+    rebuilt = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(pages_path),
+    )
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    result = json.loads(rebuilt.stdout)
+    finding = result["findings"][0]
+    assert finding["confirmation"] == review_index.UNAVAILABLE
+    assert finding["github_confirmation"] == CONFIRMATION
+    assert finding["conflicted"] is True
+    confirmation = _run_helper(
+        "confirmation",
+        "--base",
+        BASE,
+        "--head",
+        HEAD,
+        stdin=rebuilt.stdout,
+    )
+    assert confirmation.returncode == 0, confirmation.stderr
+    assert json.loads(confirmation.stdout)[0]["state"] == (
+        review_index.CONFLICTED
+    )
+
+
 def test_confirmation_state_honours_a_persisted_conflict() -> None:
     """A conflict flag keeps the state conflicted even when pairs now match."""
     finding = review_index.Finding(

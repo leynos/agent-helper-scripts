@@ -433,18 +433,23 @@ def merge_findings(
             positions[finding.key] = len(merged)
             merged.append(finding)
             continue
-        adopted = row.confirmation == UNAVAILABLE and _bound(finding)
+        if row.confirmation == UNAVAILABLE and _bound(finding):
+            conflicts.append(
+                f"{finding.source} {finding.label}: published confirmation"
+                f" unavailable but supplied {finding.confirmation}"
+                f" {_candidate_text(finding.confirmed_candidate)}"
+            )
+            conflicted = True
         supplied_confirmation = ""
         supplied_candidate = None
-        if not adopted and _bound(finding) and (
+        if _bound(finding) and (
             finding.confirmation != row.confirmation
             or finding.confirmed_candidate != row.confirmed_candidate
         ):
             supplied_confirmation = finding.confirmation
             supplied_candidate = finding.confirmed_candidate
         elif (
-            not adopted
-            and not _bound(finding)
+            not _bound(finding)
             and finding.confirmation.startswith("http")
         ):
             supplied_confirmation = finding.confirmation
@@ -519,14 +524,8 @@ def merge_findings(
             replace(
                 row,
                 evidence=row.evidence or finding.evidence,
-                confirmation=(
-                    finding.confirmation if adopted else row.confirmation
-                ),
-                confirmed_candidate=(
-                    finding.confirmed_candidate
-                    if adopted
-                    else row.confirmed_candidate
-                ),
+                confirmation=row.confirmation,
+                confirmed_candidate=row.confirmed_candidate,
                 request=row.request or finding.request,
                 github_evidence=github_evidence,
                 github_confirmation=aux_confirmation,
@@ -619,11 +618,11 @@ def confirmation_state(finding: Finding, candidate: Candidate) -> str:
         ``stale`` when it covered another pair; otherwise the recorded
         ``pending`` or ``unavailable`` state.
     """
+    if finding.conflicted:
+        return CONFLICTED
     state = _confirmation_state_text(finding.confirmation)
     if state is not None:
         return state
-    if finding.conflicted:
-        return CONFLICTED
     if (
         finding.github_confirmation or finding.github_confirmed_candidate
     ) and (
