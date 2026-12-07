@@ -39,6 +39,14 @@ def documented_helper() -> str:
     return match.group(0)
 
 
+def documented_block(marker: str) -> str:
+    """Return the one bash block anywhere in the skill that contains `marker`."""
+    text = SKILL_PATH.read_text(encoding="utf-8")
+    blocks = [b for b in re.findall(r"```bash\n(.*?)```", text, re.S) if marker in b]
+    assert len(blocks) == 1, f"the skill must have one block containing {marker!r}"
+    return blocks[0]
+
+
 def _gated_rebase_block(marker: str) -> str:
     """Return the one gated-rebase code block that contains `marker`."""
     text = SKILL_PATH.read_text(encoding="utf-8")

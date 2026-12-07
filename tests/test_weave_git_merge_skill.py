@@ -587,7 +587,7 @@ def test_skill_requires_exclusive_worktree_ownership_and_location_checks() -> No
 
 
 def test_skill_scrutinizes_non_code_content_and_constants() -> None:
-    """The mandatory review names its categories and gives runnable commands."""
+    """The mandatory review names its categories and hands over to the gate."""
     _, skill = _skill_frontmatter()
     prose = _prose(skill)
 
@@ -605,15 +605,7 @@ def test_skill_scrutinizes_non_code_content_and_constants() -> None:
         "enum values",
     ):
         assert category in section_prose, f"the review must name {category!r}"
-    for command in (
-        "git diff -U3 --no-color --no-ext-diff --no-textconv",
-        "git range-diff --creation-factor=999",
-        'changed_lines "$BRANCH_BASE" "$OLD_HEAD" > "$INTENT" || exit 1',
-        'changed_lines --cached "$OLD_HEAD" > "$APPLIED" || exit 1',
-        "grep -zEv",
-        "xargs -0 printf '%q\\n'",
-    ):
-        assert command in section, f"the review must show {command!r}"
+    # The commands themselves are executed in tests/test_weave_scrutiny_commands.py.
     assert "full commit gate" in section_prose, (
         "the review must hand over to the full gate rather than replace it"
     )

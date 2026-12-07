@@ -1381,10 +1381,12 @@ def _fake_weave(directory: Path, transcript: str, exit_code: int = 0) -> Path:
     return script
 
 
-def _run_check_guard(repository: Path, fake_bin: Path) -> subprocess.CompletedProcess[str]:
+def _run_check_guard(
+    repository: Path, fake_bin: Path, script: str = CHECK_GUARD_SCRIPT
+) -> subprocess.CompletedProcess[str]:
     """Run the transcribed `weave check` wrapper with `fake_bin` first on PATH."""
     return subprocess.run(  # noqa: S603 - fixed interpreter and script.
-        ["/bin/bash", "-c", CHECK_GUARD_SCRIPT],
+        ["/bin/bash", "-c", script],
         cwd=repository,
         text=True,
         capture_output=True,
@@ -1694,6 +1696,10 @@ def test_check_guard_stops_on_a_stale_rebase_head_even_with_a_clean_verdict(
         # Some Git versions remove the ref on completion; recreate it so the
         # stale-ref predicate is exercised on every Git, not skipped.
         _git(repository, "update-ref", "REBASE_HEAD", stale)
+    assert _ref_exists(repository, "REBASE_HEAD"), "the fixture needs a stale ref"
+    assert not (repository / ".git" / "rebase-merge").exists(), (
+        "the fixture needs the rebase to have completed"
+    )
 
     stopped = _run_check_guard(
         repository, _fake_weave(tmp_path / "clean", CLEAN_CHECK_TRANSCRIPT).parent
@@ -1729,18 +1735,81 @@ def test_check_guard_discards_a_verdict_when_the_state_moves(
     )
 
 
-def test_check_guard_captures_the_fingerprint_before_any_scope_decision() -> None:
-    """The baseline must precede the stale-ref and scope checks it protects."""
-    baseline = CHECK_GUARD_SCRIPT.index("STATE_BEFORE=$(weave_state)")
-    assert baseline < CHECK_GUARD_SCRIPT.index("stale REBASE_HEAD"), (
-        "a rebase finishing before the baseline would make a stale scope the baseline"
+BASELINE_LINE = "STATE_BEFORE=$(weave_state) || exit 1\n"
+
+
+def _finishing_git(directory: Path) -> Path:
+    """Install a `git` that completes the rebase as the baseline starts.
+
+    The first `git rev-parse HEAD` is the fingerprint's opening command, so the
+    rebase finishes, leaving its `REBASE_HEAD`, just as the baseline is taken.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    marker = directory / "fired"
+    shim = directory / "git"
+    shim.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$*" = "rev-parse HEAD" ] && [ ! -e {shlex.quote(str(marker))} ]; then\n'
+        f"  : > {shlex.quote(str(marker))}\n"
+        f"  saved=$({shlex.quote(str(GIT))} rev-parse REBASE_HEAD)\n"
+        f"  {shlex.quote(str(GIT))} -c core.editor=true rebase --continue >/dev/null 2>&1\n"
+        f'  {shlex.quote(str(GIT))} update-ref REBASE_HEAD "$saved"\n'
+        "fi\n"
+        f'exec {shlex.quote(str(GIT))} "$@"\n'
     )
-    assert baseline < CHECK_GUARD_SCRIPT.index("no operation ref"), (
-        "the scope decision must be part of what the fingerprint covers"
-    )
-    assert "echo rebase-merge" in CHECK_GUARD_SCRIPT, (
-        "the fingerprint must include rebase state directory presence"
-    )
+    shim.chmod(0o755)
+    return directory
+
+
+def _mid_rebase_with_staged_resolution(
+    diverged: tuple[Path, Path, Path],
+) -> Path:
+    """Stop a rebase on a conflict and stage its resolution; return the repo."""
+    repository, source, attributes = diverged
+    del attributes
+    _diverge_competing(repository, source)
+    _git(repository, "switch", "--quiet", "topic")
+    _git(repository, *UNATTENDED_PREFIX, "rebase", "main", check=False)
+    source.write_text(BASE_SOURCE.replace(_ALPHA_BASE, _ALPHA_TOPIC), encoding="utf-8")
+    _git(repository, "add", "example.py")
+    assert (repository / ".git" / "rebase-merge").exists(), "the rebase must be live"
+    return repository
+
+
+@pytest.mark.parametrize(
+    ("baseline_first", "accepted"),
+    [
+        pytest.param(True, False, id="documented-order"),
+        pytest.param(False, True, id="scope-decided-first"),
+    ],
+)
+def test_check_guard_takes_its_baseline_before_deciding_scope(
+    diverged: tuple[Path, Path, Path],
+    tmp_path: Path,
+    baseline_first: bool,  # noqa: FBT001 - pytest parameter.
+    accepted: bool,  # noqa: FBT001 - pytest parameter.
+) -> None:
+    """A rebase finishing as the baseline is taken cannot yield a clean verdict.
+
+    The documented order rejects it as a stale scope. Moving the baseline after
+    the scope decision, the mutation this guards against, accepts it, which
+    shows the test discriminates the order rather than restating the text.
+    """
+    repository = _mid_rebase_with_staged_resolution(diverged)
+    assert CHECK_GUARD_SCRIPT.count(BASELINE_LINE) == 1
+    script = CHECK_GUARD_SCRIPT
+    if not baseline_first:
+        moved = script.replace(BASELINE_LINE, "")
+        decided = moved.index("WEAVE_CHECK_OUT=")
+        script = moved[:decided] + BASELINE_LINE + moved[decided:]
+    fake_bin = _finishing_git(tmp_path / "bin")
+    _fake_weave(fake_bin, CLEAN_CHECK_TRANSCRIPT)
+
+    result = _run_check_guard(repository, fake_bin, script)
+
+    assert (result.returncode == 0) is accepted, result.stderr
+    if not accepted:
+        assert "stale REBASE_HEAD" in result.stderr
 
 
 def test_check_guard_discards_a_verdict_when_a_rebase_finishes_mid_run(

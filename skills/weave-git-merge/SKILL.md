@@ -897,7 +897,7 @@ after a completed rebase or commit:
 ```bash
 # Completed operation: the result against TARGET.
 git diff --name-only -z --no-textconv "$TARGET" HEAD |
-  grep -zEv '\.(rs|py|ts|tsx)$' | xargs -0 printf '%q\n'
+  grep -zEv '\.(rs|py|ts|tsx)$' | xargs -0r printf '%q\n'
 grep -E $'^[-+].*([0-9"\'`]|true|false|null|None)' "$APPLIED"
 
 # Staged merge or cherry-pick: repeat both against each parent with
