@@ -1002,8 +1002,12 @@ agent_tools_subagents:
           if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
             rate_api_reset=$(timeout 5s gh api rate_limit \
               --jq '.resources.core.reset' 2>/dev/null) || rate_api_reset=""
-            if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt "$now" ]; then
+            if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt 0 ]; then
               rate_backoff=$rate_api_reset
+              secondary_floor=$(( now + 60 ))
+              if [ "$secondary_floor" -gt "$rate_backoff" ]; then
+                rate_backoff=$secondary_floor
+              fi
             fi
           fi
           if [ "$rate_backoff" -gt "$now" ]; then
@@ -1389,7 +1393,9 @@ agent_tools_subagents:
           fi
           wait "$listen_pid" || stream_status=$?
           if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-            "$stderr_log" 2>/dev/null; then
+            "$stderr_log" 2>/dev/null \
+            && ! grep -qiE 'event streams|preview access|enablement' \
+              "$stderr_log" 2>/dev/null; then
             record_rate_limit "$stderr_log"
           fi
           if [ "$stop_reason" = none ] \
@@ -1891,6 +1897,8 @@ agent_tools_subagents:
             && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$bundle_dir/candidate.stderr" 2>/dev/null; then
             : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
+            printf 'blocked: evidence read rate limited\n' \
+              > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
           fi
           observed_sha=$(jq -r '.headSha // ""' \
             "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
@@ -1903,7 +1911,9 @@ agent_tools_subagents:
           else
             candidate_state=verified
           fi
-          if [ "$candidate_state" = verified ] && [ -n "${pr_number:-}" ]; then
+          if { [ "$candidate_state" = verified ] \
+            || [ "$candidate_state" = pr-head-synthetic-merge ]; } \
+            && [ -n "${pr_number:-}" ]; then
             base_status=0
             base_json=$(timeout 10s gh pr view "$pr_number" --repo "$repo" \
               --json baseRefOid 2>/dev/null) || base_status=$?
@@ -1911,6 +1921,9 @@ agent_tools_subagents:
               | jq -r '.baseRefOid // ""' 2>/dev/null) || base_oid=""
             if [ "$base_status" -ne 0 ] || [ "$base_oid" != "$expected_base" ]; then
               candidate_state=base-mismatch
+              printf 'superseded: base %s, expected %s\n' \
+                "$base_oid" "$expected_base" \
+                > "$bundle_dir/attempt.superseded"
             fi
           fi
           printf 'state=%s event=%s observed=%s expected=%s\n' \
@@ -2016,8 +2029,12 @@ agent_tools_subagents:
             if [ "$backoff_until" -le "$now" ] && [ -z "$retry_after" ]; then
               reset_api=$(timeout 5s gh api rate_limit \
                 --jq '.resources.core.reset' 2>/dev/null) || reset_api=""
-              if [ -n "$reset_api" ] && [ "$reset_api" -gt "$now" ]; then
+              if [ -n "$reset_api" ] && [ "$reset_api" -gt 0 ]; then
                 backoff_until=$reset_api
+                secondary_floor=$(( now + 60 ))
+                if [ "$secondary_floor" -gt "$backoff_until" ]; then
+                  backoff_until=$secondary_floor
+                fi
               fi
             fi
             if [ "$backoff_until" -gt "$now" ]; then
@@ -2097,8 +2114,12 @@ agent_tools_subagents:
           if [ "$watch_backoff" -le "$now" ] && [ -z "$watch_retry_after" ]; then
             watch_api_reset=$(timeout 5s gh api rate_limit \
               --jq '.resources.core.reset' 2>/dev/null) || watch_api_reset=""
-            if [ -n "$watch_api_reset" ] && [ "$watch_api_reset" -gt "$now" ]; then
+            if [ -n "$watch_api_reset" ] && [ "$watch_api_reset" -gt 0 ]; then
               watch_backoff=$watch_api_reset
+              watch_secondary_floor=$(( now + 60 ))
+              if [ "$watch_secondary_floor" -gt "$watch_backoff" ]; then
+                watch_backoff=$watch_secondary_floor
+              fi
             fi
           fi
           if [ "$watch_backoff" -gt "$now" ]; then
@@ -2172,7 +2193,13 @@ agent_tools_subagents:
           && [ "$(date +%s)" -ge "$live_backoff" ]; then
           rm -f "$deferred_file"
         fi
-        if [ -f "$deferred_file" ]; then
+        live_deferred=0
+        if [ -f "$status_state_dir/status-check.blocked" ] \
+          || [ "$(date +%s)" -lt "$(cat "$status_state_dir/status-check.backoff" \
+            2>/dev/null || echo 0)" ]; then
+          live_deferred=1
+        fi
+        if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
           {
             printf 'snapshot deferred: '
             cat "$deferred_file" 2>/dev/null || true
@@ -2219,7 +2246,13 @@ agent_tools_subagents:
           && [ "$(date +%s)" -ge "$live_backoff" ]; then
           rm -f "$deferred_file"
         fi
-        if [ -f "$deferred_file" ]; then
+        live_deferred=0
+        if [ -f "$state_dir/status-check.blocked" ] \
+          || [ "$(date +%s)" -lt "$(cat "$state_dir/status-check.backoff" \
+            2>/dev/null || echo 0)" ]; then
+          live_deferred=1
+        fi
+        if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
           {
             printf 'recheck deferred: '
             cat "$deferred_file" 2>/dev/null || true
@@ -2229,10 +2262,26 @@ agent_tools_subagents:
             --json attempt,status,conclusion,headSha \
             > "$bundle_dir/recheck.json" 2> "$bundle_dir/recheck.stderr" \
             || recheck_status=$?
+          if [ -n "${pr_number:-}" ]; then
+            recheck_base_status=0
+            recheck_base_json=$(timeout 10s gh pr view "$pr_number" \
+              --repo "$repo" --json baseRefOid 2>/dev/null) \
+              || recheck_base_status=$?
+            recheck_base=$(printf '%s' "$recheck_base_json" \
+              | jq -r '.baseRefOid // ""' 2>/dev/null) || recheck_base=""
+            if [ "$recheck_base_status" -ne 0 ] \
+              || [ "$recheck_base" != "$expected_base" ]; then
+              printf 'superseded: base %s, expected %s\n' \
+                "$recheck_base" "$expected_base" \
+                > "$bundle_dir/attempt.superseded"
+            fi
+          fi
           if [ "$recheck_status" -ne 0 ] \
             && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$bundle_dir/recheck.stderr" 2>/dev/null; then
             : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
+            printf 'blocked: evidence read rate limited\n' \
+              > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
           fi
           latest_attempt=$(jq -r '.attempt // 0' \
             "$bundle_dir/recheck.json" 2>/dev/null) || latest_attempt=0
@@ -2289,7 +2338,13 @@ agent_tools_subagents:
           2>/dev/null) || run_status=unknown
         run_conclusion=$(jq -r '.conclusion // "unknown"' \
           "$bundle_dir/run.json" 2>/dev/null) || run_conclusion=unknown
-        if [ -f "$deferred_file" ]; then
+        live_deferred=0
+        if [ -f "$state_dir/status-check.blocked" ] \
+          || [ "$(date +%s)" -lt "$(cat "$state_dir/status-check.backoff" \
+            2>/dev/null || echo 0)" ]; then
+          live_deferred=1
+        fi
+        if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
           {
             printf 'failure-log retrieval deferred: '
             cat "$deferred_file" 2>/dev/null || true
@@ -2303,6 +2358,8 @@ agent_tools_subagents:
             && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$bundle_dir/failed-log.stderr" 2>/dev/null; then
             : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
+            printf 'blocked: evidence read rate limited\n' \
+              > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
           fi
         else
           printf 'no failed-step log: status=%s conclusion=%s\n' \

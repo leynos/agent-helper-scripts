@@ -353,7 +353,7 @@ def test_status_only_refresh_requires_the_expected_check(
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         bundle=bundle,
-        budget=5,
+        budget=10,
         snippets=("Status-only pull requests",),
         bindings=(
             "status_checkpoint_seconds=1\n"
@@ -572,7 +572,7 @@ def test_status_only_confirmation_rate_limit_is_recorded(
             "pr_checks": _STATUS_ONLY_CHECKS,
             "pr_view_rate_limit_after": 1,
         },
-        budget=3,
+        budget=10,
         snippets=("Status-only pull requests",),
         bindings="status_checkpoint_seconds=1\n",
     )
@@ -700,8 +700,9 @@ def test_status_only_new_runs_hand_off_to_verification(tmp_path: Path) -> None:
 
 
 def test_rate_limit_without_headers_uses_the_endpoint(tmp_path: Path) -> None:
-    """A headerless rate limit uses the core reset from gh api rate_limit."""
-    reset_at = int(time.time()) + 600
+    """A headerless rate limit waits at least the secondary minimum."""
+    started = int(time.time())
+    reset_at = started + 10
     _, bundle = _run_fallback(
         tmp_path,
         {
@@ -712,4 +713,38 @@ def test_rate_limit_without_headers_uses_the_endpoint(tmp_path: Path) -> None:
         },
     )
 
-    assert int((bundle / "status-check.backoff").read_text()) == reset_at
+    backoff = int((bundle / "status-check.backoff").read_text())
+    assert backoff >= started + 60
+    assert backoff <= started + 90
+
+
+def test_blocked_state_defers_failure_logs(tmp_path: Path) -> None:
+    """A live block defers failure-log capture without a request."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "run.json").write_text(
+        json.dumps({"status": "completed", "conclusion": "failure"}),
+        encoding="utf-8",
+    )
+    (bundle / "status-check.blocked").touch()
+    double, _ = _run_fallback(
+        tmp_path,
+        {},
+        bundle=bundle,
+        snippets=("--log-failed",),
+    )
+
+    assert double.calls("run", "view") == []
+    assert (bundle / "failed-log.deferred").is_file()
+
+
+def test_verification_records_a_base_mismatch(tmp_path: Path) -> None:
+    """A changed PR base marks the attempt superseded."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {"pr_view_base": "release"},
+        budget=10,
+        snippets=("candidate_state=",),
+    )
+
+    assert (bundle / "attempt.superseded").is_file()

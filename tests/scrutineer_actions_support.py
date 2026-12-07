@@ -135,6 +135,7 @@ class GhDoubleOptions:
     pr_view_exit: int = 0
     pr_view_stderr: str = ""
     pr_view_delay: float = 0.0
+    pr_view_base: str | None = None
     pr_view_rate_limit_after: int | None = None
     pr_view_exit_sequence: list[int] | None = None
     pr_view_omit_base_after: int | None = None
@@ -241,6 +242,7 @@ class GhDouble:
         self.pr_view_exit = settings.pr_view_exit
         self.pr_view_stderr = settings.pr_view_stderr
         self.pr_view_delay = settings.pr_view_delay
+        self.pr_view_base = settings.pr_view_base
         self.pr_view_rate_limit_after = settings.pr_view_rate_limit_after
         self.pr_view_exit_sequence = settings.pr_view_exit_sequence
         self.pr_view_omit_base_after = settings.pr_view_omit_base_after
@@ -430,7 +432,7 @@ class GhDouble:
                 "number": int(self.assignment.pr_number),
                 "headRefOid": self._next_view_head(),
                 "baseRefName": self.assignment.base_ref,
-                "baseRefOid": self.assignment.base_ref,
+                "baseRefOid": self.pr_view_base or self.assignment.base_ref,
                 "url": self._pr_url(),
                 "statusCheckRollup": list(self._next_status_rollup()),
             }

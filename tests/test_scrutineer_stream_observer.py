@@ -186,6 +186,10 @@ case "$1 $2" in
       printf 'event stream failed\\n' >&2
       exit 1
     fi
+    if [ "${FAKE_PREVIEW_DENIED:-0}" = 1 ]; then
+      printf 'HTTP 403: Event Streams preview access required\\n' >&2
+      exit 1
+    fi
     if [ "${FAKE_LISTEN_EXIT:-0}" -ne 0 ]; then
       printf '%s\\n' "${FAKE_NOTICE:-}" >&2
       exit "$FAKE_LISTEN_EXIT"
@@ -230,6 +234,7 @@ class ObserverOptions:
     url_fail: bool = False
     url_rate_limit: bool = False
     confirm_rate_limit: bool = False
+    preview_denied: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -303,6 +308,7 @@ def _environment(
             "FAKE_CONFIRM_RATE_LIMIT": (
                 "1" if options.confirm_rate_limit else "0"
             ),
+            "FAKE_PREVIEW_DENIED": "1" if options.preview_denied else "0",
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
             "STATUS_CHECKPOINT": str(options.status_checkpoint),
@@ -754,3 +760,12 @@ def test_partial_checks_table_cannot_terminal_on_a_pending_rollup(
     assert "pass" in (call / "reconcile-0.tsv").read_text()
     assert "IN_PROGRESS" in (call / "confirm-0.json").read_text()
     assert "COMPLETED" in (call / "confirm-1.json").read_text()
+
+
+def test_preview_denial_does_not_create_a_rate_limit_block(tmp_path: Path) -> None:
+    """A 403 naming preview enablement is not a rate limit."""
+    outcome = _run_observer(tmp_path, ObserverOptions(preview_denied=True))
+
+    _assert_stop(tmp_path, outcome, reason="none", terminated=False)
+    assert not (outcome.bundle / "status-check.backoff").exists()
+    assert not (outcome.bundle / "status-check.blocked").exists()
