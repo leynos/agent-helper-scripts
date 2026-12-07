@@ -281,7 +281,7 @@ def test_unrecognized_confirmation_becomes_unavailable_with_a_note(
     ).body
     finding = review_index.parse_index_table(body)[0]
     assert finding.confirmation == review_index.UNAVAILABLE
-    assert finding.confirmation_note.startswith("confirmed:")
+    assert finding.confirmation_notes[0].startswith("confirmed:")
     pages_path = _write(
         tmp_path, "pages.json", [[{"id": 7, "body": body}]]
     )
@@ -289,7 +289,7 @@ def test_unrecognized_confirmation_becomes_unavailable_with_a_note(
     assert rebuilt.returncode == 0, rebuilt.stderr
     result = json.loads(rebuilt.stdout)
     assert result["findings"][0]["confirmation"] == review_index.UNAVAILABLE
-    assert result["findings"][0]["confirmation_note"].startswith("confirmed:")
+    assert result["findings"][0]["confirmation_notes"][0].startswith("confirmed:")
     confirmation = _run_helper(
         "confirmation",
         "--base",
@@ -377,18 +377,18 @@ def test_confirmation_note_preserves_literal_pipes() -> None:
     """A literal pipe in a note is not a note separator."""
     index = _index(7, rows=(_row(confirmation="one \\| one"),))
     finding = review_index.parse_index_table(index.body)[0]
-    assert finding.confirmation_note == "one | one"
+    assert finding.confirmation_notes == ("one | one",)
     github = (
         review_index.Finding(
             SOURCE,
             confirmation=review_index.UNAVAILABLE,
-            confirmation_note="handoff note",
+            confirmation_notes=("handoff note",),
         ),
     )
     first = review_index.rebuild_ledger(_found(index), (), (), github)
-    note = first.findings[0].confirmation_note
-    assert "one | one" in note
-    assert "handoff note" in note
+    notes = first.findings[0].confirmation_notes
+    assert "one | one" in notes
+    assert "handoff note" in notes
     second = review_index.rebuild_ledger(
         _found(index),
         (),
@@ -396,10 +396,10 @@ def test_confirmation_note_preserves_literal_pipes() -> None:
         (review_index.Finding(
             SOURCE,
             confirmation=review_index.UNAVAILABLE,
-            confirmation_note=note,
+            confirmation_notes=notes,
         ),),
     )
-    assert second.findings[0].confirmation_note == note
+    assert second.findings[0].confirmation_notes == notes
 
 
 def test_fence_content_after_an_inner_delimiter_is_ignored() -> None:
@@ -434,7 +434,7 @@ def test_differing_notes_are_stable_across_handoffs(tmp_path: Path) -> None:
             {
                 "source": SOURCE,
                 "confirmation": review_index.UNAVAILABLE,
-                "confirmation_note": "handoff note",
+                "confirmation_notes": ["handoff note"],
             }
         ],
     )
@@ -448,7 +448,7 @@ def test_differing_notes_are_stable_across_handoffs(tmp_path: Path) -> None:
     )
     assert first.returncode == 0, first.stderr
     result = json.loads(first.stdout)
-    assert "handoff note" in result["findings"][0]["confirmation_note"]
+    assert "handoff note" in result["findings"][0]["confirmation_notes"]
     handoff = _write(tmp_path, "handoff.json", result)
     second = _run_helper(
         "rebuild",
@@ -484,13 +484,13 @@ def test_differing_confirmation_notes_are_preserved() -> None:
         review_index.Finding(
             SOURCE,
             confirmation=review_index.UNAVAILABLE,
-            confirmation_note="handoff note",
+            confirmation_notes=("handoff note",),
         ),
     )
     ledger = review_index.rebuild_ledger(_found(index), (), (), github)
     finding = ledger.findings[0]
-    assert "confirmed:" in finding.confirmation_note
-    assert "handoff note" in finding.confirmation_note
+    assert any("confirmed:" in note for note in finding.confirmation_notes)
+    assert "handoff note" in finding.confirmation_notes
     assert any(
         "differing confirmation notes" in conflict
         for conflict in ledger.conflicts
@@ -511,8 +511,8 @@ def test_confirmation_note_survives_an_index_change(tmp_path: Path) -> None:
     first = _run_helper("rebuild", "--pr", "326", str(first_pages))
     assert first.returncode == 0, first.stderr
     result = json.loads(first.stdout)
-    note = result["findings"][0]["confirmation_note"]
-    assert note.startswith("confirmed:")
+    notes = result["findings"][0]["confirmation_notes"]
+    assert notes[0].startswith("confirmed:")
     handoff = _write(tmp_path, "handoff.json", result)
     changed_pages = _write(
         tmp_path,
@@ -530,7 +530,7 @@ def test_confirmation_note_survives_an_index_change(tmp_path: Path) -> None:
         str(changed_pages),
     )
     assert second.returncode == 0, second.stderr
-    assert json.loads(second.stdout)["findings"][0]["confirmation_note"] == note
+    assert json.loads(second.stdout)["findings"][0]["confirmation_notes"] == notes
 
 
 def test_parse_index_table_preserves_escaped_pipes() -> None:

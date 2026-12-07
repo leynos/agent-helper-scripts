@@ -45,7 +45,6 @@ UNKNOWN = "unknown"
 
 TABLE_HEADER = ("finding", "disposition", "evidence or follow-up", "confirmation")
 _SEPARATOR = re.compile(r":?-{3,}:?")
-_NOTE_SEPARATOR = " || "
 _PR_LINE = re.compile(r"(?m)^[ \t]*PR:[ \t]*#([0-9]+)[ \t]*$")
 _CONFIRMED_FOR = re.compile(
     r"(?P<url>https?://\S+)\s+for\s+"
@@ -88,7 +87,7 @@ class Finding:
     confirmation: str = UNAVAILABLE
     confirmed_candidate: Candidate | None = None
     request: str | None = None
-    confirmation_note: str = ""
+    confirmation_notes: tuple[str, ...] = ()
     github_evidence: str = ""
     github_confirmation: str = ""
     github_confirmed_candidate: Candidate | None = None
@@ -403,7 +402,7 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
                 confirmation=confirmation_text,
                 confirmed_candidate=candidate,
                 request=request,
-                confirmation_note=note,
+                confirmation_notes=(note,) if note else (),
             )
         )
     if not seen_header:
@@ -554,23 +553,13 @@ def merge_findings(
                 f" {_candidate_text(supplied_candidate)}"
             )
             conflicted = True
-        row_notes = [
-            part.strip()
-            for part in row.confirmation_note.split(_NOTE_SEPARATOR)
-            if part.strip()
-        ]
-        new_notes = [
-            part.strip()
-            for part in finding.confirmation_note.split(_NOTE_SEPARATOR)
-            if part.strip()
-        ]
-        notes = list(dict.fromkeys([*row_notes, *new_notes]))
-        confirmation_note = _NOTE_SEPARATOR.join(notes)
+        row_notes = tuple(row.confirmation_notes)
+        new_notes = tuple(finding.confirmation_notes)
+        notes = tuple(dict.fromkeys([*row_notes, *new_notes]))
         if row_notes and new_notes and not set(row_notes).issubset(new_notes):
             conflicts.append(
                 f"{finding.source} {finding.label}: differing confirmation"
-                f" notes {row.confirmation_note!r} and"
-                f" {finding.confirmation_note!r}"
+                f" notes {row_notes!r} and {new_notes!r}"
             )
         github_evidence = "; ".join(
             dict.fromkeys(
@@ -623,7 +612,7 @@ def merge_findings(
                 confirmation=row.confirmation,
                 confirmed_candidate=row.confirmed_candidate,
                 request=row.request or finding.request,
-                confirmation_note=confirmation_note,
+                confirmation_notes=notes,
                 github_evidence=github_evidence,
                 github_confirmation=aux_confirmation,
                 github_confirmed_candidate=aux_candidate,
@@ -902,6 +891,17 @@ def _findings(payload: object) -> tuple[Finding, ...]:
             and _RESPONSE_URL.fullmatch(confirmation) is None
         ):
             raise ValueError("confirmation is not a supported response URL")
+        raw_notes = item.get("confirmation_notes", [])
+        if isinstance(raw_notes, str):
+            confirmation_notes = (raw_notes,) if raw_notes else ()
+        elif isinstance(raw_notes, list) and all(
+            isinstance(note, str) for note in raw_notes
+        ):
+            confirmation_notes = tuple(raw_notes)
+        else:
+            raise ValueError(
+                "confirmation_notes is not a JSON list of strings"
+            )
         github_confirmation = str(item.get("github_confirmation", ""))
         if (
             github_confirmation
@@ -927,7 +927,7 @@ def _findings(payload: object) -> tuple[Finding, ...]:
                 confirmation=confirmation,
                 confirmed_candidate=confirmed,
                 request=item.get("request"),
-                confirmation_note=str(item.get("confirmation_note", "")),
+                confirmation_notes=confirmation_notes,
                 github_evidence=str(item.get("github_evidence", "")),
                 github_confirmation=github_confirmation,
                 github_confirmed_candidate=supplied_candidate,
@@ -957,7 +957,7 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
                 "disposition": finding.disposition,
                 "evidence": finding.evidence,
                 "confirmation": finding.confirmation,
-                "confirmation_note": finding.confirmation_note,
+                "confirmation_notes": list(finding.confirmation_notes),
                 "request": finding.request,
                 "conflicted": finding.conflicted,
                 "github_evidence": finding.github_evidence,
