@@ -75,6 +75,8 @@ the table short.
 - When a supplied GitHub finding carries evidence or a candidate-bound response
   the index does not, preserve it beside the published state rather than
   overwriting the disposition.
+- Reject duplicate supplied finding identities and report competing request
+  links rather than producing a lossy ledger.
 - Link evidence for a rejection. For a deferral, link the maintainer's
   authorization and the follow-up issue, and ensure that issue links the
   original finding. Apply the existing readiness and merge rules.

@@ -158,6 +158,12 @@ RULE_CITATIONS = {
         " response the index does not, preserve it beside the published state"
         " rather than overwriting the disposition.",
     ),
+    "duplicate-reject": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "Reject duplicate supplied finding identities and report competing"
+        " request links rather than producing a lossy ledger.",
+    ),
     "pending-request-link": RuleCitation(
         "index",
         "Maintain the published index",

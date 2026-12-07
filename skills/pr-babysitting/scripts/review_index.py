@@ -385,13 +385,12 @@ def _bound(finding: Finding) -> bool:
     )
 
 
-def _auxiliary(record: Finding) -> tuple[str, Candidate | None]:
-    """Return a record's auxiliary confirmation and candidate as one pair."""
-    if record.github_confirmation:
-        return record.github_confirmation, record.github_confirmed_candidate
-    if _bound(record):
-        return record.confirmation, record.confirmed_candidate
-    return "", None
+def _reject_duplicate(finding: Finding) -> None:
+    """Reject a repeated supplied identity before a lossy merge can occur."""
+    raise ValueError(
+        f"duplicate supplied finding identity for"
+        f" {finding.source} {finding.label}; reconcile before recovery"
+    )
 
 
 def merge_findings(
@@ -425,50 +424,7 @@ def merge_findings(
     positions: dict[tuple[str, str], int] = {}
     for finding in github_findings:
         if finding.key in positions:
-            position = positions[finding.key]
-            existing = merged[position]
-            github_evidence = "; ".join(
-                dict.fromkeys(
-                    value
-                    for value in (
-                        existing.github_evidence,
-                        finding.evidence,
-                        finding.github_evidence,
-                    )
-                    if value
-                )
-            )
-            existing_confirmation, existing_candidate = _auxiliary(existing)
-            new_confirmation, new_candidate = _auxiliary(finding)
-            if existing_confirmation:
-                retained_confirmation = existing_confirmation
-                retained_candidate = existing_candidate
-            else:
-                retained_confirmation = new_confirmation
-                retained_candidate = new_candidate
-            merged[position] = replace(
-                existing,
-                github_evidence=github_evidence,
-                request=existing.request or finding.request,
-                github_confirmation=retained_confirmation,
-                github_confirmed_candidate=retained_candidate,
-            )
-            conflicts.append(
-                f"{finding.source} {finding.label}: duplicate supplied"
-                f" finding identity; evidence {github_evidence or 'none'};"
-                f" disposition {finding.disposition or 'none'};"
-                f" existing disposition {existing.disposition or 'none'};"
-                f" confirmation {finding.confirmation or 'none'}"
-                f" {_candidate_text(finding.confirmed_candidate)};"
-                f" supplied confirmation"
-                f" {new_confirmation or 'none'}"
-                f" {_candidate_text(new_candidate)};"
-                f" existing supplied confirmation"
-                f" {existing_confirmation or 'none'}"
-                f" {_candidate_text(existing_candidate)};"
-                f" request {finding.request or 'none'}"
-            )
-            continue
+            _reject_duplicate(finding)
         row = rows.pop(finding.key, None)
         if row is None:
             positions[finding.key] = len(merged)
@@ -508,6 +464,15 @@ def merge_findings(
                 if value
             )
         )
+        if (
+            row.request
+            and finding.request
+            and row.request != finding.request
+        ):
+            conflicts.append(
+                f"{finding.source} {finding.label}: competing request links"
+                f" {row.request} and {finding.request}"
+            )
         positions[finding.key] = len(merged)
         merged.append(
             replace(

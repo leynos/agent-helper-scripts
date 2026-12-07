@@ -940,55 +940,19 @@ def test_cli_rejects_an_unsupported_response_url(
     assert "not a supported response URL" in done.stderr
 
 
-def test_merge_reports_duplicate_supplied_identities() -> None:
-    """Two supplied records for one identity are reconciled with a conflict."""
+def test_merge_rejects_duplicate_supplied_identities() -> None:
+    """A repeated supplied identity fails before a lossy merge."""
     index = _index(7, rows=(_row(),))
     github = (
         review_index.Finding(SOURCE, evidence="one"),
         review_index.Finding(SOURCE, evidence="two"),
     )
-    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
-    assert len(ledger.findings) == 1
-    assert "one" in ledger.findings[0].github_evidence
-    assert "two" in ledger.findings[0].github_evidence
-    assert any(
-        "duplicate supplied finding identity" in conflict
-        for conflict in ledger.conflicts
-    )
+    with pytest.raises(ValueError, match="duplicate supplied finding identity"):
+        review_index.rebuild_ledger(_found(index), (), (), github)
 
 
-def test_duplicate_handoff_records_preserve_auxiliary_records() -> None:
-    """A duplicate record's response, candidate and request survive the merge."""
-    index = _index(7, rows=(_row(),))
-    first = review_index.Finding(SOURCE, confirmation=review_index.PENDING)
-    second = review_index.Finding(
-        SOURCE,
-        confirmation=review_index.PENDING,
-        request=REQUEST,
-        github_confirmation=CONFIRMATION,
-        github_confirmed_candidate=review_index.Candidate(BASE, HEAD),
-    )
-    ledger = review_index.rebuild_ledger(
-        _found(index), (), (), (first, second)
-    )
-    finding = ledger.findings[0]
-    assert finding.request == REQUEST
-    assert finding.github_confirmation == CONFIRMATION
-    assert finding.github_confirmed_candidate == review_index.Candidate(BASE, HEAD)
-    conflict = next(
-        conflict
-        for conflict in ledger.conflicts
-        if "duplicate supplied finding identity" in conflict
-    )
-    assert CONFIRMATION in conflict
-    assert BASE in conflict
-    assert REQUEST in conflict
-
-
-def test_duplicate_records_keep_confirmation_and_candidate_together(
-    tmp_path: Path,
-) -> None:
-    """A duplicate cannot pair one record's state with another's candidate."""
+def test_cli_rejects_duplicate_supplied_identities(tmp_path: Path) -> None:
+    """The CLI refuses a duplicate handoff record with a bounded diagnostic."""
     pages_path = _write(
         tmp_path,
         "pages.json",
@@ -999,24 +963,12 @@ def test_duplicate_records_keep_confirmation_and_candidate_together(
         "handoff.json",
         {
             "findings": [
-                {
-                    "source": SOURCE,
-                    "confirmation": review_index.PENDING,
-                    "github_confirmation": review_index.PENDING,
-                },
-                {
-                    "source": SOURCE,
-                    "confirmation": review_index.PENDING,
-                    "github_confirmation": CONFIRMATION,
-                    "github_confirmed_candidate": {
-                        "base": BASE,
-                        "head": HEAD,
-                    },
-                },
+                {"source": SOURCE, "evidence": "one"},
+                {"source": SOURCE, "evidence": "two"},
             ]
         },
     )
-    first = _run_helper(
+    done = _run_helper(
         "rebuild",
         "--pr",
         "326",
@@ -1024,51 +976,64 @@ def test_duplicate_records_keep_confirmation_and_candidate_together(
         str(handoff_path),
         str(pages_path),
     )
-    assert first.returncode == 0, first.stderr
-    result = json.loads(first.stdout)
-    finding = result["findings"][0]
-    assert finding["github_confirmation"] == review_index.PENDING
-    assert finding["github_confirmed_candidate"] is None
+    assert done.returncode == 2
+    assert "duplicate supplied finding identity" in done.stderr
+
+
+def test_merge_reports_competing_request_links() -> None:
+    """Distinct index and supplied requests are both reported."""
+    index = _index(7, rows=(_row(confirmation=f"pending: {REQUEST}"),))
+    github = (review_index.Finding(SOURCE, request=f"{REQUEST}-2"),)
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    assert ledger.findings[0].request == REQUEST
     conflict = next(
         conflict
-        for conflict in result["conflicts"]
-        if "duplicate supplied finding identity" in conflict
+        for conflict in ledger.conflicts
+        if "competing request links" in conflict
     )
-    assert CONFIRMATION in conflict
-    assert BASE in conflict
-    handoff2 = _write(tmp_path, "handoff2.json", result)
+    assert REQUEST in conflict
+    assert f"{REQUEST}-2" in conflict
+
+
+def test_handoff_preserves_competing_request_conflicts(tmp_path: Path) -> None:
+    """A competing request conflict survives another rebuild."""
+    pages_path = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(
+            7, rows=(_row(confirmation=f"pending: {REQUEST}"),)
+        ).body}]],
+    )
+    findings_path = _write(
+        tmp_path,
+        "findings.json",
+        [{"source": SOURCE, "request": f"{REQUEST}-2"}],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(pages_path),
+    )
+    assert first.returncode == 0, first.stderr
+    result = json.loads(first.stdout)
+    assert any(
+        "competing request links" in conflict
+        for conflict in result["conflicts"]
+    )
+    handoff_path = _write(tmp_path, "handoff.json", result)
     second = _run_helper(
         "rebuild",
         "--pr",
         "326",
         "--github-findings",
-        str(handoff2),
+        str(handoff_path),
         str(pages_path),
     )
     assert second.returncode == 0, second.stderr
-
-
-def test_duplicate_records_report_disposition_differences() -> None:
-    """Differing duplicate dispositions are reported, not silently dropped."""
-    index = _index(7, rows=(_row(),))
-    first = review_index.Finding(
-        SOURCE, disposition="fixed", evidence="one"
-    )
-    second = review_index.Finding(
-        SOURCE, disposition="deferred", evidence="two"
-    )
-    ledger = review_index.rebuild_ledger(
-        _found(index), (), (), (first, second)
-    )
-    conflict = next(
-        conflict
-        for conflict in ledger.conflicts
-        if "duplicate supplied finding identity" in conflict
-    )
-    assert "fixed" in conflict
-    assert "deferred" in conflict
-    assert "one" in ledger.findings[0].github_evidence
-    assert "two" in ledger.findings[0].github_evidence
+    assert json.loads(second.stdout) == result
 
 
 def test_merge_reports_the_same_response_with_different_candidates() -> None:
