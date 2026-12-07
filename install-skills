@@ -56,20 +56,22 @@ function read_remote_catalogue_refs() {
 # Purpose:
 #   Report the default branch currently advertised by a checkout's origin.
 # Parameters:
-#   $1 - Output of `git ls-remote --symref origin`.
+#   $1 - Existing checkout directory.
+#   $2 - Output of `git ls-remote --symref origin`.
 # Returns:
 #   0 when the remote advertises a HEAD symref, printing the branch name.
 # Side effects:
 #   Exits non-zero with guidance when the remote advertises no HEAD.
 function advertised_default_branch() {
-  local remote_refs=$1
+  local repo_dir=$1
+  local remote_refs=$2
   local default_branch
   default_branch=$(printf '%s\n' "${remote_refs}" \
     | awk '$1 == "ref:" && $3 == "HEAD" {
         sub("^refs/heads/", "", $2); print $2; exit
       }')
   if [[ -z "${default_branch}" ]]; then
-    echo "Error: the origin remote advertises no default branch." >&2
+    echo "Error: ${repo_dir}'s origin remote advertises no default branch." >&2
     exit 1
   fi
   printf '%s\n' "${default_branch}"
@@ -111,7 +113,7 @@ function require_safe_catalogue_update() {
   dirty=$(git -C "${repo_dir}" status --porcelain --untracked-files=no)
   if [[ -n "${dirty}" ]]; then
     echo "Error: ${repo_dir} has uncommitted changes to tracked files." >&2
-    echo "Commit, stash, or move the checkout aside before running install-skills." >&2
+    echo "Commit and push, stash, or move the checkout aside before running install-skills." >&2
     exit 1
   fi
 
@@ -169,10 +171,18 @@ function clone_or_update_repo() {
     else
       local remote_refs default_branch
       remote_refs=$(read_remote_catalogue_refs "${repo_dir}")
-      default_branch=$(advertised_default_branch "${remote_refs}")
+      default_branch=$(advertised_default_branch "${repo_dir}" "${remote_refs}")
       # Populate FETCH_HEAD without rewriting an existing origin ref; a stale
       # ref may be the only one retaining a commit the remote has rewritten.
-      git -C "${repo_dir}" fetch --refmap= origin "${default_branch}"
+      # A depth-limited checkout ends its history early, so deepen it before
+      # the guard compares ancestry.
+      if [[ "$(git -C "${repo_dir}" rev-parse --is-shallow-repository \
+        2>/dev/null || true)" == "true" ]]; then
+        git -C "${repo_dir}" fetch --refmap= --unshallow origin \
+          "${default_branch}"
+      else
+        git -C "${repo_dir}" fetch --refmap= origin "${default_branch}"
+      fi
       require_safe_catalogue_update \
         "${repo_dir}" "${default_branch}" "${remote_refs}"
       git -C "${repo_dir}" checkout --quiet -B "${default_branch}" FETCH_HEAD

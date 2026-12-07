@@ -275,6 +275,8 @@ distinction visible when adding new bootstrap behaviour.
 - Fetches the default branch into `FETCH_HEAD` without rewriting existing
   remote-tracking refs, so a stale ref that alone retains an old commit
   survives a refused update.
+- Deepens a shallow catalogue checkout with `fetch --unshallow` before the
+  ancestry check, still without rewriting remote-tracking refs.
 - Refuses a catalogue checkout with uncommitted tracked changes or commits that
   are neither on the remote default branch nor the tip of a current remote
   branch, naming the checkout and the remedy.

@@ -969,26 +969,36 @@ def test_installer_keeps_a_stale_tracking_ref_that_retains_an_old_commit(
     fixture = tmp_path / "fixtures" / "rust-skill"
     marker = fixture / "skills" / "rust-router" / "SKILL.md"
     marker.write_text(
-        marker.read_text(encoding="utf-8") + "new tip\n", encoding="utf-8"
+        marker.read_text(encoding="utf-8") + "rewritten default\n",
+        encoding="utf-8",
     )
     run_git(env, "-C", str(fixture), "add", "--all")
+    # Amend the root commit so the rewritten default is unrelated to the old
+    # tip; only the stale origin/main ref then retains the old commit.
     run_git(
         env,
         "-C", str(fixture),
         "-c", "user.name=Test User",
         "-c", "user.email=test@example.invalid",
-        "commit", "--quiet", "-m", "new tip",
+        "commit", "--quiet", "--amend", "-m", "rewritten default",
     )
     new = run_git(env, "-C", str(fixture), "rev-parse", "HEAD").stdout.strip()
+    assert new != old, "the fixture must rewrite its default branch"
     run_git(
         env, "-C", str(checkout), "fetch", "--quiet", "--refmap=", "origin", "main"
     )
     run_git(
         env, "-C", str(checkout), "checkout", "--quiet", "-B", "main", "FETCH_HEAD"
     )
-    assert run_git(
-        env, "-C", str(checkout), "rev-parse", "HEAD"
-    ).stdout.strip() == new
+    ancestor = run_git(
+        env,
+        "-C", str(checkout),
+        "merge-base", "--is-ancestor", old, "HEAD",
+        check=False,
+    )
+    assert ancestor.returncode != 0, (
+        "the fixture must leave the old commit outside HEAD's history"
+    )
     assert run_git(
         env, "-C", str(checkout), "rev-parse", "refs/remotes/origin/main"
     ).stdout.strip() == old, "the fixture must start with a stale tracking ref"
@@ -1002,7 +1012,143 @@ def test_installer_keeps_a_stale_tracking_ref_that_retains_an_old_commit(
         "a safe update must not drop the ref that alone retains the old commit"
     )
     assert run_git(
+        env, "-C", str(checkout), "cat-file", "-e", old, check=False
+    ).returncode == 0, "the old commit must still resolve"
+    assert run_git(
         env, "-C", str(checkout), "rev-parse", "HEAD"
     ).stdout.strip() == new
     installed = home / ".codex" / "skills" / "rust-router" / "SKILL.md"
-    assert "new tip" in installed.read_text(encoding="utf-8")
+    assert "rewritten default" in installed.read_text(encoding="utf-8")
+
+
+def test_installer_reports_an_unreadable_catalogue_origin(
+    tmp_path: Path, local_installer_repositories: dict[str, str]
+) -> None:
+    """An unreadable origin fails without touching the checkout."""
+    env = local_installer_repositories
+    home = tmp_path / "home"
+    checkout = home / "git" / "rust-skill"
+    checkout.parent.mkdir(parents=True)
+    run_git(
+        env,
+        "clone", "--quiet",
+        "https://github.com/leynos/rust-skill.git", str(checkout),
+    )
+    run_git(
+        env, "-C", str(checkout), "remote", "set-url", "origin",
+        str(tmp_path / "missing-origin"),
+    )
+    head_before = run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip()
+    skill = checkout / "skills" / "rust-router" / "SKILL.md"
+    text_before = skill.read_text(encoding="utf-8")
+
+    result = run_installer_in(home, env)
+
+    assert result.returncode != 0, (
+        "install-skills must fail when the catalogue origin is unreadable: "
+        f"expected a non-zero exit but got 0; stdout={result.stdout!r}"
+    )
+    assert "cannot read the origin branches" in result.stderr, result.stderr
+    assert str(checkout) in result.stderr, result.stderr
+    assert run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip() == head_before, "the refusal must leave HEAD unchanged"
+    assert skill.read_text(encoding="utf-8") == text_before, (
+        "the refusal must leave the working tree unchanged"
+    )
+
+
+def test_installer_reports_a_remote_without_a_default_branch(
+    tmp_path: Path, local_installer_repositories: dict[str, str]
+) -> None:
+    """A remote that advertises no HEAD symref fails without a checkout move."""
+    env = local_installer_repositories
+    home = tmp_path / "home"
+    checkout = home / "git" / "rust-skill"
+    checkout.parent.mkdir(parents=True)
+    run_git(
+        env,
+        "clone", "--quiet",
+        "https://github.com/leynos/rust-skill.git", str(checkout),
+    )
+    fixture = tmp_path / "fixtures" / "rust-skill"
+    run_git(env, "-C", str(fixture), "checkout", "--quiet", "--detach", "main")
+    head_before = run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip()
+    skill = checkout / "skills" / "rust-router" / "SKILL.md"
+    text_before = skill.read_text(encoding="utf-8")
+
+    result = run_installer_in(home, env)
+
+    assert result.returncode != 0, (
+        "install-skills must fail when the remote advertises no default: "
+        f"expected a non-zero exit but got 0; stdout={result.stdout!r}"
+    )
+    assert "advertises no default branch" in result.stderr, result.stderr
+    assert str(checkout) in result.stderr, result.stderr
+    assert run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip() == head_before, "the refusal must leave HEAD unchanged"
+    assert skill.read_text(encoding="utf-8") == text_before, (
+        "the refusal must leave the working tree unchanged"
+    )
+
+
+def test_installer_deepens_a_shallow_checkout_before_the_safety_check(
+    tmp_path: Path, local_installer_repositories: dict[str, str]
+) -> None:
+    """A shallow older commit is recognized once the history is deepened."""
+    env = local_installer_repositories
+    fixture = tmp_path / "fixtures" / "rust-skill"
+    marker = fixture / "skills" / "rust-router" / "SKILL.md"
+    marker.write_text(
+        marker.read_text(encoding="utf-8") + "second commit\n", encoding="utf-8"
+    )
+    run_git(env, "-C", str(fixture), "add", "--all")
+    run_git(
+        env,
+        "-C", str(fixture),
+        "-c", "user.name=Test User",
+        "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", "-m", "second commit",
+    )
+    tip = run_git(env, "-C", str(fixture), "rev-parse", "HEAD").stdout.strip()
+    older = run_git(
+        env, "-C", str(fixture), "rev-parse", "HEAD~1"
+    ).stdout.strip()
+    home = tmp_path / "home"
+    checkout = home / "git" / "rust-skill"
+    checkout.parent.mkdir(parents=True)
+    run_git(
+        env,
+        "clone", "--quiet", "--depth", "1",
+        "https://github.com/leynos/rust-skill.git", str(checkout),
+    )
+    assert run_git(
+        env, "-C", str(checkout), "rev-parse", "--is-shallow-repository"
+    ).stdout.strip() == "true", "the fixture must start shallow"
+    run_git(
+        env, "-C", str(checkout), "fetch", "--quiet", "--depth", "1",
+        "origin", older,
+    )
+    run_git(
+        env, "-C", str(checkout), "checkout", "--quiet", "--detach", older
+    )
+
+    result = run_installer_in(home, env)
+
+    assert result.returncode == 0, result.stderr
+    branch = run_git(
+        env, "-C", str(checkout), "rev-parse", "--abbrev-ref", "HEAD"
+    ).stdout.strip()
+    assert branch == "main", (
+        f"install-skills must move the checkout to the default: got {branch!r}"
+    )
+    assert run_git(
+        env, "-C", str(checkout), "rev-parse", "HEAD"
+    ).stdout.strip() == tip, "the checkout must land on the default tip"
+    installed = home / ".codex" / "skills" / "rust-router" / "SKILL.md"
+    assert "second commit" in installed.read_text(encoding="utf-8")
