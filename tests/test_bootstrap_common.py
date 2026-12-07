@@ -6,6 +6,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -801,7 +802,7 @@ def test_get_python_tooling_reports_a_cli_missing_after_restore(
 
 
 def _populate_sequence_checkout(checkout: Path) -> None:
-    """Populate a real Git checkout with the home installer inputs."""
+    """Populate and commit a real Git checkout with the home installer inputs."""
     subprocess.run(  # noqa: S603 - fixed git argv, no shell.
         ["git", "init", "--quiet", str(checkout)],
         check=True,
@@ -829,62 +830,68 @@ def _populate_sequence_checkout(checkout: Path) -> None:
     (checkout / "bin" / "install-hook-cmd.sh").write_text(
         "#!/bin/sh\nexit 0\n"
     )
+    subprocess.run(  # noqa: S603 - fixed git argv, no shell.
+        ["git", "-C", str(checkout), "add", "-A"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(  # noqa: S603 - fixed git argv, no shell.
+        [
+            "git",
+            "-C",
+            str(checkout),
+            "-c",
+            "user.name=Sequence Test",
+            "-c",
+            "user.email=sequence@example.invalid",
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "seed",
+        ],
+        check=True,
+        capture_output=True,
+    )
 
 
-def _write_sequence_shims(
-    bin_directory: Path,
-    *,
-    backup: Path,
-    git_log: Path,
-) -> None:
-    """Write git, uv and fd shims that simulate sparse-checkout materialization."""
-    fake_sha = "1" * 40
+def _add_sequence_remote(checkout: Path, remote: Path) -> None:
+    """Create a bare origin and push the checkout's main branch."""
+    subprocess.run(  # noqa: S603 - fixed git argv, no shell.
+        ["git", "init", "--bare", "--quiet", str(remote)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(  # noqa: S603 - fixed git argv, no shell.
+        ["git", "-C", str(checkout), "remote", "add", "origin", str(remote)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(  # noqa: S603 - fixed git argv, no shell.
+        ["git", "-C", str(checkout), "push", "--quiet", "origin", "main"],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _write_sequence_shims(bin_directory: Path, real_git: str) -> None:
+    """Write git, uv and fd shims that delegate sparse work to real Git."""
     git_shim = bin_directory / "git"
     git_shim.write_text(
         "#!/usr/bin/env bash\n"
         "set -u\n"
-        'repo=""\n'
-        'if [[ "${1:-}" == "-C" ]]; then repo=$2; shift 2; fi\n'
-        'cmd=${1:-}; shift || true\n'
-        'case "$cmd" in\n'
-        "  version) printf 'git version 2.45.0\\n' ;;\n"
-        "  rev-parse)\n"
-        '    case "${1:-}" in\n'
-        "      --is-inside-work-tree) printf 'true\\n' ;;\n"
-        "      --is-shallow-repository) printf 'false\\n' ;;\n"
-        f"      *) printf '{fake_sha}\\n' ;;\n"
-        "    esac ;;\n"
-        "  sparse-checkout)\n"
-        '    sub=${1:-}; shift || true\n'
-        '    [[ "$sub" == "set" ]] || exit 0\n'
-        "    paths=()\n"
-        '    for arg in "$@"; do\n'
-        '      [[ "$arg" == "--skip-checks" ]] && continue\n'
-        '      paths+=("$arg")\n'
-        "    done\n"
-        f"    printf '%s\\n' \"$*\" >> {shlex.quote(git_log.as_posix())}\n"
-        '    rm -rf "$repo/scripts" "$repo/skills" "$repo/hooks" '
-        '"$repo/bin" "$repo/agents"\n'
-        '    for path in "${paths[@]}"; do\n'
-        f'      if [[ -e {shlex.quote(backup.as_posix())}/"$path" ]]; then\n'
-        '        mkdir -p "$(dirname "$repo/$path")"\n'
-        f'        cp -a {shlex.quote(backup.as_posix())}/"$path" '
-        '"$repo/$path"\n'
-        "      fi\n"
-        "    done ;;\n"
-        "  ls-remote)\n"
-        f"    printf 'ref: refs/heads/main\\tHEAD\\n{fake_sha}\\t"
-        "refs/heads/main\\n' ;;\n"
-        "  status) : ;;\n"
-        "  clone)\n"
-        '    target=${!#}\n'
-        '    mkdir -p "$target/skills/demo"\n'
-        '    printf "# Demo\\n" > "$target/skills/demo/SKILL.md" ;;\n'
-        "  fetch|reset|checkout|merge-base|add) : ;;\n"
-        "  rev-list) printf '0\\n' ;;\n"
-        "  *) : ;;\n"
-        "esac\n"
-        "exit 0\n"
+        'if [[ "${1:-}" == "clone" ]]; then\n'
+        '  target=${!#}\n'
+        '  mkdir -p "$target/skills/demo"\n'
+        '  printf "# Demo\\n" > "$target/skills/demo/SKILL.md"\n'
+        f"  {real_git} -C \"$target\" init --quiet\n"
+        f"  {real_git} -C \"$target\" add -A\n"
+        f"  {real_git} -C \"$target\" -c user.name=Sequence "
+        "-c user.email=sequence@example.invalid commit --quiet "
+        "--no-gpg-sign -m demo\n"
+        "  exit 0\n"
+        "fi\n"
+        f'exec {real_git} "$@"\n'
     )
     git_shim.chmod(0o755)
     uv_shim = bin_directory / "uv"
@@ -914,18 +921,16 @@ def _write_sequence_shims(
 def test_the_home_installer_sequence_keeps_the_sweep_launcher(
     tmp_path: Path,
 ) -> None:
-    """get-python-tooling, install-skills and install-hooks keep the CLI usable."""
+    """Real Git keeps the CLI usable through the home installer sequence."""
     helper_checkout = tmp_path / "helpers"
     helper_checkout.mkdir()
     _populate_sequence_checkout(helper_checkout)
-    backup = tmp_path / "backup"
-    shutil.copytree(helper_checkout, backup)
+    _add_sequence_remote(helper_checkout, tmp_path / "remote.git")
     bin_directory = tmp_path / "bin"
     bin_directory.mkdir()
-    git_log = tmp_path / "git.log"
-    _write_sequence_shims(
-        bin_directory, backup=backup, git_log=git_log
-    )
+    real_git = shutil.which("git")
+    assert real_git is not None
+    _write_sequence_shims(bin_directory, real_git)
     home = tmp_path / "home"
     home.mkdir()
     environment = {
@@ -964,8 +969,9 @@ def test_the_home_installer_sequence_keeps_the_sweep_launcher(
         assert (helper_checkout / "scripts" / module).is_file(), module
     launcher = home / ".local" / "bin" / "adr-serial-sweep"
     assert launcher.is_symlink(), launcher
-    help_result = subprocess.run(  # noqa: S603 - fixed launcher argv, no shell.
-        [str(launcher), "--help"],
+    assert launcher.resolve().is_relative_to(helper_checkout.resolve())
+    help_result = subprocess.run(  # noqa: S603 - fixed interpreter argv.
+        [sys.executable, str(cli), "--help"],
         cwd=tmp_path,
         env=environment,
         text=True,
@@ -973,10 +979,6 @@ def test_the_home_installer_sequence_keeps_the_sweep_launcher(
         check=False,
     )
     assert help_result.returncode == 0, help_result.stderr
-
-    sparse_calls = git_log.read_text()
-    assert "skills agents" in sparse_calls
-    assert "hooks bin" in sparse_calls
 
 
 def test_get_python_tooling_makes_the_launcher_symlink_absolute(

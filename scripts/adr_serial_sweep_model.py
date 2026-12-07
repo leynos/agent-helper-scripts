@@ -29,6 +29,17 @@ _ADR_TITLE_PREFIX_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+#: An ADR prefix with no title, used when the prefix is a code span and the
+#: title follows outside it.
+_ADR_PREFIX_ONLY_PATTERN = re.compile(
+    r"^(?:Architectural decision record \(ADR\)\s+)?"
+    r"(?:ADR[-\s]+)?[0-9]{4}\s*[—–:.\-]\s*$",
+    re.IGNORECASE,
+)
+
+#: A leading code span followed by the rest of the heading.
+_LEADING_CODE_SPAN_PATTERN = re.compile(r"^`(?P<inner>[^`\n]+)`(?P<rest>.*)$")
+
 #: A Markdown ATX closing hash sequence: hashes preceded by whitespace, or the
 #: whole heading content. A trailing hash that is part of a word, such as the
 #: one in ``C#``, is title content rather than a closing sequence.
@@ -314,10 +325,11 @@ def extract_adr_title_or_none(text: str) -> str | None:
 
     The canonical heading is ``# Architectural decision record (ADR) nnnn:
     <title>``. Shorter headings such as ``# ADR nnnn: <title>`` and
-    ``# ADR nnnn — <title>`` are accepted. Markdown closing hashes and leading
-    and trailing emphasis or code markers are removed before comparison.
-    ``None`` means the first non-empty line is not a usable heading, or a
-    recognized ADR prefix is followed by an empty title.
+    ``# ADR nnnn — <title>`` are accepted, including a prefix that renders as
+    a code span. Markdown closing hashes and leading and trailing emphasis or
+    code markers are removed before comparison. ``None`` means the first
+    non-empty line is not a usable heading, or a recognized ADR prefix is
+    followed by an empty title.
     """
     for line in text.splitlines():
         stripped = line.strip()
@@ -325,7 +337,19 @@ def extract_adr_title_or_none(text: str) -> str | None:
             continue
         if not stripped.startswith("# "):
             return None
-        stashed, code_spans = _stash_code_spans(stripped[2:].strip())
+        raw_heading = stripped[2:].strip()
+        leading_span = _LEADING_CODE_SPAN_PATTERN.match(raw_heading)
+        if (
+            leading_span is not None
+            and _ADR_PREFIX_ONLY_PATTERN.fullmatch(
+                leading_span.group("inner").strip()
+            )
+        ):
+            title = _strip_markdown_title_decoration(
+                leading_span.group("rest").strip()
+            )
+            return title or None
+        stashed, code_spans = _stash_code_spans(raw_heading)
         heading = _normalize_markdown_decoration(stashed)
         prefix_heading = _MARKDOWN_LEADING_EMPHASIS.sub("", heading).strip()
         match = _ADR_TITLE_PREFIX_PATTERN.match(prefix_heading)

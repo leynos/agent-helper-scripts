@@ -56,9 +56,8 @@ if [[ -f "${REPO_DIR}/bootstrap-common" ]]; then
   # shellcheck source=/dev/null
   source "${REPO_DIR}/bootstrap-common"
 fi
-if [[ -n "${HELPER_TOOLS_SPARSE_PATHS+x}" ]]; then
-  git -C "${REPO_DIR}" sparse-checkout set \
-    "${HELPER_TOOLS_SPARSE_PATHS[@]}" hooks bin
+if declare -F apply_helper_sparse_paths_with_extra >/dev/null 2>&1; then
+  apply_helper_sparse_paths_with_extra "${REPO_DIR}" hooks bin
 else
   git -C "${REPO_DIR}" sparse-checkout set hooks bin
 fi

@@ -109,6 +109,7 @@ def test_an_emphasized_adr_prefix_is_recognized() -> None:
         ("# ADR 0084: Zulu **Beta**", "Zulu Beta"),
         ("# ADR 0084: `code` and **bold**", "code and bold"),
         ("# ADR 0084: `**Zulu**` and more", "**Zulu** and more"),
+        ("# `ADR 0084:` Zulu", "Zulu"),
         ("# ADR 0084: snake_case_title", "snake_case_title"),
     ),
 )
@@ -511,6 +512,34 @@ def test_same_commit_code_span_title_keeps_literal_markers(
     collision = report.collisions[0]
     assert collision.tie_break.retain == zulu_path
     assert collision.tie_break.renumber == (alpha_path,)
+
+
+def test_same_commit_code_formatted_prefix_is_recognized(
+    tmp_path: Path,
+) -> None:
+    """A code-formatted ADR prefix leaves the following text as the title."""
+    beta_path = "docs/adrs/adr-0084-beta.md"
+    zulu_path = "docs/adrs/adr-0084-zulu.md"
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: (beta_path, zulu_path)},
+        introductions={
+            (commit, beta_path): (intro,),
+            (commit, zulu_path): (intro,),
+        },
+        files={
+            (commit, beta_path): "# ADR 0084: Beta\n",
+            (commit, zulu_path): "# `ADR 0084:` Zulu\n",
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.retain == beta_path
+    assert collision.tie_break.renumber == (zulu_path,)
 
 
 def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:

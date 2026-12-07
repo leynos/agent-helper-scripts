@@ -223,12 +223,10 @@ if [[ -f "${REPO_DIR}/bootstrap-common" ]]; then
   # shellcheck source=/dev/null
   source "${REPO_DIR}/bootstrap-common"
 fi
-if [[ -n "${HELPER_TOOLS_SPARSE_PATHS+x}" ]]; then
-  git -C "${REPO_DIR}" sparse-checkout set \
-    "${HELPER_TOOLS_SPARSE_PATHS[@]}" skills agents
+if declare -F apply_helper_sparse_paths_with_extra >/dev/null 2>&1; then
+  apply_helper_sparse_paths_with_extra "${REPO_DIR}" skills agents
 else
-  git -C "${REPO_DIR}" sparse-checkout set skills
-  git -C "${REPO_DIR}" sparse-checkout add agents
+  git -C "${REPO_DIR}" sparse-checkout set skills agents
 fi
 for catalogue in "${SKILL_CATALOGUES[@]}"; do
   clone_or_update_repo "https://github.com/leynos/${catalogue}.git" "${HOME}/git/${catalogue}" "skills"

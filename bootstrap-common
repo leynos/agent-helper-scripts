@@ -151,13 +151,30 @@ function clone_or_update_helper_tools_repo()
 #   May initialize sparse-checkout and rewrites its selection.
 function apply_helper_sparse_paths()
 {
+  apply_helper_sparse_paths_with_extra \
+    "${1:-${HELPER_TOOLS_REPO_DIR}}"
+}
+
+# Purpose:
+#   Apply the shared helper sparse selection plus extra installer paths.
+# Parameters:
+#   $1 - Optional checkout directory; defaults to HELPER_TOOLS_REPO_DIR.
+#   $@ - Additional sparse paths required by the caller.
+# Returns:
+#   0 when the selection is applied.
+# Side effects:
+#   May initialize sparse-checkout and rewrites its selection.
+function apply_helper_sparse_paths_with_extra()
+{
   local checkout_dir=${1:-${HELPER_TOOLS_REPO_DIR}}
+  shift || true
+  local sparse_paths=("${HELPER_TOOLS_SPARSE_PATHS[@]}" "$@")
 
   if git_supports_sparse_checkout_skip_checks; then
-    (cd "${checkout_dir}" && git_sparse_set --skip-checks "${HELPER_TOOLS_SPARSE_PATHS[@]}")
+    (cd "${checkout_dir}" && git_sparse_set --skip-checks "${sparse_paths[@]}")
   else
     git -C "${checkout_dir}" sparse-checkout init --no-cone
-    (cd "${checkout_dir}" && git_sparse_set "${HELPER_TOOLS_SPARSE_PATHS[@]}")
+    (cd "${checkout_dir}" && git_sparse_set "${sparse_paths[@]}")
   fi
 }
 

@@ -2557,13 +2557,14 @@ ref. It is delivered by these files:
 
 `bootstrap-common` owns `HELPER_TOOLS_SPARSE_PATHS` and adds the launcher and
 all seven modules to it. `install-skills` and `install-hooks` source that file
-and merge the shared selection with their own paths, so neither removes the
-sweep modules. `get-python-tooling` calls
-`install_helper_symlink adr-serial-sweep`. The symlink keeps the installed
-command bound to the checkout the bootstrap used; the launcher resolves its own
-real path, so a later shell does not need `HELPER_TOOLS_REPO_DIR`. The CLI runs
-with `uv run --script`, so a consumer repository never needs a copy of the
-implementation.
+and merge the shared selection with their own paths through
+`apply_helper_sparse_paths_with_extra`, which applies the same Git-version and
+cone-mode handling as the bootstrap, so neither removes the sweep modules.
+`get-python-tooling` calls `install_helper_symlink adr-serial-sweep`. The
+symlink keeps the installed command bound to the checkout the bootstrap used;
+the launcher resolves its own real path, so a later shell does not need
+`HELPER_TOOLS_REPO_DIR`. The CLI runs with `uv run --script`, so a consumer
+repository never needs a copy of the implementation.
 
 The modules follow the scripting standards: Python 3.14, Cyclopts parameters,
 cuprum for every Git process, and `pathlib` for filesystem paths. `sweep()`
