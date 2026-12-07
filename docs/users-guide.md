@@ -53,7 +53,8 @@ split.
 See the
 [v0.3.0 migration guide](v0-3-0-migration-guide.md#pr-babysitting-end-states-review-signals-and-comment-helper)
 for the `pr-babysitting` changes to end states, CodeRabbit and CodeScene
-signals, the shipped comment helper, and default trust.
+signals, the shipped comment helper, default trust, and the published review
+index.
 
 ### Post-turn quality stop hook removed
 
@@ -1004,6 +1005,34 @@ draft-skip notice does not prevent that conversation. Focused finding replies,
 pre-merge reconciliation, and the final approval request are also separate
 operations and always mention `@coderabbitai`, including replies to Sourcery
 and Codex findings. Push repairs before posting resolution replies.
+
+### Review index and scratch ledger
+
+The workflow keeps one published review index comment on the PR, marked with
+`<!-- pr-review-index -->`, and one local scratch ledger outside the tracked
+diff. GitHub remains authoritative for published findings, dispositions, and
+confirmations; the ledger carries coordination state, retained evidence, and
+unposted drafts. See the
+[review index reference](../skills/pr-babysitting/references/review-index.md)
+for ownership, recovery, and retention rules.
+
+Find the existing index by its agreed comment ID or marker before creating one,
+and update that comment in place. If the local ledger is lost, rebuild it from
+the current GitHub objects and retained execution records, preserving findings
+whose disposition is unknown and keeping unsent drafts pending. A recovered
+local result is labelled local until it is published.
+
+Standalone responses begin with an `In response to:` line for each source
+object and ask CodeRabbit to link each source and the reviewed candidate in
+return. Inline findings are answered in their native threads, and a new
+question with no antecedent omits the header. The
+[comment templates](../skills/pr-babysitting/references/comments.md#standalone-responses)
+supply the wording. The final readiness record links the published index and
+states review coverage gaps, approved deferrals, and pending confirmations.
+
+These behaviours are new in v0.3.0; see the
+[migration guide](v0-3-0-migration-guide.md#review-index-and-source-linked-responses)
+when moving from earlier behaviour.
 
 ### Conflicted or outdated PRs
 

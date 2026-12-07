@@ -213,6 +213,36 @@ Host-wide agent instructions that require the lifecycle account for GitHub
 operations should name the comment pool as an explicit exception; see the
 [manual-comment identity contract](../skills/pr-babysitting/SKILL.md#manual-comment-identity-contract).
 
+### Review index and source-linked responses
+
+`pr-babysitting` and its handoffs now keep one published review index comment
+on each PR and link standalone responses to the sources they answer. Refresh
+the skills with `install-skills` to pick up the changes.
+
+- **Published index.** Previously published dispositions lived across review
+  replies and summary comments, and the local ledger was the only consolidated
+  view. The workflow now maintains one PR issue comment marked
+  `<!-- pr-review-index -->` with finding, disposition, evidence, and
+  confirmation columns. Agents find an existing index by that marker or an
+  agreed comment ID and update it in place instead of posting competing
+  summaries. See the
+  [review index reference](../skills/pr-babysitting/references/review-index.md).
+- **Scratch ledger.** The local delivery ledger remains a scratch sidecar
+  outside the tracked diff. It records coordination, retained evidence, and
+  unposted drafts. A lost ledger is rebuilt from GitHub objects and local
+  execution records; findings with an unknown disposition stay unresolved, and
+  an unsent draft stays pending rather than becoming published evidence.
+- **Source-linked responses.** A standalone response to an earlier comment,
+  review, or banner now starts with `In response to: <permalink>` for each
+  source, preserves the exact GitHub URL type, and asks CodeRabbit for
+  reciprocal source links, the reviewed candidate, and any items it could not
+  reassess. A new question with no antecedent omits the header. See the
+  [comment templates](../skills/pr-babysitting/references/comments.md#standalone-responses).
+- **Readiness record.** The final merge-readiness comment links the index and
+  states review coverage gaps, approved deferrals, and pending confirmations,
+  so readers can navigate from finding to repair to confirmation without the
+  agent's local files.
+
 ### Stale bases and newer lint suites
 
 Two further `pr-babysitting` rules change what an assignment does when a hosted
