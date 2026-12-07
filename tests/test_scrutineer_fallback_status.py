@@ -604,3 +604,29 @@ def test_status_only_preserves_a_new_run_across_a_failed_confirmation(
     assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
     runs = (bundle / "candidate-runs.txt").read_text().split()
     assert "34537499940" in runs
+
+
+def test_status_only_new_runs_hand_off_to_verification(tmp_path: Path) -> None:
+    """A discovered run is verified in the next monitoring step."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "pr_checks": PR_CHECKS_TSV,
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
+    assert "34537499940" in (bundle / "candidate-runs.txt").read_text()
+
+    verify, _ = _run_fallback(
+        tmp_path,
+        {},
+        bundle=bundle,
+        budget=10,
+        snippets=("candidate_state=",),
+    )
+
+    assert verify.calls("run", "view"), "the discovered run must be verified"

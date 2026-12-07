@@ -309,9 +309,28 @@ def _preamble(options: ObserverOptions) -> str:
     )
 
 
+OPERATIONS_REFERENCE = (
+    Path(__file__).resolve().parent.parent
+    / "skills/pr-babysitting/references/operations.md"
+)
+
+
+def _canonical_observer() -> str:
+    """Return the observer snippet published in the operations reference."""
+    text = OPERATIONS_REFERENCE.read_text(encoding="utf-8")
+    marker = "call_start=$(date +%s)"
+    start = text.index(marker)
+    open_fence = text.rfind("```bash\n", 0, start)
+    body_start = open_fence + len("```bash\n")
+    body_end = text.index("\n```", body_start)
+    return text[body_start:body_end]
+
+
 def _run_observer(
     tmp_path: Path,
     options: ObserverOptions | None = None,
+    *,
+    canonical: bool = False,
 ) -> Outcome:
     """Run the published observer against the streaming fake `gh`."""
     settings = options or ObserverOptions()
@@ -323,7 +342,12 @@ def _run_observer(
         )
     started = time.monotonic()
     completed = subprocess.run(  # noqa: S603 - fixed arguments.
-        [BASH, "-c", _preamble(settings) + snippet_containing("gh event listen")],
+        [
+            BASH,
+            "-c",
+            _preamble(settings)
+            + (_canonical_observer() if canonical else snippet_containing("gh event listen")),
+        ],
         env=_environment(tmp_path, bundle, settings),
         text=True,
         capture_output=True,
@@ -635,11 +659,7 @@ def test_bounded_calls_preserve_evidence(tmp_path: Path) -> None:
 
 def test_canonical_observer_persists_rate_limit_state() -> None:
     """The canonical observer records the same shared rate-limit state."""
-    operations = (
-        Path(__file__).resolve().parent.parent
-        / "skills/pr-babysitting/references/operations.md"
-    )
-    text = operations.read_text(encoding="utf-8")
+    text = OPERATIONS_REFERENCE.read_text(encoding="utf-8")
 
     assert 'record_rate_limit "$call_dir/reconcile-$checkpoint.stderr"' in text
     assert 'record_rate_limit "$checks_stderr_file"' in text
@@ -708,6 +728,27 @@ def test_incomplete_checks_read_prevents_a_terminal_stop(tmp_path: Path) -> None
             status_checkpoint=1,
             reconcile_timeout=2,
         ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert (call / "reconcile-0.tsv").read_text() == ""
+    assert (call / "confirm-1.json").is_file()
+
+
+def test_canonical_observer_waits_on_an_empty_checks_table(
+    tmp_path: Path,
+) -> None:
+    """The canonical copy also refuses a terminal stop on an empty table."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            checks_empty_fail=True,
+            status_checkpoint=1,
+            reconcile_timeout=2,
+        ),
+        canonical=True,
     )
 
     _assert_stop(tmp_path, outcome, reason="terminal")
