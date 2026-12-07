@@ -10,9 +10,12 @@ functions.
 from __future__ import annotations
 
 import re
-import typing as typ
+import tempfile
+from pathlib import Path
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from weave_review_support import (
     GatedRebaseRun,
     commit,
@@ -20,9 +23,6 @@ from weave_review_support import (
     init_repository,
     run_gated_rebase,
 )
-
-if typ.TYPE_CHECKING:
-    from pathlib import Path
 
 HUNK_HEADER = re.compile(r"^@@ -\d+(,\d+)? \+\d+(,\d+)? @@", re.M)
 
@@ -228,3 +228,57 @@ def test_gated_rebase_replays_only_the_branch_above_a_stacked_parent(
     assert first in _stop_showing(result, "TWO")
     assert result.finish.returncode == 0, result.finish.stderr
     assert git(repository, "rev-list", "--count", f"{inputs['TARGET']}..feat") == "2"
+
+
+def _chain_fixture(repository: Path, length: int) -> dict[str, str]:
+    """Add a `length`-commit branch, each commit adding `f<i>`; main diverges."""
+    branch_base = git(repository, "rev-parse", "HEAD")
+    git(repository, "checkout", "-q", "-b", "feat")
+    for index in range(length):
+        (repository / f"f{index}").write_text(f"{index}\n", encoding="utf-8")
+        commit(repository, f"add f{index}")
+    old_head = git(repository, "rev-parse", "HEAD")
+    git(repository, "checkout", "-q", "main")
+    (repository / "m").write_text("m\n", encoding="utf-8")
+    target = commit(repository, "main moves")
+    git(repository, "checkout", "-q", "feat")
+    return {"BRANCH_BASE": branch_base, "OLD_HEAD": old_head, "TARGET": target}
+
+
+@settings(max_examples=12, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    length=st.integers(min_value=2, max_value=4),
+    data=st.data(),
+    continue_past=st.booleans(),
+)
+def test_gated_rebase_moves_the_branch_only_when_every_replay_passes(
+    length: int,
+    data: st.DataObject,
+    continue_past: bool,  # noqa: FBT001 - Hypothesis parameter.
+) -> None:
+    """For any chain and failing replay, the branch moves only if none failed.
+
+    Replay `failing` adds `f<failing>`, which the gate rejects from then on, so
+    every later replay fails too. With no failure, each replay stops once for
+    review; otherwise the branch stays at `OLD_HEAD`, even for an operator who
+    continues past the gate.
+    """
+    failing = data.draw(st.none() | st.integers(min_value=0, max_value=length - 1))
+    gate = "true" if failing is None else f"test ! -e f{failing}"
+    with tempfile.TemporaryDirectory() as directory:
+        repository = init_repository(Path(directory) / "repository")
+        inputs = _chain_fixture(repository, length)
+
+        result = run_gated_rebase(
+            repository, gate, inputs, continue_past_gate_failures=continue_past
+        )
+        branch = git(repository, "rev-parse", "feat")
+
+    if failing is None:
+        assert result.review_stops == length, result.stop_messages
+        assert result.finish.returncode == 0, result.finish.stderr
+        assert branch != inputs["OLD_HEAD"]
+    else:
+        assert result.review_stops == failing, result.stop_messages
+        assert result.finish.returncode != 0
+        assert branch == inputs["OLD_HEAD"]

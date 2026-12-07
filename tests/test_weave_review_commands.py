@@ -10,16 +10,16 @@ from __future__ import annotations
 
 import re
 import stat
-import typing as typ
+import tempfile
+from pathlib import Path
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from weave_review_support import changed_lines as _changed_lines
 from weave_review_support import commit as _commit
 from weave_review_support import git as _git
 from weave_review_support import SKILL_PATH, init_repository, minimal_env, run_bash
-
-if typ.TYPE_CHECKING:
-    from pathlib import Path
 
 
 @pytest.fixture
@@ -212,3 +212,92 @@ def test_staged_gate_rejects_and_keeps_tracked_changes_the_gate_makes(
     assert str(patches[0]) in result.stderr, "the operator must be told where it is"
     assert (repository / "b.txt").read_text(encoding="utf-8") == "operator work\n"
     assert len(_git(repository, "worktree", "list").splitlines()) == 1
+
+
+_LINES = st.lists(
+    st.text(alphabet="abcdefgh", min_size=1, max_size=6), min_size=8, max_size=24
+)
+_PROPERTY_SETTINGS = settings(
+    max_examples=20, deadline=None, suppress_health_check=[HealthCheck.too_slow]
+)
+
+
+def _edit_on_branch(root: Path, base: str, branch: str, edits: dict[str, str]) -> str:
+    """Write `edits` on a new `branch` from `base`; return the new commit."""
+    _git(root, "checkout", "-q", "-B", branch, base)
+    for name, content in edits.items():
+        (root / name).write_text(content, encoding="utf-8")
+    return _commit(root, branch)
+
+
+@_PROPERTY_SETTINGS
+@given(lines=_LINES, data=st.data())
+def test_changed_lines_is_invariant_under_a_pure_shift(
+    lines: list[str], data: st.DataObject
+) -> None:
+    """Lines added well above an edit never change the comparison."""
+    index = data.draw(st.integers(min_value=4, max_value=len(lines) - 1))
+    prefix = data.draw(st.lists(st.just("Zprefix"), min_size=1, max_size=3))
+    edited = [*lines[:index], "EDITED", *lines[index + 1 :]]
+    with tempfile.TemporaryDirectory() as directory:
+        root = init_repository(Path(directory) / "repository")
+        body, shifted = "\n".join(lines) + "\n", "\n".join(prefix + lines) + "\n"
+        base = _edit_on_branch(root, "main", "plain-base", {"a.txt": body})
+        plain = _edit_on_branch(root, base, "plain", {"a.txt": "\n".join(edited) + "\n"})
+        moved = _edit_on_branch(root, "main", "moved-base", {"a.txt": shifted})
+        moved_edit = "\n".join(prefix + edited) + "\n"
+        shifted_edit = _edit_on_branch(root, moved, "moved", {"a.txt": moved_edit})
+
+        first = _changed_lines(root, base, plain)
+        second = _changed_lines(root, moved, shifted_edit)
+
+    assert first.returncode == 0 == second.returncode
+    assert first.stdout == second.stdout
+
+
+@_PROPERTY_SETTINGS
+@given(lines=_LINES, data=st.data())
+def test_changed_lines_sees_a_reordering_of_added_lines(
+    lines: list[str], data: st.DataObject
+) -> None:
+    """Adding the same two lines in the other order is a different change."""
+    index = data.draw(st.integers(min_value=0, max_value=len(lines)))
+    with tempfile.TemporaryDirectory() as directory:
+        root = init_repository(Path(directory) / "repository")
+        base = _edit_on_branch(root, "main", "base", {"a.txt": "\n".join(lines) + "\n"})
+        outputs = []
+        for name, pair in (("forward", ["X1", "Y2"]), ("backward", ["Y2", "X1"])):
+            content = "\n".join([*lines[:index], *pair, *lines[index:]]) + "\n"
+            changed = _edit_on_branch(root, base, name, {"a.txt": content})
+            outputs.append(_changed_lines(root, base, changed).stdout)
+
+    assert outputs[0] != outputs[1]
+
+
+@_PROPERTY_SETTINGS
+@given(
+    lines=_LINES,
+    names=st.lists(
+        st.text(alphabet="abcdefgh", min_size=1, max_size=6), min_size=2, max_size=2,
+        unique=True,
+    ),
+    data=st.data(),
+)
+def test_changed_lines_tells_the_same_edit_in_two_files_apart(
+    lines: list[str], names: list[str], data: st.DataObject
+) -> None:
+    """The same edit applied to a different file is a different change."""
+    index = data.draw(st.integers(min_value=0, max_value=len(lines) - 1))
+    body = "\n".join(lines) + "\n"
+    edited = "\n".join([*lines[:index], "EDITED", *lines[index + 1 :]]) + "\n"
+    files = [f"{name}.txt" for name in names]
+    with tempfile.TemporaryDirectory() as directory:
+        root = init_repository(Path(directory) / "repository")
+        base = _edit_on_branch(root, "main", "base", dict.fromkeys(files, body))
+        outputs = [
+            _changed_lines(root, base, _edit_on_branch(root, base, f"e{i}", {f: edited}))
+            .stdout
+            for i, f in enumerate(files)
+        ]
+
+    assert outputs[0] != outputs[1]
