@@ -165,7 +165,7 @@ def test_pre_merge_template_links_source_index_and_candidate() -> None:
     for field in (
         "In response to: <pre-merge summary or review permalink>",
         "Published review index: <issue comment permalink>.",
-        "In your reply, link each source and the reviewed base/head",
+        "link each source, each fix or evidence for its disposition",
         "identify anything you could not reassess",
     ):
         assert field in template
@@ -189,16 +189,16 @@ def test_final_approval_template_names_index_and_open_items() -> None:
             "Review recovery handoff",
             (
                 "In response to: <source permalink>",
-                "link the source and the reviewed base/head",
+                "link the source, the fix or evidence you reviewed",
                 "confirm or reject the disposition above",
+                "Published review index: <issue comment permalink>.",
             ),
         ),
         (
             "Pre-merge checks reconciliation",
             (
                 "In response to: <pre-merge summary or review permalink>",
-                "link each source and the reviewed base/head",
-                "state each row's disposition",
+                "each fix or evidence for its disposition",
             ),
         ),
     ],

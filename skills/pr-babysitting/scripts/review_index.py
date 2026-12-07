@@ -44,15 +44,15 @@ UNKNOWN = "unknown"
 TABLE_HEADER = ("finding", "disposition", "evidence or follow-up", "confirmation")
 _SEPARATOR = re.compile(r":?-{3,}:?")
 _PR_LINE = re.compile(r"(?m)^[ \t]*PR:[ \t]*#([0-9]+)[ \t]*$")
-_PULL_URL = re.compile(r"/pull/([0-9]+)(?![0-9])")
 _CONFIRMED_FOR = re.compile(
     r"(?P<url>https?://\S+)\s+for\s+"
     r"(?P<base>[0-9a-f]{7,40})\.\.(?P<head>[0-9a-f]{7,40})",
     re.IGNORECASE,
 )
+_SOURCE_LINK = re.compile(r"^\[[^\]]*\]\((?P<url>https?://[^)\s]+)\)$")
 
 
-@dataclass(frozen=True, order=True)
+@dataclass(frozen=True)
 class Candidate:
     """A review candidate identified by its base and head commits."""
 
@@ -115,7 +115,7 @@ class RecoveredLedger:
 
 
 def names_pull_request(body: str, pr_number: int) -> bool:
-    """Return whether an index body names exactly this pull request.
+    """Return whether an index body's own metadata names this pull request.
 
     Parameters
     ----------
@@ -127,13 +127,15 @@ def names_pull_request(body: str, pr_number: int) -> bool:
     Returns
     -------
     bool
-        True when a ``PR: #<number>`` line or a ``/pull/<number>`` URL names
-        the same number. Matching captures complete digit runs, so ``#326``
-        does not adopt an index for ``#3260``.
+        True when a ``PR: #<number>`` metadata line names the same number.
+        Matching captures complete digit runs, so ``#326`` does not adopt an
+        index for ``#3260``. Links in evidence rows are not metadata: an index
+        for one PR can cite findings on another without claiming to be that
+        PR's index.
     """
     return any(
         int(match.group(1)) == pr_number for match in _PR_LINE.finditer(body)
-    ) or any(int(match.group(1)) == pr_number for match in _PULL_URL.finditer(body))
+    )
 
 
 def find_index(
@@ -192,11 +194,33 @@ def find_index(
 
 
 def _cells(line: str) -> list[str] | None:
-    """Return the cells of one Markdown table row, or None for other lines."""
+    """Return the cells of one Markdown table row, or None for other lines.
+
+    A backslash-escaped pipe is a literal cell character, not a column
+    divider, so a finding or evidence cell can carry Markdown prose without
+    shifting the remaining columns.
+    """
     stripped = line.strip()
     if not (stripped.startswith("|") and stripped.endswith("|")):
         return None
-    return [cell.strip() for cell in stripped[1:-1].split("|")]
+    cells: list[str] = []
+    current: list[str] = []
+    escaped = False
+    for character in stripped[1:-1]:
+        if escaped:
+            current.append(character)
+            escaped = False
+        elif character == "\\":
+            escaped = True
+        elif character == "|":
+            cells.append("".join(current).strip())
+            current = []
+        else:
+            current.append(character)
+    if escaped:
+        current.append("\\")
+    cells.append("".join(current).strip())
+    return cells
 
 
 def _is_separator(cells: Sequence[str]) -> bool:
@@ -206,20 +230,35 @@ def _is_separator(cells: Sequence[str]) -> bool:
     )
 
 
-def _parse_confirmation(cell: str) -> tuple[str, Candidate | None]:
-    """Read a confirmation cell into its text and the candidate it covered."""
+def _source_url(cell: str) -> str | None:
+    """Return the permalink a finding cell carries, or None when unsupported."""
     text = cell.strip()
-    match = _CONFIRMED_FOR.search(text)
+    if text.startswith("http"):
+        return text.split()[0]
+    match = _SOURCE_LINK.fullmatch(text)
+    return match.group("url") if match else None
+
+
+def _parse_confirmation(cell: str) -> tuple[str, Candidate | None]:
+    """Read a confirmation cell into its text and the candidate it covered.
+
+    An explicit ``pending`` or ``unavailable`` cell wins over any URL it
+    carries, so a request link cannot become a confirmation. A bound
+    confirmation must match the documented ``<permalink> for <base>..<head>``
+    form; anything else stays unbound and therefore cannot report confirmed.
+    """
+    text = cell.strip()
+    lowered = text.casefold()
+    if lowered.startswith(PENDING):
+        return PENDING, None
+    if not text or lowered in {"-", UNAVAILABLE}:
+        return UNAVAILABLE, None
+    match = _CONFIRMED_FOR.fullmatch(text)
     if match:
         return (
             match.group("url"),
             Candidate(match.group("base"), match.group("head")),
         )
-    lowered = text.lower()
-    if lowered.startswith(PENDING):
-        return PENDING, None
-    if not text or lowered in {"-", UNAVAILABLE}:
-        return UNAVAILABLE, None
     return text, None
 
 
@@ -234,8 +273,16 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
     Returns
     -------
     tuple[Finding, ...]
-        One finding per table row, in published order. Rows without a source
-        permalink are ignored, and an empty disposition stays ``unknown``.
+        One finding per table row, in published order. A source cell may be a
+        bare permalink or a Markdown link. An empty disposition stays
+        ``unknown``.
+
+    Raises
+    ------
+    ValueError
+        Raised when a row after the header cannot be read as a finding. A
+        malformed row is reported rather than dropped, so recovery cannot
+        silently lose a published finding.
     """
     findings: list[Finding] = []
     seen_header = False
@@ -245,18 +292,21 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
             if seen_header and findings:
                 break
             continue
-        if tuple(cell.lower() for cell in cells[:4]) == TABLE_HEADER:
+        if tuple(cell.casefold() for cell in cells[:4]) == TABLE_HEADER:
             seen_header = True
             continue
-        if not seen_header or _is_separator(cells) or len(cells) < 4:
+        if not seen_header or _is_separator(cells):
             continue
+        if len(cells) < 4:
+            raise ValueError(f"index row has fewer than four columns: {line}")
         source, disposition, evidence, confirmation = cells[:4]
-        if not source.startswith("http"):
-            continue
+        permalink = _source_url(source)
+        if permalink is None:
+            raise ValueError(f"index row has no source permalink: {line}")
         confirmation_text, candidate = _parse_confirmation(confirmation)
         findings.append(
             Finding(
-                source=source,
+                source=permalink,
                 disposition=disposition or UNKNOWN,
                 evidence=evidence,
                 confirmation=confirmation_text,
@@ -267,11 +317,11 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
 
 
 def rebuild_ledger(
-    index: Comment | None,
+    lookup: IndexLookup,
     drafts: Iterable[Draft],
     local_evidence: Iterable[LocalEvidence],
 ) -> RecoveredLedger:
-    """Rebuild the local ledger from the index comment and retained records.
+    """Rebuild the local ledger from a selected index and retained records.
 
     Published findings keep their disposition, including an unknown one.
     Drafts without a published permalink remain pending and never become
@@ -279,8 +329,9 @@ def rebuild_ledger(
 
     Parameters
     ----------
-    index : Comment | None
-        The selected index comment, or None when no index is published.
+    lookup : IndexLookup
+        The index lookup. A competing or uneditable result is not a recovery
+        subject and raises instead of returning an empty ledger.
     drafts : Iterable[Draft]
         Local drafts, each carrying its published permalink when it has one.
     local_evidence : Iterable[LocalEvidence]
@@ -290,9 +341,23 @@ def rebuild_ledger(
     -------
     RecoveredLedger
         The rebuilt findings, pending drafts and retained evidence.
+
+    Raises
+    ------
+    ValueError
+        Raised when the lookup is competing, because recovery needs the
+        agreed index rather than a silent empty result.
     """
+    if lookup.state == COMPETING:
+        raise ValueError(
+            "competing review indexes require coordination; pass the agreed ID"
+        )
     return RecoveredLedger(
-        findings=parse_index_table(index.body) if index is not None else (),
+        findings=(
+            parse_index_table(lookup.comment.body)
+            if lookup.state == FOUND and lookup.comment is not None
+            else ()
+        ),
         pending_drafts=tuple(
             draft for draft in drafts if draft.published_url is None
         ),
@@ -325,45 +390,6 @@ def confirmation_state(finding: Finding, candidate: Candidate) -> str:
     return STALE
 
 
-def source_header(sources: Sequence[str]) -> tuple[str, ...]:
-    """Render one source line per permalink, or none for a new question.
-
-    Parameters
-    ----------
-    sources : Sequence[str]
-        Exact permalinks of the objects the response answers.
-
-    Returns
-    -------
-    tuple[str, ...]
-        One ``In response to:`` line per source, in the given order.
-    """
-    return tuple(f"In response to: {source}" for source in sources)
-
-
-def permalink_kind(url: str) -> str:
-    """Classify a GitHub permalink by the exact object it addresses.
-
-    Parameters
-    ----------
-    url : str
-        Candidate permalink.
-
-    Returns
-    -------
-    str
-        ``issue-comment``, ``review``, ``inline-comment``, or ``other``.
-    """
-    for fragment, kind in (
-        ("#issuecomment-", "issue-comment"),
-        ("#pullrequestreview-", "review"),
-        ("#discussion_r", "inline-comment"),
-    ):
-        if fragment in url:
-            return kind
-    return "other"
-
-
 def _read_json(source: str) -> object:
     """Read one JSON document from a path, or from standard input for ``-``."""
     if source == "-":
@@ -372,52 +398,123 @@ def _read_json(source: str) -> object:
 
 
 def _comment_pages(payload: object) -> tuple[tuple[Comment, ...], ...]:
-    """Convert a slurped paginated listing or a flat listing into pages."""
+    """Convert a slurped paginated listing or a flat listing into pages.
+
+    Raises
+    ------
+    ValueError
+        Raised for a non-list payload, a mixed page/flat shape, a non-object
+        entry, or a comment without a numeric id.
+    """
     if not isinstance(payload, list):
-        raise SystemExit("review_index: expected a JSON list of comments")
+        raise ValueError("expected a JSON list of comments")
     if all(isinstance(page, list) for page in payload):
         pages = payload
     elif all(isinstance(item, dict) for item in payload):
         pages = [payload]
     else:
-        raise SystemExit(
-            "review_index: expected comment pages or a flat comment list"
-        )
-    return tuple(
-        tuple(
-            Comment(id=int(item["id"]), body=str(item.get("body", "")))
-            for item in page
-        )
-        for page in pages
-    )
+        raise ValueError("expected comment pages or a flat comment list")
+    converted: list[tuple[Comment, ...]] = []
+    for page in pages:
+        comments: list[Comment] = []
+        for item in page:
+            if not isinstance(item, dict):
+                raise ValueError("comment page contains a non-object entry")
+            try:
+                ident = int(item["id"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError("comment is missing a numeric id") from error
+            comments.append(Comment(id=ident, body=str(item.get("body", ""))))
+        converted.append(tuple(comments))
+    return tuple(converted)
 
 
 def _drafts(payload: object) -> tuple[Draft, ...]:
-    """Convert a JSON list of draft records into drafts."""
+    """Convert a JSON list of draft records into drafts.
+
+    Raises
+    ------
+    ValueError
+        Raised when the payload is not a list or an entry is not an object.
+    """
     if not isinstance(payload, list):
-        raise SystemExit("review_index: expected a JSON list of drafts")
-    return tuple(
-        Draft(
-            body=str(item.get("body", "")),
-            published_url=item.get("published_url"),
+        raise ValueError("expected a JSON list of drafts")
+    drafts: list[Draft] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            raise ValueError("draft record is not a JSON object")
+        drafts.append(
+            Draft(
+                body=str(item.get("body", "")),
+                published_url=item.get("published_url"),
+            )
         )
-        for item in payload
-        if isinstance(item, dict)
-    )
+    return tuple(drafts)
 
 
 def _evidence(payload: object) -> tuple[LocalEvidence, ...]:
-    """Convert a JSON list of evidence records into local evidence."""
+    """Convert a JSON list of evidence records into local evidence.
+
+    Raises
+    ------
+    ValueError
+        Raised when the payload is not a list or an entry is not an object.
+    """
     if not isinstance(payload, list):
-        raise SystemExit("review_index: expected a JSON list of evidence records")
-    return tuple(
-        LocalEvidence(
-            revision=str(item.get("revision", "")),
-            summary=str(item.get("summary", "")),
+        raise ValueError("expected a JSON list of evidence records")
+    evidence: list[LocalEvidence] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            raise ValueError("evidence record is not a JSON object")
+        evidence.append(
+            LocalEvidence(
+                revision=str(item.get("revision", "")),
+                summary=str(item.get("summary", "")),
+            )
         )
-        for item in payload
-        if isinstance(item, dict)
-    )
+    return tuple(evidence)
+
+
+def _findings(payload: object) -> tuple[Finding, ...]:
+    """Convert a recovered-ledger JSON result into findings.
+
+    Raises
+    ------
+    ValueError
+        Raised when the payload is not a list or an object carrying one, or
+        when a finding record is malformed.
+    """
+    if isinstance(payload, dict):
+        payload = payload.get("findings")
+    if not isinstance(payload, list):
+        raise ValueError("expected a JSON list of findings")
+    findings: list[Finding] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            raise ValueError("finding record is not a JSON object")
+        candidate = item.get("confirmed_candidate")
+        confirmed: Candidate | None = None
+        if candidate is not None:
+            if not isinstance(candidate, dict):
+                raise ValueError("confirmed_candidate is not a JSON object")
+            try:
+                confirmed = Candidate(
+                    str(candidate["base"]), str(candidate["head"])
+                )
+            except KeyError as error:
+                raise ValueError(
+                    "confirmed_candidate is missing base or head"
+                ) from error
+        findings.append(
+            Finding(
+                source=str(item.get("source", "")),
+                disposition=str(item.get("disposition", UNKNOWN)),
+                evidence=str(item.get("evidence", "")),
+                confirmation=str(item.get("confirmation", UNAVAILABLE)),
+                confirmed_candidate=confirmed,
+            )
+        )
+    return tuple(findings)
 
 
 def _lookup_payload(lookup: IndexLookup) -> dict[str, object]:
@@ -461,7 +558,7 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run one lookup or recovery command and print its JSON result."""
+    """Run one lookup, recovery or confirmation command and print its JSON."""
     parser = argparse.ArgumentParser(
         prog="review_index.py",
         description="Locate or recover the published PR review index.",
@@ -476,31 +573,60 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     rebuild = commands.add_parser("rebuild", help="Rebuild a lost local ledger.")
     rebuild.add_argument("--pr", type=int, required=True)
+    rebuild.add_argument("--agreed-id", type=int)
     rebuild.add_argument("--drafts")
     rebuild.add_argument("--evidence")
     rebuild.add_argument("pages", nargs="?", default="-")
 
-    arguments = parser.parse_args(argv)
-    pages = _comment_pages(_read_json(arguments.pages))
-    if arguments.command == "find":
-        lookup = find_index(
-            pages,
-            arguments.pr,
-            agreed_comment_id=arguments.agreed_id,
-            can_edit=not arguments.no_edit,
-        )
-        print(json.dumps(_lookup_payload(lookup), indent=2, sort_keys=True))
-        return 0
-
-    lookup = find_index(pages, arguments.pr)
-    index = lookup.comment if lookup.state == FOUND else None
-    drafts = _drafts(_read_json(arguments.drafts)) if arguments.drafts else ()
-    evidence = (
-        _evidence(_read_json(arguments.evidence)) if arguments.evidence else ()
+    confirm = commands.add_parser(
+        "confirmation", help="Report confirmation state for recovered findings."
     )
-    ledger = rebuild_ledger(index, drafts, evidence)
-    print(json.dumps(_ledger_payload(ledger), indent=2, sort_keys=True))
-    return 0
+    confirm.add_argument("--base", required=True)
+    confirm.add_argument("--head", required=True)
+    confirm.add_argument("findings", nargs="?", default="-")
+
+    arguments = parser.parse_args(argv)
+    try:
+        if arguments.command == "confirmation":
+            candidate = Candidate(arguments.base, arguments.head)
+            states = [
+                {
+                    "source": finding.source,
+                    "state": confirmation_state(finding, candidate),
+                }
+                for finding in _findings(_read_json(arguments.findings))
+            ]
+            print(json.dumps(states, indent=2, sort_keys=True))
+            return 0
+        pages = _comment_pages(_read_json(arguments.pages))
+        if arguments.command == "find":
+            lookup = find_index(
+                pages,
+                arguments.pr,
+                agreed_comment_id=arguments.agreed_id,
+                can_edit=not arguments.no_edit,
+            )
+            print(json.dumps(_lookup_payload(lookup), indent=2, sort_keys=True))
+            return 0
+        lookup = find_index(
+            pages, arguments.pr, agreed_comment_id=arguments.agreed_id
+        )
+        drafts = (
+            _drafts(_read_json(arguments.drafts)) if arguments.drafts else ()
+        )
+        evidence = (
+            _evidence(_read_json(arguments.evidence))
+            if arguments.evidence
+            else ()
+        )
+        ledger = rebuild_ledger(lookup, drafts, evidence)
+        payload = _ledger_payload(ledger)
+        payload["lookup"] = _lookup_payload(lookup)
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+    except (ValueError, OSError) as error:
+        print(f"review_index: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

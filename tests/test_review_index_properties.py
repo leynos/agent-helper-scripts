@@ -14,10 +14,11 @@ from hypothesis import assume, given, settings, strategies as st
 from review_index_test_support import review_index
 
 
-COMMENTS = st.builds(
+SAFE_TEXT = st.text(alphabet="abcdefghijklmnopqrstuvwxyz ", max_size=20)
+ORDINARY = st.builds(
     review_index.Comment,
     id=st.integers(min_value=1, max_value=10**6),
-    body=st.text(max_size=40),
+    body=SAFE_TEXT,
 )
 HEX = st.from_regex(r"[0-9a-f]{7,40}", fullmatch=True)
 URL = "https://example.test/pull/326#issuecomment-9"
@@ -34,28 +35,48 @@ def _index_body(rows: tuple[str, ...]) -> str:
     )
 
 
+def _marker(comment_id: int, pr_number: int) -> object:
+    """Build one index comment for a PR number."""
+    return review_index.Comment(
+        id=comment_id,
+        body=f"<!-- pr-review-index -->\nPR: #{pr_number}\n",
+    )
+
+
 @settings(max_examples=50, deadline=None)
 @given(
-    comments=st.lists(COMMENTS, max_size=8),
+    count=st.integers(min_value=0, max_value=3),
+    pr_number=st.integers(min_value=1, max_value=10**6),
+    others=st.lists(ORDINARY, max_size=4),
     boundaries=st.lists(st.booleans(), max_size=8),
 )
-def test_page_partition_does_not_change_the_lookup(
-    comments: list[object], boundaries: list[bool]
+def test_page_partition_preserves_the_located_index(
+    count: int,
+    pr_number: int,
+    others: list[object],
+    boundaries: list[bool],
 ) -> None:
-    """The state and action depend on the comments, not their page split."""
+    """Splitting a list that contains matching markers changes no decision."""
+    markers = [_marker(10**6 + index, pr_number) for index in range(count)]
+    comments = [*markers, *others]
     pages: list[list[object]] = []
     current: list[object] = []
-    for comment, boundary in zip(comments, boundaries):
+    for index, comment in enumerate(comments):
         current.append(comment)
-        if boundary:
+        if index < len(boundaries) and boundaries[index]:
             pages.append(current)
             current = []
     pages.append(current)
-    flat = review_index.find_index((tuple(comments),), 326)
+    flat = review_index.find_index((tuple(comments),), pr_number)
     split = review_index.find_index(
-        tuple(tuple(page) for page in pages), 326
+        tuple(tuple(page) for page in pages), pr_number
     )
     assert (flat.state, flat.action) == (split.state, split.action)
+    expected = {
+        0: (review_index.ABSENT, review_index.CREATE),
+        1: (review_index.FOUND, review_index.UPDATE),
+    }.get(count, (review_index.COMPETING, review_index.COORDINATE))
+    assert (flat.state, flat.action) == expected
 
 
 @settings(max_examples=50, deadline=None)
@@ -69,20 +90,8 @@ def test_marker_count_selects_absent_found_or_competing(
 ) -> None:
     """Only complete PR identities count, and their number selects the state."""
     assume(other_pr != pr_number)
-    comments = [
-        review_index.Comment(
-            id=index + 1,
-            body=f"<!-- pr-review-index -->\nPR: #{pr_number}\n",
-        )
-        for index in range(count)
-    ]
-    comments += [
-        review_index.Comment(
-            id=100 + index,
-            body=f"<!-- pr-review-index -->\nPR: #{other_pr}\n",
-        )
-        for index in range(3)
-    ]
+    comments = [_marker(index + 1, pr_number) for index in range(count)]
+    comments += [_marker(100 + index, other_pr) for index in range(3)]
     lookup = review_index.find_index((tuple(comments),), pr_number)
     expected = {
         0: (review_index.ABSENT, review_index.CREATE),
@@ -130,7 +139,9 @@ def test_rebuild_keeps_exactly_the_unpublished_drafts(
     drafts: list[object],
 ) -> None:
     """Pending drafts are exactly the drafts without a published permalink."""
-    ledger = review_index.rebuild_ledger(None, drafts, ())
+    ledger = review_index.rebuild_ledger(
+        review_index.find_index((), 326), drafts, ()
+    )
     assert ledger.pending_drafts == tuple(
         draft for draft in drafts if draft.published_url is None
     )
@@ -152,7 +163,8 @@ def test_rebuild_preserves_every_published_disposition(
         for disposition in dispositions
     )
     index = review_index.Comment(id=9, body=_index_body(rows))
-    ledger = review_index.rebuild_ledger(index, (), ())
+    lookup = review_index.find_index(((index,),), 326)
+    ledger = review_index.rebuild_ledger(lookup, (), ())
     assert [finding.disposition for finding in ledger.findings] == [
         disposition or review_index.UNKNOWN for disposition in dispositions
     ]

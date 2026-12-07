@@ -26,6 +26,7 @@ HEAD = "b" * 40
 OTHER_BASE = "c" * 40
 SOURCE = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecomment-1"
 CONFIRMATION = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecomment-2"
+ROW = "| {source} | {disposition} | {evidence} | {confirmation} |"
 
 
 def _comment(comment_id: int, body: str) -> object:
@@ -56,16 +57,33 @@ def _row(
     disposition: str = "fixed",
     evidence: str = "commit abc123",
     confirmation: str = "pending",
+    source: str = SOURCE,
 ) -> str:
     """Render one index table row."""
-    return f"| {SOURCE} | {disposition} | {evidence} | {confirmation} |"
+    return ROW.format(
+        source=source,
+        disposition=disposition,
+        evidence=evidence,
+        confirmation=confirmation,
+    )
+
+
+def _found(index: object) -> object:
+    """Return the found lookup for one index comment."""
+    lookup = review_index.find_index(((index,),), 326)
+    assert lookup.state == review_index.FOUND
+    return lookup
 
 
 @pytest.mark.parametrize(
     ("pages", "state", "action"),
     [
         ((), review_index.ABSENT, review_index.CREATE),
-        (([_comment(1, "an ordinary comment")],), review_index.ABSENT, review_index.CREATE),
+        (
+            ([_comment(1, "an ordinary comment")],),
+            review_index.ABSENT,
+            review_index.CREATE,
+        ),
         (([], [_index(7)]), review_index.FOUND, review_index.UPDATE),
         (([_index(7), _index(8)],), review_index.COMPETING, review_index.COORDINATE),
         (([], [_index(7), _index(8)]), review_index.COMPETING, review_index.COORDINATE),
@@ -86,17 +104,29 @@ def test_find_index_across_paginated_pages(
     assert (lookup.state, lookup.action) == (state, action)
 
 
-def test_index_for_another_pr_is_not_adopted() -> None:
-    """A marker is not reused when it names another PR or a prefix."""
+def test_index_identity_uses_only_its_own_metadata() -> None:
+    """A row link to another PR cannot identify the index as that PR's."""
     assert review_index.find_index(((_index(7, 999),),), 326).state == (
         review_index.ABSENT
     )
     prefix = _comment(8, "<!-- pr-review-index -->\n\nPR: #3260\n")
     assert review_index.find_index(((prefix,),), 326).state == review_index.ABSENT
-    url_prefix = _comment(
-        9, "<!-- pr-review-index -->\n\nhttps://github.com/o/r/pull/3260\n"
+    conflicting = _comment(
+        9,
+        "<!-- pr-review-index -->\n\nPR: #3260\n\n"
+        f"| Finding | Disposition | Evidence | Confirmation |\n"
+        f"| --- | --- | --- | --- |\n| {SOURCE} | fixed | e | pending |\n",
     )
-    assert review_index.find_index(((url_prefix,),), 326).state == review_index.ABSENT
+    assert review_index.find_index(((conflicting,),), 326).state == (
+        review_index.ABSENT
+    )
+    cross_link = _index(
+        10,
+        rows=(_row(source="https://github.com/o/r/pull/3260#issuecomment-5"),),
+    )
+    assert review_index.find_index(((cross_link,),), 326).state == (
+        review_index.FOUND
+    )
 
 
 def test_agreed_comment_id_resolves_competing_markers() -> None:
@@ -125,20 +155,84 @@ def test_parse_index_table_reads_dispositions_and_confirmations() -> None:
         rows=(
             _row(disposition="fixed", confirmation="pending"),
             _row(disposition="", confirmation="unavailable"),
-            f"| not a permalink | rejected | reason | pending |",
+            _row(source=f"[Finding]({SOURCE})", disposition="rejected"),
         ),
     ).body
     findings = review_index.parse_index_table(body)
-    assert [finding.disposition for finding in findings] == ["fixed", "unknown"]
+    assert [finding.disposition for finding in findings] == [
+        "fixed",
+        "unknown",
+        "rejected",
+    ]
     assert findings[0].evidence == "commit abc123"
     assert findings[0].confirmation == review_index.PENDING
+    assert findings[2].source == SOURCE
+
+
+def test_parse_index_table_preserves_escaped_pipes() -> None:
+    """An escaped pipe stays in its cell rather than shifting the columns."""
+    body = _index(
+        7, rows=(_row(evidence="one \\| two", disposition="fixed"),)
+    ).body
+    finding = review_index.parse_index_table(body)[0]
+    assert finding.evidence == "one | two"
+    assert finding.disposition == "fixed"
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        f"| {SOURCE} | fixed |",
+        "| not a permalink | fixed | evidence | pending |",
+    ],
+    ids=["too-few-columns", "no-source-permalink"],
+)
+def test_parse_index_table_rejects_malformed_rows(row: str) -> None:
+    """A malformed row is reported rather than silently dropped."""
+    with pytest.raises(ValueError, match="index row"):
+        review_index.parse_index_table(_index(7, rows=(row,)).body)
+
+
+def test_pending_request_link_is_not_a_confirmation() -> None:
+    """A pending cell keeps its URL but cannot report a bound confirmation."""
+    cell = f"pending: {CONFIRMATION} for {BASE}..{HEAD}"
+    finding = review_index.parse_index_table(
+        _index(7, rows=(_row(confirmation=cell),)).body
+    )[0]
+    assert finding.confirmation == review_index.PENDING
+    assert finding.confirmed_candidate is None
+    assert (
+        review_index.confirmation_state(
+            finding, review_index.Candidate(BASE, HEAD)
+        )
+        == review_index.PENDING
+    )
+
+
+def test_only_the_documented_confirmation_form_binds_a_candidate() -> None:
+    """A bare URL or non-standard prefix is unbound, not a confirmation."""
+    for cell in (
+        CONFIRMATION,
+        f"confirmed: {CONFIRMATION} for {BASE}..{HEAD}",
+    ):
+        finding = review_index.parse_index_table(
+            _index(7, rows=(_row(confirmation=cell),)).body
+        )[0]
+        assert finding.confirmed_candidate is None
+        assert (
+            review_index.confirmation_state(
+                finding, review_index.Candidate(BASE, HEAD)
+            )
+            == review_index.UNAVAILABLE
+        )
 
 
 def test_confirmation_cell_binds_the_base_and_head() -> None:
     """A confirmation cell carries the candidate pair it covered."""
-    cell = f"{CONFIRMATION} for {BASE}..{HEAD}"
     finding = review_index.parse_index_table(
-        _index(7, rows=(_row(confirmation=cell),)).body
+        _index(
+            7, rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),)
+        ).body
     )[0]
     assert finding.confirmation == CONFIRMATION
     assert finding.confirmed_candidate == review_index.Candidate(BASE, HEAD)
@@ -167,7 +261,7 @@ def test_rebuild_preserves_unknown_findings_and_pending_drafts() -> None:
         review_index.LocalEvidence(revision=BASE, summary="gates passed"),
         review_index.LocalEvidence(revision=HEAD, summary="spelling failed"),
     )
-    ledger = review_index.rebuild_ledger(index, drafts, evidence)
+    ledger = review_index.rebuild_ledger(_found(index), drafts, evidence)
     assert [finding.disposition for finding in ledger.findings] == [
         review_index.UNKNOWN,
         "fixed",
@@ -178,55 +272,34 @@ def test_rebuild_preserves_unknown_findings_and_pending_drafts() -> None:
     assert [item.revision for item in ledger.evidence] == [BASE, HEAD]
 
 
+def test_rebuild_without_an_index_keeps_pending_drafts() -> None:
+    """A lost or unpublished index does not discard local coordination."""
+    ledger = review_index.rebuild_ledger(
+        review_index.find_index((), 326),
+        (review_index.Draft("unposted"),),
+        (review_index.LocalEvidence(BASE, "gates"),),
+    )
+    assert ledger.findings == ()
+    assert [draft.body for draft in ledger.pending_drafts] == ["unposted"]
+    assert [item.revision for item in ledger.evidence] == [BASE]
+
+
+def test_rebuild_refuses_a_competing_index() -> None:
+    """Recovery does not return an empty ledger when the index is ambiguous."""
+    lookup = review_index.find_index(((_index(7), _index(8)),), 326)
+    with pytest.raises(ValueError, match="competing"):
+        review_index.rebuild_ledger(lookup, (), ())
+
+
 def test_rebuild_reads_an_edited_banner_in_place() -> None:
     """A changed index body replaces the earlier rows rather than merging them."""
     first = _index(7, rows=(_row(disposition="fixed"),))
     edited = _index(7, rows=(_row(disposition="rejected", evidence="evidence"),))
-    before = review_index.rebuild_ledger(first, (), ())
-    after = review_index.rebuild_ledger(edited, (), ())
+    before = review_index.rebuild_ledger(_found(first), (), ())
+    after = review_index.rebuild_ledger(_found(edited), (), ())
     assert before.findings[0].disposition == "fixed"
     assert after.findings[0].disposition == "rejected"
     assert after.findings[0].evidence == "evidence"
-
-
-def test_confirmation_states_cover_pending_and_unavailable() -> None:
-    """A finding without a bound confirmation never reports confirmed."""
-    candidate = review_index.Candidate(BASE, HEAD)
-    pending = review_index.Finding(SOURCE, confirmation=review_index.PENDING)
-    unavailable = review_index.Finding(SOURCE)
-    unbound_url = review_index.Finding(SOURCE, confirmation=CONFIRMATION)
-    for finding in (pending, unavailable, unbound_url):
-        assert review_index.confirmation_state(finding, candidate) != (
-            review_index.CONFIRMED
-        )
-    assert review_index.confirmation_state(pending, candidate) == review_index.PENDING
-    assert (
-        review_index.confirmation_state(unavailable, candidate)
-        == review_index.UNAVAILABLE
-    )
-
-
-@pytest.mark.parametrize(
-    ("url", "kind"),
-    [
-        ("https://github.com/o/r/issues/1#issuecomment-2", "issue-comment"),
-        ("https://github.com/o/r/pull/1#pullrequestreview-2", "review"),
-        ("https://github.com/o/r/pull/1#discussion_r2", "inline-comment"),
-        ("https://github.com/o/r/pull/1", "other"),
-    ],
-)
-def test_permalink_kind_matches_the_github_object(url: str, kind: str) -> None:
-    """A response keeps the exact URL type of the object it answers."""
-    assert review_index.permalink_kind(url) == kind
-
-
-def test_standalone_header_omits_a_source_for_a_new_question() -> None:
-    """New questions carry no invented antecedent."""
-    assert review_index.source_header([]) == ()
-    assert review_index.source_header([SOURCE, CONFIRMATION]) == (
-        f"In response to: {SOURCE}",
-        f"In response to: {CONFIRMATION}",
-    )
 
 
 def _run_helper(*arguments: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
@@ -255,6 +328,20 @@ def test_cli_find_reports_the_paginated_lookup() -> None:
     }
 
 
+def test_cli_find_passes_the_agreed_id_and_no_edit() -> None:
+    """The find command forwards both selection options to the lookup."""
+    pages = [[{"id": 7, "body": _index(7).body}, {"id": 8, "body": _index(8).body}]]
+    agreed = _run_helper(
+        "find", "--pr", "326", "--agreed-id", "8", stdin=json.dumps(pages)
+    )
+    assert agreed.returncode == 0, agreed.stderr
+    assert json.loads(agreed.stdout)["comment_id"] == 8
+    uneditable = _run_helper(
+        "find", "--pr", "326", "--no-edit", stdin=json.dumps([[{"id": 7, "body": _index(7).body}]])
+    )
+    assert json.loads(uneditable.stdout)["action"] == review_index.COORDINATE
+
+
 def test_cli_rebuild_reports_pending_drafts(tmp_path: Path) -> None:
     """The helper's rebuild command keeps unsent drafts pending."""
     pages = [[{"id": 7, "body": _index(7, rows=(_row(disposition=""),)).body}]]
@@ -262,18 +349,122 @@ def test_cli_rebuild_reports_pending_drafts(tmp_path: Path) -> None:
     pages_path.write_text(json.dumps(pages), encoding="utf-8")
     drafts_path = tmp_path / "drafts.json"
     drafts_path.write_text(
-        json.dumps([{"body": "unposted"}, {"body": "posted", "published_url": CONFIRMATION}]),
+        json.dumps(
+            [{"body": "unposted"}, {"body": "posted", "published_url": CONFIRMATION}]
+        ),
         encoding="utf-8",
     )
     done = _run_helper(
-        "rebuild",
-        "--pr",
-        "326",
-        "--drafts",
-        str(drafts_path),
-        str(pages_path),
+        "rebuild", "--pr", "326", "--drafts", str(drafts_path), str(pages_path)
     )
     assert done.returncode == 0, done.stderr
     result = json.loads(done.stdout)
     assert result["findings"][0]["disposition"] == review_index.UNKNOWN
     assert result["pending_drafts"] == [{"body": "unposted"}]
+    assert result["lookup"]["state"] == review_index.FOUND
+
+
+def test_cli_rebuild_passes_the_evidence_file(tmp_path: Path) -> None:
+    """The rebuild command forwards retained evidence without inventing any."""
+    pages_path = tmp_path / "pages.json"
+    pages_path.write_text(
+        json.dumps([[{"id": 7, "body": _index(7, rows=(_row(),)).body}]]),
+        encoding="utf-8",
+    )
+    evidence_path = tmp_path / "evidence.json"
+    evidence_path.write_text(
+        json.dumps([{"revision": BASE, "summary": "gates passed"}]),
+        encoding="utf-8",
+    )
+    done = _run_helper(
+        "rebuild", "--pr", "326", "--evidence", str(evidence_path), str(pages_path)
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["evidence"] == [
+        {"revision": BASE, "summary": "gates passed"}
+    ]
+
+
+def test_cli_rebuild_uses_the_agreed_id_and_reports_competing(tmp_path: Path) -> None:
+    """Competing recovery fails unless the agreed index is supplied."""
+    pages = [[{"id": 7, "body": _index(7).body}, {"id": 8, "body": _index(8).body}]]
+    pages_path = tmp_path / "pages.json"
+    pages_path.write_text(json.dumps(pages), encoding="utf-8")
+    conflict = _run_helper("rebuild", "--pr", "326", str(pages_path))
+    assert conflict.returncode == 2
+    assert "competing" in conflict.stderr
+    agreed = _run_helper(
+        "rebuild", "--pr", "326", "--agreed-id", "8", str(pages_path)
+    )
+    assert agreed.returncode == 0, agreed.stderr
+    assert json.loads(agreed.stdout)["lookup"]["comment_id"] == 8
+
+
+def test_cli_confirmation_reports_each_state(tmp_path: Path) -> None:
+    """The confirmation command evaluates recovered findings for one candidate."""
+    pages = [[{"id": 7, "body": _index(7, rows=(
+        _row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),
+        _row(source=f"{SOURCE}-2", confirmation="pending"),
+    )).body}]]
+    pages_path = tmp_path / "pages.json"
+    pages_path.write_text(json.dumps(pages), encoding="utf-8")
+    rebuilt = _run_helper("rebuild", "--pr", "326", str(pages_path))
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    confirmed = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, stdin=rebuilt.stdout
+    )
+    assert confirmed.returncode == 0, confirmed.stderr
+    assert [item["state"] for item in json.loads(confirmed.stdout)] == [
+        review_index.CONFIRMED,
+        review_index.PENDING,
+    ]
+    retargeted = _run_helper(
+        "confirmation", "--base", OTHER_BASE, "--head", HEAD, stdin=rebuilt.stdout
+    )
+    assert json.loads(retargeted.stdout)[0]["state"] == review_index.STALE
+
+
+@pytest.mark.parametrize(
+    ("arguments", "payload", "message"),
+    [
+        (("find", "--pr", "326"), "{}", "expected a JSON list of comments"),
+        (("find", "--pr", "326"), '[{"id": 1}, []]', "comment pages or a flat"),
+        (("find", "--pr", "326"), '[[{"body": "x"}]]', "missing a numeric id"),
+        (("rebuild", "--pr", "326"), "{}", "expected a JSON list of comments"),
+        (("find",), "[]", "required"),
+    ],
+    ids=["non-list", "mixed-shapes", "missing-id", "rebuild-non-list", "missing-pr"],
+)
+def test_cli_rejects_malformed_input(
+    arguments: tuple[str, ...], payload: str, message: str
+) -> None:
+    """Malformed input exits non-zero with a bounded diagnostic."""
+    done = _run_helper(*arguments, stdin=payload)
+    assert done.returncode != 0
+    assert message in done.stderr
+
+
+def test_cli_rejects_a_non_object_draft_record(tmp_path: Path) -> None:
+    """A non-object draft is reported rather than silently dropped."""
+    pages_path = tmp_path / "pages.json"
+    pages_path.write_text(json.dumps([]), encoding="utf-8")
+    drafts_path = tmp_path / "drafts.json"
+    drafts_path.write_text(json.dumps(["junk"]), encoding="utf-8")
+    done = _run_helper(
+        "rebuild", "--pr", "326", "--drafts", str(drafts_path), str(pages_path)
+    )
+    assert done.returncode == 2
+    assert "draft record" in done.stderr
+
+
+def test_cli_rejects_a_non_list_drafts_file(tmp_path: Path) -> None:
+    """A drafts document that is not a list is reported, not ignored."""
+    pages_path = tmp_path / "pages.json"
+    pages_path.write_text(json.dumps([]), encoding="utf-8")
+    drafts_path = tmp_path / "drafts.json"
+    drafts_path.write_text(json.dumps({}), encoding="utf-8")
+    done = _run_helper(
+        "rebuild", "--pr", "326", "--drafts", str(drafts_path), str(pages_path)
+    )
+    assert done.returncode == 2
+    assert "expected a JSON list of drafts" in done.stderr

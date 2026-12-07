@@ -74,6 +74,12 @@ RULE_CITATIONS = {
         "Use `rebuild` after a lost ledger to recover the published rows while"
         " keeping unsent drafts pending.",
     ),
+    "helper-confirmation": RuleCitation(
+        "index",
+        "Find or recover the ledger and index",
+        "Use `confirmation` to report whether each recovered finding's"
+        " confirmation still covers the candidate pair.",
+    ),
     "rebuild-from-github": RuleCitation(
         "index",
         "Find or recover the ledger and index",
@@ -162,8 +168,9 @@ RULE_CITATIONS = {
     "pre-merge-reciprocal": RuleCitation(
         "comments",
         "Pre-merge checks",
-        "In your reply, link each source and the reviewed base/head, identify"
-        " anything you could not reassess, and state each row's disposition.",
+        "In your reply, link each source, each fix or evidence for its"
+        " disposition, and the reviewed base/head; identify anything you could"
+        " not reassess.",
     ),
     "approval-index": RuleCitation(
         "comments",
@@ -184,14 +191,26 @@ RULE_CITATIONS = {
     "comenq-focused-reciprocal": RuleCitation(
         "comenq",
         "Review recovery handoff",
-        "In your reply, link the source and the reviewed base/head, identify"
-        " anything you could not reassess, and confirm or reject the"
-        " disposition above.",
+        "In your reply, link the source, the fix or evidence you reviewed, and"
+        " the reviewed base/head; identify anything you could not reassess,"
+        " and confirm or reject the disposition above.",
+    ),
+    "comenq-focused-index": RuleCitation(
+        "comenq",
+        "Review recovery handoff",
+        "Published review index: <issue comment permalink>.",
     ),
     "comenq-premerge-source": RuleCitation(
         "comenq",
         "Pre-merge checks reconciliation",
         "In response to: <pre-merge summary or review permalink>",
+    ),
+    "comenq-premerge-reciprocal": RuleCitation(
+        "comenq",
+        "Pre-merge checks reconciliation",
+        "In your reply, link each source, each fix or evidence for its"
+        " disposition, and the reviewed base/head; identify anything you could"
+        " not reassess.",
     ),
 }
 

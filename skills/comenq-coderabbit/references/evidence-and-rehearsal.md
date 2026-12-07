@@ -47,9 +47,12 @@ Previous inspection: <actual commit/scope and any limitations>.
 
 Please <recompute this named check / confirm this specific disposition /
 identify any required inspection still missing>. In your reply, link the
-source and the reviewed base/head, identify anything you could not reassess,
-and confirm or reject the disposition above. This is a focused follow-up, not
-a claim that an earlier failed review completed successfully.
+source, the fix or evidence you reviewed, and the reviewed base/head; identify
+anything you could not reassess, and confirm or reject the disposition above.
+This is a focused follow-up, not a claim that an earlier failed review
+completed successfully.
+
+Published review index: <issue comment permalink>.
 ```
 
 For a documentation percentage, include the population, numerator, denominator,
@@ -78,7 +81,7 @@ In response to: <pre-merge summary or review permalink>
 
 If further work is required, please provide an AI agent prompt for the remaining work to be done to address these failures.
 
-In your reply, link each source and the reviewed base/head, identify anything you could not reassess, and state each row's disposition.
+In your reply, link each source, each fix or evidence for its disposition, and the reviewed base/head; identify anything you could not reassess.
 
 Do not treat warnings as optional or aspirational. Where a change is out of scope for this PR, propose a GitHub issue unless one exists already. (Treat o11y, code safety, documentation and validation coverage as in scope).
 

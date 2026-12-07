@@ -161,7 +161,7 @@ SUPPLIED_TEMPLATES = (
 
 If further work is required, please provide an AI agent prompt for the remaining work to be done to address these failures.
 
-In your reply, link each source and the reviewed base/head, identify anything you could not reassess, and state each row's disposition.
+In your reply, link each source, each fix or evidence for its disposition, and the reviewed base/head; identify anything you could not reassess.
 
 Do not treat warnings as optional or aspirational. Where a change is out of scope for this PR, propose a GitHub issue unless one exists already. (Treat o11y, code safety, documentation and validation coverage as in scope).
 

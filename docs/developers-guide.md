@@ -990,8 +990,8 @@ The review-index workflow has an executable half.
 `skills/pr-babysitting/scripts/review_index.py` locates one published index
 across paginated issue-comment pages, reports create/update/coordinate,
 rebuilds a lost ledger without promoting drafts, and binds confirmations to a
-base/head pair. Its `find` and `rebuild` commands read the JSON shapes
-`gh api --paginate --slurp` prints and never write to GitHub.
+base/head pair. Its `find`, `rebuild` and `confirmation` commands read the JSON
+shapes `gh api --paginate --slurp` prints and never write to GitHub.
 `tests/review_index_test_support.py` loads the shipped file by path.
 `tests/test_review_index_helper.py` covers lookup, recovery and confirmation;
 `tests/test_review_index_properties.py` checks page-partition,

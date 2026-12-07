@@ -26,8 +26,10 @@ index ID and URL after readback and update that comment in place.
 Run `scripts/review_index.py find` over the saved paginated comment JSON before
 creating an index. It reports `absent` with `create`, `found` with `update` or
 `coordinate`, and `competing` with `coordinate`. Use `rebuild` after a lost
-ledger to recover the published rows while keeping unsent drafts pending. The
-helper never posts or edits; publish through the comment routes below.
+ledger to recover the published rows while keeping unsent drafts pending. Use
+`confirmation` to report whether each recovered finding's confirmation still
+covers the candidate pair. The helper never posts or edits; publish through the
+comment routes below.
 
 If the ledger is lost, rebuild it from the current GitHub objects and available
 local execution evidence. Preserve findings whose disposition is unknown. Label

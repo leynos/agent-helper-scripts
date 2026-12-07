@@ -269,8 +269,8 @@ Published review index: <issue comment permalink>.
 
 Do not treat warnings as optional or aspirational. Please confirm the resolved
 rows and provide an AI coding agent prompt for any valid remaining work.
-In your reply, link each source and the reviewed base/head, identify anything
-you could not reassess, and state each row's disposition.
+In your reply, link each source, each fix or evidence for its disposition, and
+the reviewed base/head; identify anything you could not reassess.
 Please keep separately planned follow-up actions outside this PR's scope.
 ```
 

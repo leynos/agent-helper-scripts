@@ -1,10 +1,10 @@
 """End-to-end tests for the review-index helper over recorded `gh` output.
 
 The tests invoke a recorded `gh` stand-in as a subprocess, parse the paginated
-JSON it prints exactly as `gh api --paginate --slurp` would, and pass that
-output to the shipped helper. The stand-in records every invocation, so a test
-that passes proves the helper read a real command boundary rather than a local
-fixture object.
+JSON it prints exactly as `gh api --paginate --slurp` would, and feed that
+output to the shipped helper's command line. The stand-in records every
+invocation, so a passing test proves the helper read a real command boundary
+rather than a local fixture object.
 """
 
 from __future__ import annotations
@@ -13,10 +13,11 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
-from review_index_test_support import review_index
+from review_index_test_support import HELPER
 
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "review-index-gh"
@@ -43,11 +44,17 @@ def _index_body(rows: tuple[str, ...] = ()) -> str:
     )
 
 
-def _serve(tmp_path: Path, pages: list[list[dict[str, object]]]) -> list[list[dict]]:
-    """Serve the pages through the stand-in and return its parsed answer."""
+def _shim(tmp_path: Path) -> Path:
+    """Place a runnable stand-in in the test's own directory."""
     shim = tmp_path / "gh"
     shutil.copy2(SHIM, shim)
     shim.chmod(0o755)
+    return shim
+
+
+def _serve(tmp_path: Path, pages: list[list[dict[str, object]]]) -> list[list[dict]]:
+    """Serve the pages through the stand-in and return its parsed answer."""
+    shim = _shim(tmp_path)
     (tmp_path / "comments.json").write_text(json.dumps(pages), encoding="utf-8")
     done = subprocess.run(
         [str(shim), "api", "--paginate", "--slurp", ROUTE],
@@ -61,26 +68,35 @@ def _serve(tmp_path: Path, pages: list[list[dict[str, object]]]) -> list[list[di
     return json.loads(done.stdout)
 
 
-def _comments(pages: list[list[dict]]) -> tuple[tuple[object, ...], ...]:
-    """Convert the stand-in's JSON pages into helper comments."""
-    return tuple(
-        tuple(
-            review_index.Comment(id=item["id"], body=item["body"]) for item in page
-        )
-        for page in pages
+def _run_helper(*arguments: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    """Run the shipped helper with isolated arguments."""
+    return subprocess.run(
+        [sys.executable, str(HELPER), *arguments],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
+
+
+def _write(tmp_path: Path, name: str, payload: object) -> Path:
+    """Write one JSON fixture and return its path."""
+    path = tmp_path / name
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 @pytest.mark.parametrize(
     ("pages", "expected_state", "expected_action"),
     [
-        ([], review_index.ABSENT, review_index.CREATE),
-        ([[], [{"id": 1, "body": "an ordinary comment"}]], review_index.ABSENT, review_index.CREATE),
-        ([[], [{"id": 7, "body": _index_body()}]], review_index.FOUND, review_index.UPDATE),
+        ([], "absent", "create"),
+        ([[], [{"id": 1, "body": "an ordinary comment"}]], "absent", "create"),
+        ([[], [{"id": 7, "body": _index_body()}]], "found", "update"),
         (
             [[{"id": 7, "body": _index_body()}, {"id": 8, "body": _index_body()}]],
-            review_index.COMPETING,
-            review_index.COORDINATE,
+            "competing",
+            "coordinate",
         ),
     ],
     ids=["no-comments", "no-index", "index-on-a-later-page", "competing-indexes"],
@@ -93,8 +109,14 @@ def test_paginated_lookup_through_gh(
 ) -> None:
     """The helper reads a real paginated `gh` answer before deciding."""
     served = _serve(tmp_path, pages)
-    lookup = review_index.find_index(_comments(served), 326)
-    assert (lookup.state, lookup.action) == (expected_state, expected_action)
+    served_path = _write(tmp_path, "served.json", served)
+    done = _run_helper("find", "--pr", "326", str(served_path))
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout)
+    assert (result["state"], result["action"]) == (
+        expected_state,
+        expected_action,
+    )
 
 
 def test_agreed_id_and_uneditable_index_through_gh(tmp_path: Path) -> None:
@@ -103,12 +125,16 @@ def test_agreed_id_and_uneditable_index_through_gh(tmp_path: Path) -> None:
         tmp_path,
         [[{"id": 7, "body": _index_body()}, {"id": 8, "body": _index_body()}]],
     )
-    comments = _comments(served)
-    agreed = review_index.find_index(comments, 326, agreed_comment_id=8)
-    assert agreed.comment is not None
-    assert agreed.comment.id == 8
-    uneditable = review_index.find_index(comments, 326, can_edit=False)
-    assert uneditable.action == review_index.COORDINATE
+    served_path = _write(tmp_path, "served.json", served)
+    agreed = _run_helper(
+        "find", "--pr", "326", "--agreed-id", "8", str(served_path)
+    )
+    assert agreed.returncode == 0, agreed.stderr
+    assert json.loads(agreed.stdout)["comment_id"] == 8
+    uneditable = _run_helper(
+        "find", "--pr", "326", "--no-edit", str(served_path)
+    )
+    assert json.loads(uneditable.stdout)["action"] == "coordinate"
 
 
 def test_lost_ledger_recovery_through_gh(tmp_path: Path) -> None:
@@ -130,19 +156,37 @@ def test_lost_ledger_recovery_through_gh(tmp_path: Path) -> None:
             ],
         ],
     )
-    lookup = review_index.find_index(_comments(served), 326)
-    drafts = (
-        review_index.Draft("unposted"),
-        review_index.Draft("posted", published_url=CONFIRMATION),
+    pages_path = _write(tmp_path, "served.json", served)
+    drafts_path = _write(
+        tmp_path,
+        "drafts.json",
+        [
+            {"body": "unposted"},
+            {"body": "posted", "published_url": CONFIRMATION},
+        ],
     )
-    evidence = (review_index.LocalEvidence(revision=BASE, summary="gates"),)
-    ledger = review_index.rebuild_ledger(lookup.comment, drafts, evidence)
-    assert [finding.disposition for finding in ledger.findings] == [
-        review_index.UNKNOWN,
+    evidence_path = _write(
+        tmp_path, "evidence.json", [{"revision": BASE, "summary": "gates"}]
+    )
+    done = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--drafts",
+        str(drafts_path),
+        "--evidence",
+        str(evidence_path),
+        str(pages_path),
+    )
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout)
+    assert [finding["disposition"] for finding in result["findings"]] == [
+        "unknown",
         "fixed",
     ]
-    assert [draft.body for draft in ledger.pending_drafts] == ["unposted"]
-    assert [item.revision for item in ledger.evidence] == [BASE]
+    assert result["pending_drafts"] == [{"body": "unposted"}]
+    assert result["evidence"] == [{"revision": BASE, "summary": "gates"}]
+    assert result["lookup"]["state"] == "found"
 
 
 def test_candidate_bound_confirmation_through_gh(tmp_path: Path) -> None:
@@ -163,18 +207,44 @@ def test_candidate_bound_confirmation_through_gh(tmp_path: Path) -> None:
             ]
         ],
     )
-    lookup = review_index.find_index(_comments(served), 326)
-    ledger = review_index.rebuild_ledger(lookup.comment, (), ())
-    finding = ledger.findings[0]
-    assert (
-        review_index.confirmation_state(
-            finding, review_index.Candidate(BASE, HEAD)
-        )
-        == review_index.CONFIRMED
+    pages_path = _write(tmp_path, "served.json", served)
+    rebuilt = _run_helper("rebuild", "--pr", "326", str(pages_path))
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    same = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, stdin=rebuilt.stdout
     )
-    assert (
-        review_index.confirmation_state(
-            finding, review_index.Candidate(OTHER_BASE, HEAD)
-        )
-        == review_index.STALE
+    assert same.returncode == 0, same.stderr
+    assert [item["state"] for item in json.loads(same.stdout)] == ["confirmed"]
+    retargeted = _run_helper(
+        "confirmation", "--base", OTHER_BASE, "--head", HEAD, stdin=rebuilt.stdout
     )
+    assert [item["state"] for item in json.loads(retargeted.stdout)] == ["stale"]
+
+
+def test_stand_in_refuses_unsupported_routes(tmp_path: Path) -> None:
+    """A regression in the fixture cannot silently answer another route."""
+    shim = _shim(tmp_path)
+    done = subprocess.run(
+        [str(shim), "api", "repos/leynos/agent-helper-scripts/issues/326"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert done.returncode == 2
+    assert "unsupported route" in done.stderr
+
+
+def test_stand_in_refuses_mutation_flags(tmp_path: Path) -> None:
+    """The read-only stand-in cannot record a write as a successful read."""
+    shim = _shim(tmp_path)
+    (tmp_path / "comments.json").write_text("[]", encoding="utf-8")
+    done = subprocess.run(
+        [str(shim), "api", "-f", "body=x", ROUTE],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert done.returncode == 2
+    assert "serves reads only" in done.stderr
