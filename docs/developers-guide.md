@@ -1504,14 +1504,11 @@ redacted from any excerpts.
 `tests/test_scrutineer_actions_procedures.py` extract the `bash` snippets from
 the manifest's `instructions` body and execute them against a `gh` double that
 validates repository, run ID, attempt, commit SHA, and required flags, so the
-tests cannot drift from the published Actions contract.
-`tests/test_scrutineer_ci_wait.py` rehearses the stream and fallback decisions
-from recorded transcripts, including attach, reconnect, timeout, head-change,
-and preview-unavailable cases. `tests/test_scrutineer_ci_wait_properties.py`
-checks the decision invariants across generated transcripts.
-`tests/test_scrutineer_stream_observer.py` runs the published observer loop
-against a streaming fake `gh`, covering reconciliation before listener exit,
-the resubscription notice, a status-only wake-up, and a transport error.
+tests cannot drift from the published Actions contract. The stream and fallback
+suites execute the published snippets directly:
+`tests/test_scrutineer_stream_observer.py` runs the observer loop against a
+streaming fake `gh`, covering reconciliation before listener exit, the
+resubscription notice, a status-only wake-up, and a transport error.
 `tests/test_subagent_definitions.py` pins the Scrutineer models and
 load-bearing instruction requirements, including foreground-only monitoring and
 the PR review workflow; update those contract assertions when the authoritative

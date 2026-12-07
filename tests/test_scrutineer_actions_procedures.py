@@ -249,7 +249,6 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
         bundle_dir=bundle_dir,
     )
     manager = EnvironmentManager()
-    started = time.monotonic()
     with CmdMox(environment=manager) as mox:
         mox.stub("gh").runs(double.handler())
         mox.replay()
@@ -268,6 +267,7 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
         reconcile = capture.get("reconcile_timeout_seconds")
         if reconcile is not None:
             bindings += f"reconcile_timeout_seconds={reconcile}\n"
+        started = time.monotonic()
         completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
@@ -276,8 +276,8 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
             bundle_dir=bundle_dir,
             environment=environment,
         )
+        capture["elapsed"] = time.monotonic() - started
         capture["journal"] = list(mox.journal)
-    capture["elapsed"] = time.monotonic() - started
     capture.setdefault("elapsed_runs", []).append(capture["elapsed"])
     capture["statuses"] = _statuses(completed.stdout)
     capture["stderr"] = completed.stderr
