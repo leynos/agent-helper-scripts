@@ -684,6 +684,10 @@ def _assert_post_exit_reconcile(capture: dict[str, typ.Any]) -> None:
     )
     assert "COMPLETED" in reconciles[-1].read_text(), reconciles[-1].read_text()
     assert "SUCCESS" in reconciles[-1].read_text(), reconciles[-1].read_text()
+    stderr_log = call_dir / "event-stream.stderr"
+    assert reconciles[-1].stat().st_mtime_ns >= stderr_log.stat().st_mtime_ns, (
+        "the terminal read must follow the listener's attach output"
+    )
 
 
 @then(parsers.parse("the listener timeout is bounded by {seconds:d} seconds"))

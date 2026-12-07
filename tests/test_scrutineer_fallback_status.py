@@ -748,3 +748,26 @@ def test_verification_records_a_base_mismatch(tmp_path: Path) -> None:
     )
 
     assert (bundle / "attempt.superseded").is_file()
+
+
+def test_near_term_reset_without_retry_after_uses_the_minimum(
+    tmp_path: Path,
+) -> None:
+    """A reset under a minute still waits the secondary minimum."""
+    started = int(time.time())
+    reset_at = started + 10
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 8,
+            "pr_checks_stderr": (
+                "HTTP 403: API rate limit exceeded.\n"
+                f"x-ratelimit-reset: {reset_at}\n"
+            ),
+        },
+    )
+
+    backoff = int((bundle / "status-check.backoff").read_text())
+    assert backoff >= started + 60
+    assert backoff <= started + 90

@@ -990,8 +990,10 @@ agent_tools_subagents:
             "$rate_stderr" 2>/dev/null | head -n 1)
           now=$(date +%s)
           rate_backoff=0
+          rate_had_reset=0
           if [ -n "$rate_reset_at" ] && [ "$rate_reset_at" -gt "$now" ]; then
             rate_backoff=$rate_reset_at
+            rate_had_reset=1
           fi
           if [ -n "$rate_retry_after" ]; then
             rate_retry_until=$(( now + rate_retry_after ))
@@ -1004,10 +1006,17 @@ agent_tools_subagents:
               --jq '.resources.core.reset' 2>/dev/null) || rate_api_reset=""
             if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt 0 ]; then
               rate_backoff=$rate_api_reset
+              rate_had_reset=1
               secondary_floor=$(( now + 60 ))
               if [ "$secondary_floor" -gt "$rate_backoff" ]; then
                 rate_backoff=$secondary_floor
               fi
+            fi
+          fi
+          if [ -z "$rate_retry_after" ] && [ "$rate_had_reset" -eq 1 ]; then
+            secondary_floor=$(( now + 60 ))
+            if [ "$secondary_floor" -gt "$rate_backoff" ]; then
+              rate_backoff=$secondary_floor
             fi
           fi
           if [ "$rate_backoff" -gt "$now" ]; then
@@ -2017,8 +2026,10 @@ agent_tools_subagents:
               "$status_stderr" 2>/dev/null | head -n 1)
             now=$(date +%s)
             backoff_until=0
+            had_reset=0
             if [ -n "$reset_at" ] && [ "$reset_at" -gt "$now" ]; then
               backoff_until=$reset_at
+              had_reset=1
             fi
             if [ -n "$retry_after" ]; then
               retry_until=$(( now + retry_after ))
@@ -2031,10 +2042,17 @@ agent_tools_subagents:
                 --jq '.resources.core.reset' 2>/dev/null) || reset_api=""
               if [ -n "$reset_api" ] && [ "$reset_api" -gt 0 ]; then
                 backoff_until=$reset_api
+                had_reset=1
                 secondary_floor=$(( now + 60 ))
                 if [ "$secondary_floor" -gt "$backoff_until" ]; then
                   backoff_until=$secondary_floor
                 fi
+              fi
+            fi
+            if [ -z "$retry_after" ] && [ "$had_reset" -eq 1 ]; then
+              secondary_floor=$(( now + 60 ))
+              if [ "$secondary_floor" -gt "$backoff_until" ]; then
+                backoff_until=$secondary_floor
               fi
             fi
             if [ "$backoff_until" -gt "$now" ]; then
@@ -2102,8 +2120,10 @@ agent_tools_subagents:
             "$watch_call/watch.log" 2>/dev/null | head -n 1)
           now=$(date +%s)
           watch_backoff=0
+          watch_had_reset=0
           if [ -n "$watch_reset_at" ] && [ "$watch_reset_at" -gt "$now" ]; then
             watch_backoff=$watch_reset_at
+            watch_had_reset=1
           fi
           if [ -n "$watch_retry_after" ]; then
             watch_retry_until=$(( now + watch_retry_after ))
@@ -2116,10 +2136,17 @@ agent_tools_subagents:
               --jq '.resources.core.reset' 2>/dev/null) || watch_api_reset=""
             if [ -n "$watch_api_reset" ] && [ "$watch_api_reset" -gt 0 ]; then
               watch_backoff=$watch_api_reset
+              watch_had_reset=1
               watch_secondary_floor=$(( now + 60 ))
               if [ "$watch_secondary_floor" -gt "$watch_backoff" ]; then
                 watch_backoff=$watch_secondary_floor
               fi
+            fi
+          fi
+          if [ -z "$watch_retry_after" ] && [ "$watch_had_reset" -eq 1 ]; then
+            watch_secondary_floor=$(( now + 60 ))
+            if [ "$watch_secondary_floor" -gt "$watch_backoff" ]; then
+              watch_backoff=$watch_secondary_floor
             fi
           fi
           if [ "$watch_backoff" -gt "$now" ]; then
@@ -2262,11 +2289,26 @@ agent_tools_subagents:
             --json attempt,status,conclusion,headSha \
             > "$bundle_dir/recheck.json" 2> "$bundle_dir/recheck.stderr" \
             || recheck_status=$?
+          if [ "$recheck_status" -ne 0 ] \
+            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              "$bundle_dir/recheck.stderr" 2>/dev/null; then
+            : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
+            printf 'blocked: evidence read rate limited\n' \
+              > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
+          fi
           if [ -n "${pr_number:-}" ]; then
             recheck_base_status=0
             recheck_base_json=$(timeout 10s gh pr view "$pr_number" \
-              --repo "$repo" --json baseRefOid 2>/dev/null) \
+              --repo "$repo" --json baseRefOid \
+              2> "$bundle_dir/recheck-base.stderr") \
               || recheck_base_status=$?
+            if [ "$recheck_base_status" -ne 0 ] \
+              && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                "$bundle_dir/recheck-base.stderr" 2>/dev/null; then
+              : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
+              printf 'blocked: evidence read rate limited\n' \
+                > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
+            fi
             recheck_base=$(printf '%s' "$recheck_base_json" \
               | jq -r '.baseRefOid // ""' 2>/dev/null) || recheck_base=""
             if [ "$recheck_base_status" -ne 0 ] \
@@ -2275,13 +2317,6 @@ agent_tools_subagents:
                 "$recheck_base" "$expected_base" \
                 > "$bundle_dir/attempt.superseded"
             fi
-          fi
-          if [ "$recheck_status" -ne 0 ] \
-            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-              "$bundle_dir/recheck.stderr" 2>/dev/null; then
-            : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
-            printf 'blocked: evidence read rate limited\n' \
-              > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
           fi
           latest_attempt=$(jq -r '.attempt // 0' \
             "$bundle_dir/recheck.json" 2>/dev/null) || latest_attempt=0

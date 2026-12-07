@@ -769,3 +769,19 @@ def test_preview_denial_does_not_create_a_rate_limit_block(tmp_path: Path) -> No
     _assert_stop(tmp_path, outcome, reason="none", terminated=False)
     assert not (outcome.bundle / "status-check.backoff").exists()
     assert not (outcome.bundle / "status-check.blocked").exists()
+
+
+def test_expected_provider_distinguishes_duplicate_names(
+    tmp_path: Path,
+) -> None:
+    """A provider-qualified expectation is not satisfied by another provider."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            expected_checks="Other::Makefile gates",
+            allowance=1,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
