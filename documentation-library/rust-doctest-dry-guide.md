@@ -44,9 +44,13 @@ comments[^2]:
    `edition2024` code-block fence does not enable merging in a crate using an
    older edition.[^3][^16]
 
-4. **Execution and Verification**: If compilation succeeds, `rustdoc` runs the
-   generated test executable or executables. Each example passes if it runs to
-   completion without panicking.[^3]
+4. **Execution and Verification**: `rustdoc` runs the generated test executable
+   or executables for examples that compile and are meant to run. An ordinary
+   runnable doctest passes if it runs to completion without panicking and exits
+   with a success status. A `compile_fail` example passes when compilation
+   fails. A `should_panic` example passes when execution panics. A `no_run`
+   example compiles but does not run, and an `ignore` example is skipped;
+   Section 3 gives the full attribute outcomes.[^2][^3]
 
 This model transforms doctests into integration tests.[^4] The test code does
 not have special access to the library's internals; it interacts with the
@@ -109,9 +113,10 @@ Doctests reside within documentation comments. Rust recognizes two types:
 
 Within these comments, a code block is denoted by triple back-ticks. While
 `rustdoc` defaults to Rust syntax, explicitly add the `rust` language specifier
-for clarity.[^2] A doctest "passes" when it compiles and runs without
-panicking. To assert specific outcomes, use the standard macros `assert!`,
-`assert_eq!`, and `assert_ne!`.[^2]
+for clarity.[^2] An ordinary runnable doctest "passes" when it compiles, runs
+to completion without panicking, and exits with a success status; Section 3
+describes how attributes change that condition. To assert specific outcomes,
+use the standard macros `assert!`, `assert_eq!`, and `assert_ne!`.[^2]
 
 ### 2.2 The Philosophy of a Good Example
 
