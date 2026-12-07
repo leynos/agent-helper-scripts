@@ -140,6 +140,7 @@ class GhDoubleOptions:
     latest_attempt: str | None = None
     watch_exit: int = 0
     watch_delay: float = 0.0
+    watch_stderr: str = ""
     logs_exit: int = 0
     event_exit: int = 0
     event_delay: float = 0.0
@@ -236,6 +237,7 @@ class GhDouble:
         self.latest_attempt = settings.latest_attempt or assignment.attempt
         self.watch_exit = settings.watch_exit
         self.watch_delay = settings.watch_delay
+        self.watch_stderr = settings.watch_stderr
         self.logs_exit = settings.logs_exit
         self.event_exit = settings.event_exit
         self.event_delay = settings.event_delay
@@ -420,7 +422,7 @@ class GhDouble:
             (self.bundle_dir / self.watcher_marker).touch()
         if self.watch_delay:
             time.sleep(self.watch_delay)
-        return (f"✓ {self.assignment.repo} CI\n", "", self.watch_exit)
+        return (f"✓ {self.assignment.repo} CI\n", self.watch_stderr, self.watch_exit)
 
     def _handle_run_view(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh run view`` with the failed-step log or the run's JSON."""

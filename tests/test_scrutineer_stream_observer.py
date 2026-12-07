@@ -36,6 +36,11 @@ set -u
 case "$1 $2" in
   "pr view")
     if printf '%s\\n' "$*" | grep -q -- '--jq .url'; then
+      : > "$FAKE_DIR/url-called"
+      if [ "${FAKE_URL_RATE_LIMIT:-0}" = 1 ]; then
+        printf 'HTTP 403: API rate limit exceeded.\\nRetry-After: 600\\n' >&2
+        exit 1
+      fi
       if [ "${FAKE_URL_FAIL:-0}" = 1 ]; then
         printf 'url resolution failed\\n' >&2
         exit 1
@@ -122,6 +127,12 @@ case "$1 $2" in
       wait "$sleeper"
     fi
     count=$(cat "$FAKE_DIR/view-count" 2>/dev/null || echo 0)
+    if [ "${FAKE_CHECKS_STALL_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      sleep 30 &
+      sleeper=$!
+      trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
+      wait "$sleeper"
+    fi
     if [ "${FAKE_CHECKS_MIXED:-0}" = 1 ] && [ "$count" -eq 1 ]; then
       printf 'Makefile gates\\tfail\\t1s\\t\\t\\nLint\\tpending\\t0\\t\\t\\n'
       exit 1
@@ -188,8 +199,10 @@ class ObserverOptions:
     view_stall: bool = False
     view_delay: int = 0
     checks_stall: bool = False
+    checks_stall_first: bool = False
     url_stall: bool = False
     url_fail: bool = False
+    url_rate_limit: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -249,8 +262,10 @@ def _environment(
             "FAKE_VIEW_STALL": "1" if options.view_stall else "0",
             "FAKE_VIEW_DELAY": str(options.view_delay),
             "FAKE_CHECKS_STALL": "1" if options.checks_stall else "0",
+            "FAKE_CHECKS_STALL_FIRST": "1" if options.checks_stall_first else "0",
             "FAKE_URL_STALL": "1" if options.url_stall else "0",
             "FAKE_URL_FAIL": "1" if options.url_fail else "0",
+            "FAKE_URL_RATE_LIMIT": "1" if options.url_rate_limit else "0",
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
             "STATUS_CHECKPOINT": str(options.status_checkpoint),
@@ -439,7 +454,7 @@ def test_expected_workflow_name_is_matched(tmp_path: Path) -> None:
 def test_slow_first_read_and_stalled_second_read_are_bounded(
     tmp_path: Path,
 ) -> None:
-    """Each read recomputes its bound, so the second cannot overrun the call."""
+    """A stalled checks read is bounded and cannot produce a terminal stop."""
     outcome = _run_observer(
         tmp_path,
         ObserverOptions(
@@ -451,7 +466,7 @@ def test_slow_first_read_and_stalled_second_read_are_bounded(
         ),
     )
 
-    _assert_stop(tmp_path, outcome, reason="terminal")
+    _assert_stop(tmp_path, outcome, reason="deadline")
     status = (_latest_call(outcome.bundle) / "reconcile-0.status").read_text()
     assert "view=0" in status, status
     assert "checks=124" in status, status
@@ -612,3 +627,42 @@ def test_canonical_observer_persists_rate_limit_state() -> None:
 
     assert 'record_rate_limit "$call_dir/reconcile-$checkpoint.stderr"' in text
     assert 'record_rate_limit "$checks_stderr_file"' in text
+
+
+def test_existing_backoff_prevents_url_resolution(tmp_path: Path) -> None:
+    """A recorded backoff stops the call before any GitHub request."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "status-check.backoff").write_text(
+        str(int(time.time()) + 600), encoding="utf-8"
+    )
+    outcome = _run_observer(tmp_path, ObserverOptions(bundle=bundle))
+
+    _assert_stop(tmp_path, outcome, reason="backoff", terminated=False)
+    assert not (tmp_path / "url-called").exists()
+
+
+def test_url_rate_limit_records_shared_state(tmp_path: Path) -> None:
+    """A rate-limited URL read is persisted and starts no listener."""
+    outcome = _run_observer(tmp_path, ObserverOptions(url_rate_limit=True))
+
+    _assert_stop(tmp_path, outcome, reason="backoff", terminated=False)
+    assert int((outcome.bundle / "status-check.backoff").read_text()) > time.time()
+
+
+def test_stalled_checks_read_prevents_a_terminal_stop(tmp_path: Path) -> None:
+    """A timed-out checks read keeps the wait open for another checkpoint."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            checks_stall_first=True,
+            status_checkpoint=1,
+            reconcile_timeout=1,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "checks=124" in (call / "reconcile-0.status").read_text()
+    assert (call / "confirm-1.json").is_file()

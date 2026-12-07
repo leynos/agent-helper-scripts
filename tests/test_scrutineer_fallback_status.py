@@ -322,7 +322,7 @@ def test_status_only_refresh_reconciles_the_complete_rollup(
         bindings="status_checkpoint_seconds=1\n",
     )
 
-    assert len(double.calls("pr", "view")) == 2
+    assert len(double.calls("pr", "view")) == 3
     assert (bundle / "status-check.last").is_file()
     assert (bundle / "status-only.stop").read_text().strip() == "terminal"
     assert "reads=2" in (bundle / "status-only.bound").read_text()
@@ -433,7 +433,7 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
     elapsed = time.monotonic() - started
     remaining = max(0.0, last_refresh + 5 - started_wall)
 
-    assert len(second.calls("pr", "view")) == 1
+    assert len(second.calls("pr", "view")) == 2
     if remaining > 1.0:
         assert elapsed >= remaining - 1.0, (
             "the second call must wait out the remaining checkpoint interval"
@@ -509,3 +509,40 @@ def test_status_only_pending_row_keeps_the_wait_open(tmp_path: Path) -> None:
 
     assert len(double.calls("pr", "checks")) == 2
     assert (bundle / "status-only.stop").read_text().strip() == "terminal"
+
+
+def test_watcher_rate_limit_defers_the_snapshot(tmp_path: Path) -> None:
+    """A rate-limited watcher records shared state before the snapshot."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "watch_exit": 1,
+            "watch_stderr": "HTTP 403: API rate limit exceeded. Retry-After: 600\n",
+            "pr_checks_output": "Makefile gates\tpass\t1s\t\t\n",
+            "pr_checks_exit": 8,
+        },
+        snippets=("gh run watch", "--json status,conclusion"),
+    )
+
+    assert (bundle / "status-check.backoff").is_file()
+    assert double.calls("run", "view") == []
+    assert (bundle / "view.deferred").is_file()
+
+
+def test_status_only_revalidates_the_candidate_before_stopping(
+    tmp_path: Path,
+) -> None:
+    """A head change during the link refresh stops as superseded."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "pr_checks": _STATUS_ONLY_CHECKS,
+            "pr_view_head_sequence": [Assignment().expected_sha, "head2"],
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "superseded"
+    assert (bundle / "attempt.superseded").is_file()

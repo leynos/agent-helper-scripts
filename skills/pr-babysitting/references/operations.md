@@ -72,12 +72,16 @@ Record `execution_allowance_seconds` from the runtime's foreground limit
 (default 1800), `status_checkpoint_seconds` from the assignment (default 60),
 and `reconcile_timeout_seconds` (default 30). Record the expected check or
 workflow names for this candidate in `$bundle_dir/expected-checks.txt`, one per
-line, and capture the expected head and base. Run the listener as a joined
-background child of one foreground observer call; the call does not return
-until that child is joined. The observer reads the child's local logs,
-reconciles after every attach or reconnect notice and every event, and performs
-an independent status checkpoint at each interval. Each call writes to its own
-`stream-call-*` directory:
+line, and capture the expected head and base. Check the shared
+`status-check.backoff` and `status-check.blocked` state before resolving the
+URL; while it is active, record `stop_reason=backoff` and start no listener. A
+rate-limited URL read records the shared state too. A failed copy of a
+non-empty expected-checks input is an observation error, not an empty list. Run
+the listener as a joined background child of one foreground observer call; the
+call does not return until that child is joined. The observer reads the child's
+local logs, reconciles after every attach or reconnect notice and every event,
+and performs an independent status checkpoint at each interval. Each call
+writes to its own `stream-call-*` directory:
 
 ```bash
 call_start=$(date +%s)
@@ -94,36 +98,6 @@ elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
 fi
 if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi
 call_deadline=$(( call_start + call_seconds ))
-if [ "$call_seconds" -gt 0 ]; then
-  url_timeout=$call_seconds
-  if [ "$url_timeout" -gt 30 ]; then url_timeout=30; fi
-  pr_url_status=0
-  pr_url=$(timeout "${url_timeout}s" \
-    gh pr view "$pr_number" --repo "$repo" --json url --jq .url) \
-    || pr_url_status=$?
-  if [ "$pr_url_status" -ne 0 ]; then
-    pr_url=""
-  fi
-else
-  pr_url=""
-fi
-remaining_seconds=$(( call_deadline - $(date +%s) ))
-listen_seconds=$remaining_seconds
-if [ "$listen_seconds" -gt 1800 ]; then listen_seconds=1800; fi
-if [ "$listen_seconds" -lt 1 ]; then listen_seconds=1; fi
-cleanup_margin=5
-if [ "$listen_seconds" -gt "$cleanup_margin" ]; then
-  listener_seconds=$(( listen_seconds - cleanup_margin ))
-else
-  listener_seconds=$listen_seconds
-fi
-
-call_dir=$(mktemp -d "$bundle_dir/stream-call-XXXXXX")
-call_expected_checks="$call_dir/expected-checks.txt"
-cp "$expected_checks_file" "$call_expected_checks" 2>/dev/null \
-  || : > "$call_expected_checks"
-checkpoint=0
-reconcile_failed=0
 record_rate_limit() {
   rate_stderr=$1
   status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
@@ -155,6 +129,63 @@ record_rate_limit() {
       > "$status_state_dir/status-check.deferred"
   fi
 }
+if [ "$call_seconds" -gt 0 ]; then
+  status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+  stream_backoff=$(cat \
+    "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
+  stream_paused=0
+  if [ -f "$status_state_dir/status-check.blocked" ] \
+    || [ "$(date +%s)" -lt "$stream_backoff" ]; then
+    stream_paused=1
+    pr_url=""
+  else
+    url_timeout=$call_seconds
+    if [ "$url_timeout" -gt 30 ]; then url_timeout=30; fi
+    pr_url_status=0
+    pr_url=$(timeout "${url_timeout}s" \
+      gh pr view "$pr_number" --repo "$repo" --json url --jq .url \
+      2> "$bundle_dir/stream-url.stderr") \
+      || pr_url_status=$?
+    if [ "$pr_url_status" -ne 0 ]; then
+      if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+        "$bundle_dir/stream-url.stderr" 2>/dev/null; then
+        record_rate_limit "$bundle_dir/stream-url.stderr"
+        stream_paused=1
+      fi
+      pr_url=""
+    fi
+  fi
+else
+  stream_paused=0
+  pr_url=""
+fi
+remaining_seconds=$(( call_deadline - $(date +%s) ))
+listen_seconds=$remaining_seconds
+if [ "$listen_seconds" -gt 1800 ]; then listen_seconds=1800; fi
+if [ "$listen_seconds" -lt 1 ]; then listen_seconds=1; fi
+cleanup_margin=5
+if [ "$listen_seconds" -gt "$cleanup_margin" ]; then
+  listener_seconds=$(( listen_seconds - cleanup_margin ))
+else
+  listener_seconds=$listen_seconds
+fi
+
+call_dir=$(mktemp -d "$bundle_dir/stream-call-XXXXXX")
+call_expected_checks="$call_dir/expected-checks.txt"
+expected_checks_error=0
+cp "$expected_checks_file" "$call_expected_checks" 2>/dev/null \
+  || expected_checks_error=$?
+if [ "$expected_checks_error" -ne 0 ]; then
+  if [ -s "$expected_checks_file" ]; then
+    printf 'expected checks unavailable\n' \
+      > "$call_dir/expected-checks.error"
+  else
+    expected_checks_error=0
+    : > "$call_expected_checks"
+  fi
+fi
+checkpoint=0
+reconcile_failed=0
 reconcile() {
   reconcile_failed=0
   now=$(date +%s)
@@ -251,6 +282,10 @@ all_terminal() {
 }
 
 checkpoint_cycle() {
+  if [ "$expected_checks_error" -ne 0 ]; then
+    stop_reason=observation-error
+    return 1
+  fi
   reconcile
   if [ "$reconcile_failed" -ne 0 ]; then
     stop_reason=observation-error
@@ -272,10 +307,41 @@ checkpoint_cycle() {
   fi
   latest_tsv="$call_dir/reconcile-$latest.tsv"
   if [ "${checks_status:-0}" -eq 8 ] \
+    || [ "${checks_status:-0}" -eq 124 ] \
     || grep -q $'\tpending\t' "$latest_tsv" 2>/dev/null; then
     return 0
   fi
   if all_terminal; then
+    confirm_seconds=$(( call_deadline - $(date +%s) ))
+    if [ "$confirm_seconds" -gt "$reconcile_timeout_seconds" ]; then
+      confirm_seconds=$reconcile_timeout_seconds
+    fi
+    confirm_status=0
+    if [ "$confirm_seconds" -gt 0 ]; then
+      timeout "${confirm_seconds}s" \
+        gh pr view "$pr_number" --repo "$repo" \
+          --json headRefOid,baseRefOid \
+          > "$call_dir/confirm-$latest.json" \
+          2> "$call_dir/confirm-$latest.stderr" || confirm_status=$?
+    else
+      confirm_status=124
+    fi
+    if [ "$confirm_status" -ne 0 ] \
+      || [ ! -s "$call_dir/confirm-$latest.json" ]; then
+      return 0
+    fi
+    confirm_head=$(jq -r '.headRefOid // ""' \
+      "$call_dir/confirm-$latest.json" 2>/dev/null) || confirm_head=""
+    confirm_base=$(jq -r '.baseRefOid // ""' \
+      "$call_dir/confirm-$latest.json" 2>/dev/null) || confirm_base=""
+    if [ -z "$confirm_head" ] || [ -z "$confirm_base" ]; then
+      return 0
+    fi
+    if [ "$confirm_head" != "$expected_head" ] \
+      || [ "$confirm_base" != "$expected_base" ]; then
+      stop_reason=superseded
+      return 1
+    fi
     stop_reason=terminal
     return 1
   fi
@@ -286,6 +352,9 @@ stream_status=0
 stop_reason=none
 if [ "$remaining_seconds" -le 0 ]; then
   stop_reason=deadline
+  stream_status=124
+elif [ "$stream_paused" -eq 1 ]; then
+  stop_reason=backoff
   stream_status=124
 elif [ -z "$pr_url" ]; then
   stop_reason=pr-url-unavailable
@@ -355,9 +424,11 @@ exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
 standard error. A `124` is the bounded read itself, not a transport failure. A
 rate-limited `gh pr view` skips the `gh pr checks` request for that checkpoint
 and records the shared backoff or block; a rate-limited `gh pr checks` records
-the same. A `gh pr checks` exit `8` keeps the wait open until the next complete
-rollup read, because a rerun can start between the two reads. A changed head or
-base records `superseded`, never `terminal`.
+the same. A `gh pr checks` exit `8` or `124` keeps the wait open until the next
+complete read, because a rerun can start between the two reads. Before a
+terminal stop, one bounded `gh pr view` read revalidates the live head and
+base; a change records `superseded`. A changed head or base records
+`superseded`, never `terminal`.
 
 The observer polls only local log files between GitHub reads; the independent
 status checkpoint is the only periodic API read. Each call writes its own
@@ -420,10 +491,11 @@ reads the complete `statusCheckRollup` directly on the same bounded schedule,
 without a watcher, revalidates the live head and base, requires every expected
 check, and stops on a terminal observation, supersession, a block, or the call
 bound. It preserves `status-check.last` across calls so the next read is due no
-more often than every 60 seconds, and refreshes the Actions run links before a
-terminal stop so a newly started run is verified and watched as `new-runs`. A
-`bounded-call` stop means the foreground allowance expired first, while
-`deadline` means no assignment budget remains.
+more often than every 60 seconds, refreshes the Actions run links before a
+terminal stop so a newly started run is verified and watched as `new-runs`, and
+revalidates the live head and base after that refresh before accepting a
+terminal observation. A `bounded-call` stop means the foreground allowance
+expired first, while `deadline` means no assignment budget remains.
 
 Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment
