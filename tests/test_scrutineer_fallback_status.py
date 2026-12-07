@@ -9,6 +9,7 @@ completed checkpoint and a complete failed-check table is not mistaken for one.
 
 from __future__ import annotations
 
+import shlex
 import time
 import typing as typ
 from pathlib import Path
@@ -18,6 +19,7 @@ from cmd_mox import CmdMox, EnvironmentManager, skip_if_unsupported
 from scrutineer_actions_support import (
     MISSING_PREREQUISITES,
     PENDING_ROLLUP,
+    PR_CHECKS_TSV,
     TERMINAL_ROLLUP,
     Assignment,
     GhDouble,
@@ -299,6 +301,7 @@ _TERMINAL_OTHER_ROLLUP = [
         "workflowName": "Other CI",
     },
 ]
+_STATUS_ONLY_CHECKS = "legacy-status\tpass\t1s\t\t\n"
 
 
 def test_status_only_refresh_reconciles_the_complete_rollup(
@@ -312,6 +315,7 @@ def test_status_only_refresh_reconciles_the_complete_rollup(
                 list(_PENDING_DUPLICATE_ROLLUP),
                 list(TERMINAL_ROLLUP),
             ],
+            "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=10,
         snippets=("Status-only pull requests",),
@@ -334,13 +338,16 @@ def test_status_only_refresh_requires_the_expected_check(
     expected.write_text("Makefile gates\n", encoding="utf-8")
     _, bundle = _run_fallback(
         tmp_path,
-        {"status_check_rollup": list(_TERMINAL_OTHER_ROLLUP)},
+        {
+            "status_check_rollup": list(_TERMINAL_OTHER_ROLLUP),
+            "pr_checks": _STATUS_ONLY_CHECKS,
+        },
         bundle=bundle,
         budget=2,
         snippets=("Status-only pull requests",),
         bindings=(
             "status_checkpoint_seconds=1\n"
-            f"expected_checks_file={expected}\n"
+            f"expected_checks_file={shlex.quote(str(expected))}\n"
         ),
     )
 
@@ -358,6 +365,7 @@ def test_status_only_refresh_records_supersession(tmp_path: Path) -> None:
                 list(PENDING_ROLLUP),
                 list(TERMINAL_ROLLUP),
             ],
+            "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=10,
         snippets=("Status-only pull requests",),
@@ -376,6 +384,7 @@ def test_status_only_refresh_stops_on_a_block(tmp_path: Path) -> None:
         {
             "pr_view_exit": 1,
             "pr_view_stderr": "HTTP 403: API rate limit exceeded.\n",
+            "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=30,
         snippets=("Status-only pull requests",),
@@ -397,6 +406,7 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
             list(PENDING_ROLLUP),
             list(TERMINAL_ROLLUP),
         ],
+        "pr_checks": _STATUS_ONLY_CHECKS,
     }
     first, bundle = _run_fallback(
         tmp_path,
@@ -409,7 +419,9 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
     assert len(first.calls("pr", "view")) == 1
     assert (bundle / "status-only.stop").read_text().strip() == "bounded-call"
 
+    last_refresh = int((bundle / "status-check.last").read_text())
     started = time.monotonic()
+    started_wall = time.time()
     second, _ = _run_fallback(
         tmp_path,
         options,
@@ -419,17 +431,42 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
         bindings="execution_allowance_seconds=10\nstatus_checkpoint_seconds=5\n",
     )
     elapsed = time.monotonic() - started
+    remaining = max(0.0, last_refresh + 5 - started_wall)
 
     assert len(second.calls("pr", "view")) == 1
-    assert elapsed >= 1.0, "the second call must wait for the checkpoint interval"
+    if remaining > 1.0:
+        assert elapsed >= remaining - 1.0, (
+            "the second call must wait out the remaining checkpoint interval"
+        )
     assert (bundle / "status-only.stop").read_text().strip() == "terminal"
+
+
+def test_status_only_refresh_discovers_new_actions_runs(tmp_path: Path) -> None:
+    """A run that appears before the terminal stop is not lost."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "pr_checks": PR_CHECKS_TSV,
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+    )
+
+    assert len(double.calls("pr", "checks")) == 1
+    assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
+    runs = (bundle / "candidate-runs.txt").read_text().split()
+    assert "34537499940" in runs
 
 
 def test_status_only_refresh_records_a_bounded_call(tmp_path: Path) -> None:
     """A short foreground allowance is a bounded call, not the deadline."""
     _, bundle = _run_fallback(
         tmp_path,
-        {"status_check_rollup": list(PENDING_ROLLUP)},
+        {
+            "status_check_rollup": list(PENDING_ROLLUP),
+            "pr_checks": _STATUS_ONLY_CHECKS,
+        },
         budget=300,
         snippets=("Status-only pull requests",),
         bindings="execution_allowance_seconds=2\n",

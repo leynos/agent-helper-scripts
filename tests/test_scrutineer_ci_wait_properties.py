@@ -158,27 +158,38 @@ def test_ineligible_streams_fall_back(transcript: Transcript) -> None:
 @settings(max_examples=100, deadline=None)
 @given(transcript=_ELIGIBLE_TRANSCRIPTS)
 def test_terminal_observation_ends_the_wait(transcript: Transcript) -> None:
-    """The first terminal checkpoint makes STOP_TERMINAL the final decision."""
+    """The first terminal or changed checkpoint decides the final outcome."""
+    expected_head = transcript.initial_head
+    expected_base = transcript.initial_base
     for checkpoint in transcript.checkpoints:
         state = checkpoint.state
+        if (state.head, state.base) != (expected_head, expected_base):
+            assert decide(transcript)[-1] == SUPERSEDE
+            return
         if state.all_terminal:
             assert decide(transcript)[-1] == STOP_TERMINAL
             return
         if _rate_limited(state):
             return
+        expected_head, expected_base = state.head, state.base
 
 
 @settings(max_examples=100, deadline=None)
 @given(transcript=_ELIGIBLE_TRANSCRIPTS)
 def test_rate_limit_ends_the_wait(transcript: Transcript) -> None:
     """The first over-budget backoff makes RATE_LIMITED the final decision."""
+    expected_head = transcript.initial_head
+    expected_base = transcript.initial_base
     for checkpoint in transcript.checkpoints:
         state = checkpoint.state
+        if (state.head, state.base) != (expected_head, expected_base):
+            return
         if state.all_terminal:
             return
         if _rate_limited(state):
             assert decide(transcript)[-1] == RATE_LIMITED
             return
+        expected_head, expected_base = state.head, state.base
 
 
 @settings(max_examples=100, deadline=None)

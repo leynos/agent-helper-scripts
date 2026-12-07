@@ -250,7 +250,7 @@ _TRANSCRIPT_CASES = (
             exit_status=8,
             exit_state=_state(head="head2"),
         ),
-        (RECONCILE, CHECKPOINT, RECONCILE, SUPERSEDE, CONTINUE),
+        (RECONCILE, CHECKPOINT, RECONCILE, SUPERSEDE),
         id="timeout-reconciliation-supersedes-head",
     ),
     pytest.param(
@@ -277,7 +277,7 @@ _TRANSCRIPT_CASES = (
             exit_status=8,
             exit_state=_state(head="head2"),
         ),
-        (RECONCILE, SUPERSEDE, CHECKPOINT, RECONCILE, CONTINUE),
+        (RECONCILE, SUPERSEDE),
         id="changed-head-supersedes",
     ),
     pytest.param(
@@ -287,7 +287,7 @@ _TRANSCRIPT_CASES = (
             exit_status=8,
             exit_state=_state(base="release"),
         ),
-        (RECONCILE, SUPERSEDE, CHECKPOINT, RECONCILE, CONTINUE),
+        (RECONCILE, SUPERSEDE),
         id="changed-base-supersedes",
     ),
     pytest.param(
@@ -323,6 +323,30 @@ _TRANSCRIPT_CASES = (
         ),
         (RECONCILE, STATUS_REFRESH, CONTINUE),
         id="pending-commit-status-keeps-wait-open",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(
+                _event(
+                    _state(
+                        commit_status_pending=True,
+                        rate_limit_seconds=30,
+                        budget_remaining=300,
+                    ),
+                    at_seconds=0,
+                ),
+                _event(
+                    _state(
+                        commit_status_pending=True,
+                        budget_remaining=300,
+                    ),
+                    at_seconds=60,
+                ),
+            ),
+            exit_budget_remaining=300,
+        ),
+        (RECONCILE, RECONCILE, STATUS_REFRESH, CONTINUE),
+        id="status-refresh-waits-out-backoff",
     ),
     pytest.param(
         Transcript(
@@ -425,7 +449,7 @@ def test_changed_head_stops_when_the_new_candidate_is_terminal() -> None:
         checkpoints=(_event(_state(head="head2", checks=(_check(),))),),
     )
 
-    assert decide(transcript) == (RECONCILE, SUPERSEDE, STOP_TERMINAL)
+    assert decide(transcript) == (RECONCILE, SUPERSEDE)
 
 
 @pytest.mark.parametrize(

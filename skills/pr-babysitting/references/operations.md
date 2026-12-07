@@ -233,7 +233,9 @@ checkpoint_cycle() {
     stop_reason=superseded
     return 1
   fi
-  if [ "${checks_status:-0}" -eq 8 ]; then
+  latest_tsv="$call_dir/reconcile-$latest.tsv"
+  if [ "${checks_status:-0}" -eq 8 ] \
+    || grep -q $'\tpending\t' "$latest_tsv" 2>/dev/null; then
     return 0
   fi
   if all_terminal; then
@@ -380,8 +382,10 @@ reads the complete `statusCheckRollup` directly on the same bounded schedule,
 without a watcher, revalidates the live head and base, requires every expected
 check, and stops on a terminal observation, supersession, a block, or the call
 bound. It preserves `status-check.last` across calls so the next read is due no
-more often than every 60 seconds; a `bounded-call` stop means the foreground
-allowance expired first, while `deadline` means no assignment budget remains.
+more often than every 60 seconds, and refreshes the Actions run links before a
+terminal stop so a newly started run is verified and watched as `new-runs`. A
+`bounded-call` stop means the foreground allowance expired first, while
+`deadline` means no assignment budget remains.
 
 Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment
@@ -394,11 +398,14 @@ other failure preserves a `status-check-<call>-*.error`, leaves
 `status-check.due` set, and records `status-check.backoff` from the later of
 `x-ratelimit-reset` and `Retry-After`. If a rate-limit response names neither,
 `status-check.blocked` stops further API calls and the evidence is incomplete.
-A call under an active backoff or block skips the watcher and records the
-bounded-call checkpoint; it also writes `status-check.deferred`, which defers
-the attempt snapshot, latest-attempt recheck, and failure-log read so no
-further GitHub request is made until the backoff expires or a reset is
-available. Those deferred reads record `view.deferred`, `recheck.deferred`, or
+The same shared state gates candidate resolution and verification, so a limit
+observed for one run is not bypassed by switching to another; a deferred step
+records `<step>.deferred` and reports incomplete evidence. A call under an
+active backoff or block skips the watcher and records the bounded-call
+checkpoint; it also writes `status-check.deferred`, which defers the attempt
+snapshot, latest-attempt recheck, and failure-log read so no further GitHub
+request is made until the backoff expires or a reset is available. Those
+deferred reads record `view.deferred`, `recheck.deferred`, or
 `failed-log.deferred` and leave the evidence incomplete. A post-watcher refresh
 runs only when the watcher did not time out and the status checkpoint has
 elapsed again. If all work is terminal, stop rather than restarting the

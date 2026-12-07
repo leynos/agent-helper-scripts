@@ -13,6 +13,8 @@ everything would leave every scenario above passing for the wrong reason.
 
 from __future__ import annotations
 
+import dataclasses as dc
+import time
 import typing as typ
 
 import pytest
@@ -435,3 +437,31 @@ def test_required_flags_are_enforced(tmp_path: Path) -> None:
     assert any("--exit-status" in violation for violation in context["double"].violations), (
         context["double"].violations
     )
+
+
+def test_resolution_and_verification_defer_during_backoff(
+    tmp_path: Path,
+) -> None:
+    """A shared backoff gates resolution and verification across runs."""
+    context: dict[str, typ.Any] = {
+        "bundle_dir": tmp_path,
+        "assignment": Assignment(),
+        "double_assignment": None,
+        "options": {},
+    }
+    (tmp_path / "status-check.backoff").write_text(
+        str(int(time.time()) + 600), encoding="utf-8"
+    )
+
+    _execute(context, snippet_containing(PR_RESOLUTION))
+    assert context["completed"].returncode == 0, context["completed"].stderr
+    assert context["double"].calls("pr", "view") == []
+    assert context["double"].calls("pr", "checks") == []
+    assert (tmp_path / "resolution.deferred").is_file()
+
+    for run_id in (Assignment().run_id, "99999999999"):
+        context["assignment"] = dc.replace(Assignment(), run_id=run_id)
+        _execute(context, snippet_containing(VERIFICATION))
+        assert context["completed"].returncode == 0, context["completed"].stderr
+        assert context["double"].calls("run", "view") == []
+    assert (tmp_path / "verification.deferred").is_file()

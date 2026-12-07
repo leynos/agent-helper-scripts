@@ -122,6 +122,10 @@ case "$1 $2" in
       wait "$sleeper"
     fi
     count=$(cat "$FAKE_DIR/view-count" 2>/dev/null || echo 0)
+    if [ "${FAKE_CHECKS_MIXED:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      printf 'Makefile gates\\tfail\\t1s\\t\\t\\nLint\\tpending\\t0\\t\\t\\n'
+      exit 1
+    fi
     pending=0
     if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
       pending=1
@@ -175,6 +179,7 @@ class ObserverOptions:
     pending_first: bool = False
     always_pending: bool = False
     duplicate_pending: bool = False
+    checks_mixed: bool = False
     status_context_pending: bool = False
     status_context_expected: bool = False
     head_change: bool = False
@@ -231,6 +236,7 @@ def _environment(
             "FAKE_PENDING_FIRST": "1" if options.pending_first else "0",
             "FAKE_ALWAYS_PENDING": "1" if options.always_pending else "0",
             "FAKE_DUPLICATE_PENDING": "1" if options.duplicate_pending else "0",
+            "FAKE_CHECKS_MIXED": "1" if options.checks_mixed else "0",
             "FAKE_STATUS_CONTEXT_PENDING": (
                 "1" if options.status_context_pending else "0"
             ),
@@ -396,6 +402,25 @@ def test_expected_status_context_stays_pending(tmp_path: Path) -> None:
     call = _latest_call(outcome.bundle)
     assert "EXPECTED" in (call / "reconcile-0.json").read_text()
     assert "SUCCESS" in (call / "reconcile-1.json").read_text()
+
+
+def test_pending_row_under_a_failing_exit_keeps_the_wait_open(
+    tmp_path: Path,
+) -> None:
+    """A failed-but-pending table must not end on the earlier terminal read."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            checks_mixed=True,
+            status_checkpoint=1,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert "pending" in (call / "reconcile-0.tsv").read_text()
+    assert "pass" in (call / "reconcile-1.tsv").read_text()
 
 
 def test_expected_workflow_name_is_matched(tmp_path: Path) -> None:

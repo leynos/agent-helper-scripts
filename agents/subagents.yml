@@ -1060,6 +1060,36 @@ agent_tools_subagents:
           if [ "$view_status" -ne 0 ] \
             && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$call_dir/reconcile-$checkpoint.stderr" 2>/dev/null; then
+            status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+            view_retry_after=$(sed -n \
+              's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
+              "$call_dir/reconcile-$checkpoint.stderr" 2>/dev/null \
+              | head -n 1)
+            view_reset_at=$(sed -n \
+              's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
+              "$call_dir/reconcile-$checkpoint.stderr" 2>/dev/null \
+              | head -n 1)
+            now=$(date +%s)
+            view_backoff=0
+            if [ -n "$view_reset_at" ] && [ "$view_reset_at" -gt "$now" ]; then
+              view_backoff=$view_reset_at
+            fi
+            if [ -n "$view_retry_after" ]; then
+              view_retry_until=$(( now + view_retry_after ))
+              if [ "$view_retry_until" -gt "$view_backoff" ]; then
+                view_backoff=$view_retry_until
+              fi
+            fi
+            if [ "$view_backoff" -gt "$now" ]; then
+              printf '%s\n' "$view_backoff" \
+                > "$status_state_dir/status-check.backoff"
+              printf 'backoff until %s\n' "$view_backoff" \
+                > "$status_state_dir/status-check.deferred"
+            else
+              : > "$status_state_dir/status-check.blocked"
+              printf 'blocked: status read needs a reset\n' \
+                > "$status_state_dir/status-check.deferred"
+            fi
             checks_status=125
             : > "$call_dir/reconcile-$checkpoint.tsv"
             printf 'rate limited on pr view\n' \
@@ -1138,7 +1168,9 @@ agent_tools_subagents:
             stop_reason=superseded
             return 1
           fi
-          if [ "${checks_status:-0}" -eq 8 ]; then
+          latest_tsv="$call_dir/reconcile-$latest.tsv"
+          if [ "${checks_status:-0}" -eq 8 ] \
+            || grep -q $'\tpending\t' "$latest_tsv" 2>/dev/null; then
             return 0
           fi
           if all_terminal; then
@@ -1263,6 +1295,12 @@ agent_tools_subagents:
         `Retry-After` and rate-limit reset; do not switch transports to bypass
         backoff. If the wait extends past the observation budget, record
         incomplete evidence rather than a pass.
+      - Before resolution, verification, or any evidence read, check the shared
+        `status-check.backoff` and `status-check.blocked` state. While a
+        backoff is active or a block is unresolved, write `<step>.deferred` in
+        the bundle and make no request; report incomplete evidence. A limit
+        observed for one run therefore gates resolution and verification for
+        every later run in the same assignment.
       - For a PR, read `gh pr view` and `gh pr checks` to identify its current
         head, base, and check links. `gh pr checks` reports check links, not
         run identities, and exits nonzero whenever a check is failing or
@@ -1275,20 +1313,29 @@ agent_tools_subagents:
         as runs:
 
         ```bash
-        pr_status=0
-        gh pr view "$pr_number" --repo "$repo" \
-          --json number,headRefOid,baseRefName \
-          > "$bundle_dir/pr.json" 2> "$bundle_dir/pr-view.stderr" \
-          || pr_status=$?
-        checks_status=0
-        gh pr checks "$pr_number" --repo "$repo" \
-          > "$bundle_dir/pr-checks.tsv" 2> "$bundle_dir/pr-checks.stderr" \
-          || checks_status=$?
-        grep -oE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
-          | grep -oE '[0-9]+$' | sort -un \
-          > "$bundle_dir/candidate-runs.txt" || true
-        grep -vE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
-          | cut -f1 > "$bundle_dir/non-actions-checks.txt" || true
+        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        resolution_backoff=$(cat \
+          "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
+        if [ -f "$status_state_dir/status-check.blocked" ] \
+          || [ "$(date +%s)" -lt "$resolution_backoff" ]; then
+          printf 'resolution deferred: backoff or block\n' \
+            > "$bundle_dir/resolution.deferred"
+        else
+          pr_status=0
+          gh pr view "$pr_number" --repo "$repo" \
+            --json number,headRefOid,baseRefName \
+            > "$bundle_dir/pr.json" 2> "$bundle_dir/pr-view.stderr" \
+            || pr_status=$?
+          checks_status=0
+          gh pr checks "$pr_number" --repo "$repo" \
+            > "$bundle_dir/pr-checks.tsv" 2> "$bundle_dir/pr-checks.stderr" \
+            || checks_status=$?
+          grep -oE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
+            | grep -oE '[0-9]+$' | sort -un \
+            > "$bundle_dir/candidate-runs.txt" || true
+          grep -vE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
+            | cut -f1 > "$bundle_dir/non-actions-checks.txt" || true
+        fi
         ```
 
       - A pull request whose checks are all non-Actions has no candidate run
@@ -1441,7 +1488,33 @@ agent_tools_subagents:
               all_terminal=1
             fi
             if [ "$expected_present" -eq 1 ] && [ "$all_terminal" -eq 1 ]; then
-              status_only_stop=terminal
+              runs_seconds=$(( status_only_deadline - $(date +%s) ))
+              if [ "$runs_seconds" -gt "$reconcile_timeout_seconds" ]; then
+                runs_seconds=$reconcile_timeout_seconds
+              fi
+              status_only_new_runs=0
+              if [ "$runs_seconds" -gt 0 ]; then
+                runs_tsv="$bundle_dir/status-check-status-only-$(date +%s%N).tsv"
+                runs_stderr="$bundle_dir/status-check-status-only-$(date +%s%N)-runs.stderr"
+                runs_code=0
+                timeout "${runs_seconds}s" \
+                  gh pr checks "$pr_number" --repo "$repo" \
+                  > "$runs_tsv" 2> "$runs_stderr" || runs_code=$?
+                while IFS= read -r run_id; do
+                  [ -n "$run_id" ] || continue
+                  if ! grep -qx "$run_id" "$bundle_dir/candidate-runs.txt" \
+                    2>/dev/null; then
+                    printf '%s\n' "$run_id" >> "$bundle_dir/candidate-runs.txt"
+                    status_only_new_runs=$(( status_only_new_runs + 1 ))
+                  fi
+                done < <(grep -oE '/actions/runs/[0-9]+' "$runs_tsv" \
+                  2>/dev/null | grep -oE '[0-9]+$' | sort -un)
+              fi
+              if [ "$status_only_new_runs" -gt 0 ]; then
+                status_only_stop=new-runs
+              else
+                status_only_stop=terminal
+              fi
               break
             fi
           fi
@@ -1470,12 +1543,16 @@ agent_tools_subagents:
         writes its reason to `status-only.stop`. Each checkpoint is due no more
         often than `status_checkpoint_seconds` across calls: the loop reads
         `status-check.last` and waits for the next interval unless
-        `status-check.due` asks for an immediate refresh. A `bounded-call`
-        stop means the foreground allowance or 30-minute cap expired first;
-        continue within the assignment budget. Only `deadline` means no
-        observation budget remains. Never reduce the set to the deduplicated
-        `gh pr checks` table, and never request during an active backoff or
-        block. An empty candidate run list is not success.
+        `status-check.due` asks for an immediate refresh. Before a terminal stop it
+        refreshes the Actions run links from `gh pr checks`; when a new run
+        appears, it appends the ID to `candidate-runs.txt` and stops as
+        `new-runs` so that run is verified and watched before the wait
+        concludes. A `bounded-call` stop means the foreground allowance or
+        30-minute cap expired first; continue within the assignment budget.
+        Only `deadline` means no observation budget remains. Never reduce the
+        set to the deduplicated `gh pr checks` table, and never request during
+        an active backoff or block. An empty candidate run list is not
+        success.
 
       - For an explicit commit, resolve candidates by exact commit instead.
         This resolution stays authoritative for commit-scoped assignments.
@@ -1485,16 +1562,25 @@ agent_tools_subagents:
         deadline:
 
         ```bash
-        list_status=0
-        gh run list --repo "$repo" --commit "$expected_sha" --limit 100 \
-          --json databaseId,workflowName,event,headSha,status,conclusion \
-          > "$bundle_dir/run-list.json" 2> "$bundle_dir/run-list.stderr" \
-          || list_status=$?
-        jq -r '.[].databaseId' "$bundle_dir/run-list.json" 2>/dev/null \
-          | sort -un > "$bundle_dir/candidate-runs.txt" || true
-        if [ ! -s "$bundle_dir/candidate-runs.txt" ]; then
-          printf 'no runs found for %s\n' "$expected_sha" \
-            > "$bundle_dir/candidates.missing"
+        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        resolution_backoff=$(cat \
+          "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
+        if [ -f "$status_state_dir/status-check.blocked" ] \
+          || [ "$(date +%s)" -lt "$resolution_backoff" ]; then
+          printf 'resolution deferred: backoff or block\n' \
+            > "$bundle_dir/resolution.deferred"
+        else
+          list_status=0
+          gh run list --repo "$repo" --commit "$expected_sha" --limit 100 \
+            --json databaseId,workflowName,event,headSha,status,conclusion \
+            > "$bundle_dir/run-list.json" 2> "$bundle_dir/run-list.stderr" \
+            || list_status=$?
+          jq -r '.[].databaseId' "$bundle_dir/run-list.json" 2>/dev/null \
+            | sort -un > "$bundle_dir/candidate-runs.txt" || true
+          if [ ! -s "$bundle_dir/candidate-runs.txt" ]; then
+            printf 'no runs found for %s\n' "$expected_sha" \
+              > "$bundle_dir/candidates.missing"
+          fi
         fi
         ```
 
@@ -1509,25 +1595,34 @@ agent_tools_subagents:
         evidence separate from PR-head evidence:
 
         ```bash
-        verify_status=0
-        gh run view "$run_id" --repo "$repo" \
-          --json databaseId,workflowName,event,headSha,status,conclusion,attempt,url \
-          > "$bundle_dir/candidate.json" 2> "$bundle_dir/candidate.stderr" \
-          || verify_status=$?
-        observed_sha=$(jq -r '.headSha // ""' \
-          "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
-        observed_event=$(jq -r '.event // ""' \
-          "$bundle_dir/candidate.json" 2>/dev/null) || observed_event=""
-        if [ "$observed_sha" != "$expected_sha" ]; then
-          candidate_state=sha-mismatch
-        elif [ "$observed_event" = "pull_request" ]; then
-          candidate_state=pr-head-synthetic-merge
+        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        verification_backoff=$(cat \
+          "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
+        if [ -f "$status_state_dir/status-check.blocked" ] \
+          || [ "$(date +%s)" -lt "$verification_backoff" ]; then
+          printf 'verification deferred: backoff or block\n' \
+            > "$bundle_dir/verification.deferred"
         else
-          candidate_state=verified
+          verify_status=0
+          gh run view "$run_id" --repo "$repo" \
+            --json databaseId,workflowName,event,headSha,status,conclusion,attempt,url \
+            > "$bundle_dir/candidate.json" 2> "$bundle_dir/candidate.stderr" \
+            || verify_status=$?
+          observed_sha=$(jq -r '.headSha // ""' \
+            "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
+          observed_event=$(jq -r '.event // ""' \
+            "$bundle_dir/candidate.json" 2>/dev/null) || observed_event=""
+          if [ "$observed_sha" != "$expected_sha" ]; then
+            candidate_state=sha-mismatch
+          elif [ "$observed_event" = "pull_request" ]; then
+            candidate_state=pr-head-synthetic-merge
+          else
+            candidate_state=verified
+          fi
+          printf 'state=%s event=%s observed=%s expected=%s\n' \
+            "$candidate_state" "$observed_event" "$observed_sha" \
+            "$expected_sha" > "$bundle_dir/candidate-identity.txt"
         fi
-        printf 'state=%s event=%s observed=%s expected=%s\n' \
-          "$candidate_state" "$observed_event" "$observed_sha" \
-          "$expected_sha" > "$bundle_dir/candidate-identity.txt"
         ```
       - Within the evidence bundle established before monitoring dispatch,
         create a separate `run-<id>-attempt-<n>` subdirectory for each run

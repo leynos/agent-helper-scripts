@@ -203,6 +203,8 @@ def _status_refresh_due(
     """
     if not state.commit_status_pending:
         return False
+    if state.rate_limit_seconds > 0:
+        return False
     return last_refresh is None or checkpoint.at_seconds - last_refresh >= 60
 
 
@@ -255,8 +257,7 @@ def _checkpoint_decisions(
         decisions.append(RECONCILE)
         if _candidate_changed(state, expected_head, expected_base):
             decisions.append(SUPERSEDE)
-            expected_head = state.head
-            expected_base = state.base
+            return decisions, True, last_status_refresh
         if state.all_terminal:
             decisions.append(STOP_TERMINAL)
             return decisions, True, last_status_refresh
@@ -302,6 +303,7 @@ def _exit_reconciliation(
     )
     if exit_state.head != previous.head or exit_state.base != previous.base:
         decisions.append(SUPERSEDE)
+        return exit_state.budget_remaining, True
     if exit_state.all_terminal:
         decisions.append(STOP_TERMINAL)
         return exit_state.budget_remaining, True
@@ -354,6 +356,7 @@ def _success_exit(
     )
     if exit_state.head != previous.head or exit_state.base != previous.base:
         decisions.append(SUPERSEDE)
+        return tuple(decisions)
     if exit_state.all_terminal:
         decisions.append(STOP_TERMINAL)
         return tuple(decisions)
