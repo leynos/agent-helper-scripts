@@ -3,7 +3,7 @@
 # Install agent skills into Codex and Claude configuration directories.
 # The script clones or updates the managed agent-helper-scripts checkout and
 # additional skill repositories, then copies their skill directories into
-# ~/.codex/skills and ~/.claude/skills.
+# the shared or Codex skills directory and ~/.claude/skills.
 # requires-apt-packages: git fd-find
 
 set -euo pipefail
@@ -15,10 +15,12 @@ REPO_URL="https://github.com/leynos/agent-helper-scripts.git"
 REPO_DIR="${REPO_DIR:-${HELPER_TOOLS_REPO_DIR:-${HOME}/git/agent-helper-scripts}}"
 HELPER_TOOLS_REPO_BRANCH="${HELPER_TOOLS_REPO_BRANCH:-main}"
 
-RUST_SKILL_REPO_URL="https://github.com/leynos/rust-skill.git"
-RUST_SKILL_REPO_DIR="${HOME}/git/rust-skill"
+SKILL_CATALOGUES=(rust-skill python-skill rescript-skill typescript-skill)
 
 CODEX_SKILLS_DIR="${HOME}/.codex/skills"
+if [[ -d "${HOME}/.agents/skills" ]]; then
+  CODEX_SKILLS_DIR="${HOME}/.agents/skills"
+fi
 CLAUDE_SKILLS_DIR="${HOME}/.claude/skills"
 FD_BIN="${FD_BIN:-fd}"
 
@@ -32,6 +34,114 @@ if ! command -v "${FD_BIN}" >/dev/null 2>&1; then
 fi
 
 # Purpose:
+#   Read the branches and default branch currently advertised by origin.
+# Parameters:
+#   $1 - Existing checkout directory.
+# Returns:
+#   0 when the remote is reachable, printing `git ls-remote --symref` output.
+# Side effects:
+#   Queries the remote and exits non-zero with git's error when it is not
+#   readable.
+function read_remote_catalogue_refs() {
+  local repo_dir=$1
+  local remote_refs
+  if ! remote_refs=$(git -C "${repo_dir}" ls-remote --symref origin 2>&1); then
+    echo "Error: cannot read the origin branches of ${repo_dir}." >&2
+    printf '%s\n' "${remote_refs}" >&2
+    exit 1
+  fi
+  printf '%s\n' "${remote_refs}"
+}
+
+# Purpose:
+#   Report the default branch currently advertised by a checkout's origin.
+# Parameters:
+#   $1 - Existing checkout directory.
+#   $2 - Output of `git ls-remote --symref origin`.
+# Returns:
+#   0 when the remote advertises a HEAD symref, printing the branch name.
+# Side effects:
+#   Exits non-zero with guidance when the remote advertises no HEAD.
+function advertised_default_branch() {
+  local repo_dir=$1
+  local remote_refs=$2
+  local default_branch
+  default_branch=$(printf '%s\n' "${remote_refs}" \
+    | awk '$1 == "ref:" && $3 == "HEAD" {
+        sub("^refs/heads/", "", $2); print $2; exit
+      }')
+  if [[ -z "${default_branch}" ]]; then
+    echo "Error: ${repo_dir}'s origin remote advertises no default branch." >&2
+    exit 1
+  fi
+  printf '%s\n' "${default_branch}"
+}
+
+# Purpose:
+#   Report whether a commit is the tip of a branch currently on the remote.
+# Parameters:
+#   $1 - Commit to look for.
+#   $2 - Output of `git ls-remote --symref origin`.
+# Returns:
+#   0 when the commit is advertised as a current remote branch tip.
+# Side effects:
+#   None.
+function is_remote_branch_tip() {
+  local commit=$1
+  local remote_refs=$2
+  awk -v commit="${commit}" \
+    '$1 == commit && $2 ~ /^refs\/heads\// { found = 1 } END { exit !found }' \
+    <<<"${remote_refs}"
+}
+
+# Purpose:
+#   Refuse to discard work held in an installer-managed catalogue checkout.
+# Parameters:
+#   $1 - Existing checkout directory, already fetched into FETCH_HEAD.
+#   $2 - Default branch the checkout is about to be moved to.
+#   $3 - Output of `git ls-remote --symref origin`.
+# Returns:
+#   0 when tracked content is committed and every local commit is either on the
+#   fetched default branch or the tip of a current remote branch.
+# Side effects:
+#   Writes an actionable error to stderr and exits non-zero otherwise.
+function require_safe_catalogue_update() {
+  local repo_dir=$1
+  local default_branch=$2
+  local remote_refs=$3
+  local dirty
+  dirty=$(git -C "${repo_dir}" status --porcelain --untracked-files=no)
+  if [[ -n "${dirty}" ]]; then
+    echo "Error: ${repo_dir} has uncommitted changes to tracked files." >&2
+    echo "Commit and push, stash, or move the checkout aside before running install-skills." >&2
+    exit 1
+  fi
+
+  local refs=("HEAD")
+  if git -C "${repo_dir}" rev-parse --verify --quiet \
+    "refs/heads/${default_branch}" >/dev/null 2>&1; then
+    refs+=("refs/heads/${default_branch}")
+  fi
+
+  local ref commit
+  for ref in "${refs[@]}"; do
+    if git -C "${repo_dir}" merge-base --is-ancestor "${ref}" FETCH_HEAD \
+      2>/dev/null; then
+      continue
+    fi
+    commit=$(git -C "${repo_dir}" rev-parse "${ref}")
+    if is_remote_branch_tip "${commit}" "${remote_refs}"; then
+      continue
+    fi
+    echo "Error: ${repo_dir}'s ${ref} has commits that are not on the remote" >&2
+    echo "default branch and are not the tip of a current remote branch." >&2
+    echo "Push them, switch to the default branch, or move the checkout aside" >&2
+    echo "before running install-skills." >&2
+    exit 1
+  done
+}
+
+# Purpose:
 #   Clone or update a skill repository, optionally with a sparse checkout.
 # Parameters:
 #   $1 - Git repository URL.
@@ -41,8 +151,10 @@ fi
 # Returns:
 #   0 when the checkout exists and optional sparse-checkout is configured.
 # Side effects:
-#   Creates parent directories, runs git clone/fetch/reset, and may update
-#   sparse-checkout state.
+#   Creates parent directories, runs git clone/fetch/checkout/reset, and may
+#   update sparse-checkout state. An existing checkout without an explicit
+#   branch is moved to the remote default branch after refusing to discard
+#   tracked changes or unpublished commits.
 function clone_or_update_repo() {
   local repo_url=$1
   local repo_dir=${2%/}
@@ -57,8 +169,23 @@ function clone_or_update_repo() {
       git -C "${repo_dir}" fetch --depth 1 origin "${repo_branch}"
       git -C "${repo_dir}" reset --hard FETCH_HEAD
     else
-      git -C "${repo_dir}" fetch origin
-      git -C "${repo_dir}" reset --hard origin/HEAD
+      local remote_refs default_branch
+      remote_refs=$(read_remote_catalogue_refs "${repo_dir}")
+      default_branch=$(advertised_default_branch "${repo_dir}" "${remote_refs}")
+      # Populate FETCH_HEAD without rewriting an existing origin ref; a stale
+      # ref may be the only one retaining a commit the remote has rewritten.
+      # A depth-limited checkout ends its history early, so deepen it before
+      # the guard compares ancestry.
+      if [[ "$(git -C "${repo_dir}" rev-parse --is-shallow-repository \
+        2>/dev/null || true)" == "true" ]]; then
+        git -C "${repo_dir}" fetch --refmap= --unshallow origin \
+          "${default_branch}"
+      else
+        git -C "${repo_dir}" fetch --refmap= origin "${default_branch}"
+      fi
+      require_safe_catalogue_update \
+        "${repo_dir}" "${default_branch}" "${remote_refs}"
+      git -C "${repo_dir}" checkout --quiet -B "${default_branch}" FETCH_HEAD
     fi
   else
     if [[ -n "${sparse_set}" ]]; then
@@ -85,7 +212,9 @@ function clone_or_update_repo() {
 
 clone_or_update_repo "${REPO_URL}" "${REPO_DIR}" "skills" "${HELPER_TOOLS_REPO_BRANCH}"
 git -C "${REPO_DIR}" sparse-checkout add agents
-clone_or_update_repo "${RUST_SKILL_REPO_URL}" "${RUST_SKILL_REPO_DIR}" "skills"
+for catalogue in "${SKILL_CATALOGUES[@]}"; do
+  clone_or_update_repo "https://github.com/leynos/${catalogue}.git" "${HOME}/git/${catalogue}" "skills"
+done
 
 # Purpose:
 #   Copy all immediate skill directories into Codex and Claude skill paths.
@@ -95,7 +224,7 @@ clone_or_update_repo "${RUST_SKILL_REPO_URL}" "${RUST_SKILL_REPO_DIR}" "skills"
 #   0 when the source exists and copy commands succeed.
 # Side effects:
 #   Creates destination directories and copies skill directories into both
-#   ~/.codex/skills and ~/.claude/skills.
+#   the shared or Codex skills directory and ~/.claude/skills.
 function copy_skills() {
   local skills_src="$1"
  
@@ -119,4 +248,6 @@ function copy_skills() {
 }
 
 copy_skills "${REPO_DIR}/skills"
-copy_skills "${RUST_SKILL_REPO_DIR}/skills"
+for catalogue in "${SKILL_CATALOGUES[@]}"; do
+  copy_skills "${HOME}/git/${catalogue}/skills"
+done
