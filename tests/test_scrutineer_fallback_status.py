@@ -629,6 +629,16 @@ def test_status_only_preserves_a_new_run_across_a_failed_confirmation(
     assert log_calls
     assert all(discovered in call for call in log_calls)
     assert all("--attempt" in call for call in log_calls)
+    snapshot_calls = [
+        call
+        for call in view_calls
+        if "--attempt" in call and "--log-failed" not in call
+    ]
+    assert snapshot_calls
+    assert all(discovered in call for call in snapshot_calls)
+    assert {
+        call[call.index("--attempt") + 1] for call in snapshot_calls
+    } == {Assignment().attempt}
     candidate = json.loads((bundle / "candidate.json").read_text())
     assert candidate["databaseId"] == int(discovered)
     snapshot = json.loads((bundle / "run.json").read_text())
