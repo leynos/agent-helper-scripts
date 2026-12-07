@@ -75,6 +75,10 @@ case "$1 $2" in
     count=$(cat "$count_file" 2>/dev/null || echo 0)
     count=$(( count + 1 ))
     printf '%s' "$count" > "$count_file"
+    if [ "${FAKE_CONFIRM_RATE_LIMIT:-0}" = 1 ] && [ "$count" -eq 2 ]; then
+      printf 'HTTP 429: rate limit exceeded. Retry-After: 600\\n' >&2
+      exit 1
+    fi
     head="head1"
     if [ "${FAKE_HEAD_CHANGE:-0}" = 1 ]; then
       head="head2"
@@ -203,6 +207,7 @@ class ObserverOptions:
     url_stall: bool = False
     url_fail: bool = False
     url_rate_limit: bool = False
+    confirm_rate_limit: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -266,6 +271,9 @@ def _environment(
             "FAKE_URL_STALL": "1" if options.url_stall else "0",
             "FAKE_URL_FAIL": "1" if options.url_fail else "0",
             "FAKE_URL_RATE_LIMIT": "1" if options.url_rate_limit else "0",
+            "FAKE_CONFIRM_RATE_LIMIT": (
+                "1" if options.confirm_rate_limit else "0"
+            ),
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
             "STATUS_CHECKPOINT": str(options.status_checkpoint),
@@ -666,3 +674,17 @@ def test_stalled_checks_read_prevents_a_terminal_stop(tmp_path: Path) -> None:
     call = _latest_call(outcome.bundle)
     assert "checks=124" in (call / "reconcile-0.status").read_text()
     assert (call / "confirm-1.json").is_file()
+
+
+def test_confirm_rate_limit_records_shared_state(tmp_path: Path) -> None:
+    """A rate-limited confirmation read is persisted before the call stops."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            confirm_rate_limit=True,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="observation-error")
+    assert (outcome.bundle / "status-check.backoff").is_file()

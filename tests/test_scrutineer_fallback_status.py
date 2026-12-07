@@ -546,3 +546,40 @@ def test_status_only_revalidates_the_candidate_before_stopping(
 
     assert (bundle / "status-only.stop").read_text().strip() == "superseded"
     assert (bundle / "attempt.superseded").is_file()
+
+
+def test_status_only_confirmation_rate_limit_is_recorded(
+    tmp_path: Path,
+) -> None:
+    """A rate-limited status-only confirmation records shared state."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "pr_checks": _STATUS_ONLY_CHECKS,
+            "pr_view_rate_limit_after": 1,
+        },
+        budget=3,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert (bundle / "status-check.backoff").is_file()
+    assert (bundle / "status-only.stop").read_text().strip() != "terminal"
+
+
+def test_status_only_confirmation_requires_both_ids(tmp_path: Path) -> None:
+    """A confirmation without a base ID is incomplete, not terminal."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "pr_checks": _STATUS_ONLY_CHECKS,
+            "pr_view_omit_base_after": 1,
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "observation-error"

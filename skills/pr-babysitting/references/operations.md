@@ -328,6 +328,13 @@ checkpoint_cycle() {
     fi
     if [ "$confirm_status" -ne 0 ] \
       || [ ! -s "$call_dir/confirm-$latest.json" ]; then
+      if [ -s "$call_dir/confirm-$latest.stderr" ] \
+        && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+          "$call_dir/confirm-$latest.stderr" 2>/dev/null; then
+        record_rate_limit "$call_dir/confirm-$latest.stderr"
+        stop_reason=observation-error
+        return 1
+      fi
       return 0
     fi
     confirm_head=$(jq -r '.headRefOid // ""' \

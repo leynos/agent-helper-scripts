@@ -135,6 +135,8 @@ class GhDoubleOptions:
     pr_view_exit: int = 0
     pr_view_stderr: str = ""
     pr_view_delay: float = 0.0
+    pr_view_rate_limit_after: int | None = None
+    pr_view_omit_base_after: int | None = None
     run_list: Sequence[dict[str, object]] | None = None
     candidate: dict[str, object] | None = None
     latest_attempt: str | None = None
@@ -232,6 +234,9 @@ class GhDouble:
         self.pr_view_exit = settings.pr_view_exit
         self.pr_view_stderr = settings.pr_view_stderr
         self.pr_view_delay = settings.pr_view_delay
+        self.pr_view_rate_limit_after = settings.pr_view_rate_limit_after
+        self.pr_view_omit_base_after = settings.pr_view_omit_base_after
+        self.pr_view_count = 0
         self.run_list = settings.run_list
         self.candidate = settings.candidate
         self.latest_attempt = settings.latest_attempt or assignment.attempt
@@ -379,6 +384,14 @@ class GhDouble:
                 return ("", self.pr_view_stderr, self.pr_view_exit)
             if self.pr_view_delay:
                 time.sleep(self.pr_view_delay)
+            self.pr_view_count += 1
+            if self.pr_view_rate_limit_after is not None \
+                and self.pr_view_count > self.pr_view_rate_limit_after:
+                return (
+                    "",
+                    "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
+                    1,
+                )
             payload = {
                 "number": int(self.assignment.pr_number),
                 "headRefOid": self._next_view_head(),
@@ -387,6 +400,9 @@ class GhDouble:
                 "url": self._pr_url(),
                 "statusCheckRollup": list(self._next_status_rollup()),
             }
+            if self.pr_view_omit_base_after is not None \
+                and self.pr_view_count > self.pr_view_omit_base_after:
+                payload.pop("baseRefOid")
             return (json.dumps(payload), "", 0)
         # `gh pr checks` exits nonzero whenever a check is failing or pending;
         # the procedure must not gate its parse on that.

@@ -1234,6 +1234,13 @@ agent_tools_subagents:
             fi
             if [ "$confirm_status" -ne 0 ] \
               || [ ! -s "$call_dir/confirm-$latest.json" ]; then
+              if [ -s "$call_dir/confirm-$latest.stderr" ] \
+                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                  "$call_dir/confirm-$latest.stderr" 2>/dev/null; then
+                record_rate_limit "$call_dir/confirm-$latest.stderr"
+                stop_reason=observation-error
+                return 1
+              fi
               return 0
             fi
             confirm_head=$(jq -r '.headRefOid // ""' \
@@ -1682,6 +1689,17 @@ agent_tools_subagents:
                 fi
                 if [ "$confirm_status" -ne 0 ] \
                   || [ ! -s "$bundle_dir/status-check-status-only-confirm.json" ]; then
+                  if [ -s "$bundle_dir/status-check-status-only-confirm.stderr" ] \
+                    && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                      "$bundle_dir/status-check-status-only-confirm.stderr" \
+                      2>/dev/null; then
+                    record_rate_limit \
+                      "$bundle_dir/status-check-status-only-confirm.stderr"
+                    if [ -f "$status_blocked_file" ]; then
+                      status_only_stop=blocked
+                      break
+                    fi
+                  fi
                   status_only_hold=1
                 else
                   confirm_head=$(jq -r '.headRefOid // ""' \
@@ -1690,9 +1708,10 @@ agent_tools_subagents:
                   confirm_base=$(jq -r '.baseRefOid // ""' \
                     "$bundle_dir/status-check-status-only-confirm.json" \
                     2>/dev/null) || confirm_base=""
-                  if [ -n "$confirm_head" ] && [ -n "$confirm_base" ] \
-                    && { [ "$confirm_head" != "$expected_head" ] \
-                      || [ "$confirm_base" != "$expected_base" ]; }; then
+                  if [ -z "$confirm_head" ] || [ -z "$confirm_base" ]; then
+                    status_only_hold=1
+                  elif [ "$confirm_head" != "$expected_head" ] \
+                    || [ "$confirm_base" != "$expected_base" ]; then
                     printf 'superseded: live %s/%s, expected %s/%s\n' \
                       "$confirm_head" "$confirm_base" \
                       "$expected_head" "$expected_base" \
