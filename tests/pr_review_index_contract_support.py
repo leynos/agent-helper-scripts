@@ -151,6 +151,13 @@ RULE_CITATIONS = {
         "Recovery rejects an index whose table header is not recognized rather"
         " than returning no findings.",
     ),
+    "supplied-evidence": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "When a supplied GitHub finding carries evidence or a candidate-bound"
+        " response the index does not, preserve it beside the published state"
+        " rather than overwriting the disposition.",
+    ),
     "pending-request-link": RuleCitation(
         "index",
         "Maintain the published index",

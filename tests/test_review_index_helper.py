@@ -490,6 +490,61 @@ def test_merge_does_not_promote_a_pending_row_to_confirmed() -> None:
         )
         == review_index.PENDING
     )
+    assert finding.github_confirmation == CONFIRMATION
+    assert finding.github_confirmed_candidate == review_index.Candidate(BASE, HEAD)
+
+
+def test_merge_preserves_a_later_response_beside_a_known_disposition() -> None:
+    """A supplied response and evidence are kept beside the published state."""
+    index = _index(7, rows=(_row(evidence="index evidence"),))
+    github = (
+        review_index.Finding(
+            SOURCE,
+            evidence="later evidence",
+            confirmation=CONFIRMATION,
+            confirmed_candidate=review_index.Candidate(BASE, HEAD),
+        ),
+    )
+    finding = review_index.rebuild_ledger(
+        _found(index), (), (), github
+    ).findings[0]
+    assert finding.disposition == "fixed"
+    assert finding.evidence == "index evidence"
+    assert finding.github_evidence == "later evidence"
+    assert finding.github_confirmation == CONFIRMATION
+    assert finding.github_confirmed_candidate == review_index.Candidate(BASE, HEAD)
+    assert (
+        review_index.confirmation_state(
+            finding, review_index.Candidate(BASE, HEAD)
+        )
+        == review_index.PENDING
+    )
+
+
+def test_merge_tracks_an_edited_source_banner() -> None:
+    """Repeated recovery picks up the banner's edited evidence and response."""
+    index = _index(7, rows=(_row(evidence="index evidence"),))
+    first = review_index.Finding(
+        SOURCE,
+        evidence="first banner",
+        confirmation=f"{CONFIRMATION}-first",
+        confirmed_candidate=review_index.Candidate(BASE, HEAD),
+    )
+    edited = review_index.Finding(
+        SOURCE,
+        evidence="edited banner",
+        confirmation=f"{CONFIRMATION}-edited",
+        confirmed_candidate=review_index.Candidate(OTHER_BASE, HEAD),
+    )
+    before = review_index.rebuild_ledger(_found(index), (), (), (first,))
+    after = review_index.rebuild_ledger(_found(index), (), (), (edited,))
+    assert before.findings[0].github_evidence == "first banner"
+    assert after.findings[0].github_evidence == "edited banner"
+    assert after.findings[0].github_confirmation == f"{CONFIRMATION}-edited"
+    assert after.findings[0].github_confirmed_candidate == (
+        review_index.Candidate(OTHER_BASE, HEAD)
+    )
+    assert after.findings[0].disposition == "fixed"
 
 
 def _run_helper(*arguments: str, stdin: str = "") -> subprocess.CompletedProcess[str]:

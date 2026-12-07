@@ -72,6 +72,9 @@ the table short.
   selecting another index.
 - Recovery rejects an index whose table header is not recognized rather than
   returning no findings.
+- When a supplied GitHub finding carries evidence or a candidate-bound response
+  the index does not, preserve it beside the published state rather than
+  overwriting the disposition.
 - Link evidence for a rejection. For a deferral, link the maintainer's
   authorization and the follow-up issue, and ensure that issue links the
   original finding. Apply the existing readiness and merge rules.

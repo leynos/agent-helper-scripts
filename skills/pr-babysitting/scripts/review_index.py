@@ -84,6 +84,9 @@ class Finding:
     confirmation: str = UNAVAILABLE
     confirmed_candidate: Candidate | None = None
     request: str | None = None
+    github_evidence: str = ""
+    github_confirmation: str = ""
+    github_confirmed_candidate: Candidate | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -385,31 +388,40 @@ def merge_findings(
         row = rows.pop(finding.key, None)
         if row is None:
             merged.append(finding)
-        elif row.disposition != UNKNOWN:
-            merged.append(
-                replace(
-                    row,
-                    request=row.request or finding.request,
-                )
+            continue
+        adopted = (
+            row.confirmation == UNAVAILABLE
+            and finding.confirmed_candidate is not None
+        )
+        supplied_confirmation = ""
+        supplied_candidate = None
+        if not adopted and finding.confirmation not in {"", UNAVAILABLE} and (
+            finding.confirmation != row.confirmation
+            or finding.confirmed_candidate != row.confirmed_candidate
+        ):
+            supplied_confirmation = finding.confirmation
+            supplied_candidate = finding.confirmed_candidate
+        supplied_evidence = ""
+        if finding.evidence and finding.evidence != row.evidence:
+            supplied_evidence = finding.evidence
+        merged.append(
+            replace(
+                row,
+                evidence=row.evidence or finding.evidence,
+                confirmation=(
+                    finding.confirmation if adopted else row.confirmation
+                ),
+                confirmed_candidate=(
+                    finding.confirmed_candidate
+                    if adopted
+                    else row.confirmed_candidate
+                ),
+                request=row.request or finding.request,
+                github_evidence=supplied_evidence,
+                github_confirmation=supplied_confirmation,
+                github_confirmed_candidate=supplied_candidate,
             )
-        else:
-            confirmation = row.confirmation
-            candidate = row.confirmed_candidate
-            if (
-                row.confirmation == UNAVAILABLE
-                and finding.confirmed_candidate is not None
-            ):
-                confirmation = finding.confirmation
-                candidate = finding.confirmed_candidate
-            merged.append(
-                replace(
-                    row,
-                    evidence=row.evidence or finding.evidence,
-                    confirmation=confirmation,
-                    confirmed_candidate=candidate,
-                    request=row.request or finding.request,
-                )
-            )
+        )
     merged.extend(rows.values())
     return tuple(merged)
 
@@ -612,6 +624,21 @@ def _findings(payload: object) -> tuple[Finding, ...]:
                 raise ValueError(
                     "confirmed_candidate is missing base or head"
                 ) from error
+        supplied = item.get("github_confirmed_candidate")
+        supplied_candidate: Candidate | None = None
+        if supplied is not None:
+            if not isinstance(supplied, dict):
+                raise ValueError(
+                    "github_confirmed_candidate is not a JSON object"
+                )
+            try:
+                supplied_candidate = Candidate(
+                    str(supplied["base"]), str(supplied["head"])
+                )
+            except KeyError as error:
+                raise ValueError(
+                    "github_confirmed_candidate is missing base or head"
+                ) from error
         findings.append(
             Finding(
                 source=str(item.get("source", "")),
@@ -621,6 +648,11 @@ def _findings(payload: object) -> tuple[Finding, ...]:
                 confirmation=str(item.get("confirmation", UNAVAILABLE)),
                 confirmed_candidate=confirmed,
                 request=item.get("request"),
+                github_evidence=str(item.get("github_evidence", "")),
+                github_confirmation=str(
+                    item.get("github_confirmation", "")
+                ),
+                github_confirmed_candidate=supplied_candidate,
             )
         )
     return tuple(findings)
@@ -647,6 +679,16 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
                 "evidence": finding.evidence,
                 "confirmation": finding.confirmation,
                 "request": finding.request,
+                "github_evidence": finding.github_evidence,
+                "github_confirmation": finding.github_confirmation,
+                "github_confirmed_candidate": (
+                    None
+                    if finding.github_confirmed_candidate is None
+                    else {
+                        "base": finding.github_confirmed_candidate.base,
+                        "head": finding.github_confirmed_candidate.head,
+                    }
+                ),
                 "confirmed_candidate": (
                     None
                     if finding.confirmed_candidate is None
