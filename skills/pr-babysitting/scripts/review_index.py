@@ -891,7 +891,10 @@ def _findings(payload: object) -> tuple[Finding, ...]:
             and _RESPONSE_URL.fullmatch(confirmation) is None
         ):
             raise ValueError("confirmation is not a supported response URL")
-        raw_notes = item.get("confirmation_notes", [])
+        raw_notes = item.get("confirmation_notes")
+        if raw_notes is None:
+            legacy_note = item.get("confirmation_note", "")
+            raw_notes = [legacy_note] if legacy_note else []
         if isinstance(raw_notes, str):
             confirmation_notes = (raw_notes,) if raw_notes else ()
         elif isinstance(raw_notes, list) and all(

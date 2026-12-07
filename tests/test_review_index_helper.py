@@ -375,9 +375,9 @@ def test_empty_index_boundary_returns_an_empty_index() -> None:
 
 def test_confirmation_note_preserves_literal_pipes() -> None:
     """A literal pipe in a note is not a note separator."""
-    index = _index(7, rows=(_row(confirmation="one \\| one"),))
+    index = _index(7, rows=(_row(confirmation="one \\|\\| one"),))
     finding = review_index.parse_index_table(index.body)[0]
-    assert finding.confirmation_notes == ("one | one",)
+    assert finding.confirmation_notes == ("one || one",)
     github = (
         review_index.Finding(
             SOURCE,
@@ -387,7 +387,7 @@ def test_confirmation_note_preserves_literal_pipes() -> None:
     )
     first = review_index.rebuild_ledger(_found(index), (), (), github)
     notes = first.findings[0].confirmation_notes
-    assert "one | one" in notes
+    assert "one || one" in notes
     assert "handoff note" in notes
     second = review_index.rebuild_ledger(
         _found(index),
@@ -400,6 +400,40 @@ def test_confirmation_note_preserves_literal_pipes() -> None:
         ),),
     )
     assert second.findings[0].confirmation_notes == notes
+
+
+def test_legacy_confirmation_note_is_read(tmp_path: Path) -> None:
+    """A note from the earlier handoff format is retained, not dropped."""
+    pages_path = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(
+            7, rows=(_row(confirmation="pending"),)
+        ).body}]],
+    )
+    findings_path = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": review_index.UNAVAILABLE,
+                "confirmation_note": "legacy note",
+            }
+        ],
+    )
+    done = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(pages_path),
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["findings"][0]["confirmation_notes"] == [
+        "legacy note"
+    ]
 
 
 def test_fence_content_after_an_inner_delimiter_is_ignored() -> None:
