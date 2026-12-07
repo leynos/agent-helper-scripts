@@ -385,6 +385,15 @@ def _bound(finding: Finding) -> bool:
     )
 
 
+def _auxiliary(record: Finding) -> tuple[str, Candidate | None]:
+    """Return a record's auxiliary confirmation and candidate as one pair."""
+    if record.github_confirmation:
+        return record.github_confirmation, record.github_confirmed_candidate
+    if _bound(record):
+        return record.confirmation, record.confirmed_candidate
+    return "", None
+
+
 def merge_findings(
     index_findings: Iterable[Finding],
     github_findings: Iterable[Finding],
@@ -429,40 +438,34 @@ def merge_findings(
                     if value
                 )
             )
+            existing_confirmation, existing_candidate = _auxiliary(existing)
+            new_confirmation, new_candidate = _auxiliary(finding)
+            if existing_confirmation:
+                retained_confirmation = existing_confirmation
+                retained_candidate = existing_candidate
+            else:
+                retained_confirmation = new_confirmation
+                retained_candidate = new_candidate
             merged[position] = replace(
                 existing,
                 github_evidence=github_evidence,
                 request=existing.request or finding.request,
-                github_confirmation=(
-                    existing.github_confirmation
-                    or finding.github_confirmation
-                    or (
-                        finding.confirmation
-                        if _bound(finding)
-                        else ""
-                    )
-                ),
-                github_confirmed_candidate=(
-                    existing.github_confirmed_candidate
-                    or finding.github_confirmed_candidate
-                    or (
-                        finding.confirmed_candidate
-                        if _bound(finding)
-                        else None
-                    )
-                ),
+                github_confirmation=retained_confirmation,
+                github_confirmed_candidate=retained_candidate,
             )
             conflicts.append(
                 f"{finding.source} {finding.label}: duplicate supplied"
                 f" finding identity; evidence {github_evidence or 'none'};"
+                f" disposition {finding.disposition or 'none'};"
+                f" existing disposition {existing.disposition or 'none'};"
                 f" confirmation {finding.confirmation or 'none'}"
                 f" {_candidate_text(finding.confirmed_candidate)};"
                 f" supplied confirmation"
-                f" {finding.github_confirmation or 'none'}"
-                f" {_candidate_text(finding.github_confirmed_candidate)};"
+                f" {new_confirmation or 'none'}"
+                f" {_candidate_text(new_candidate)};"
                 f" existing supplied confirmation"
-                f" {existing.github_confirmation or 'none'}"
-                f" {_candidate_text(existing.github_confirmed_candidate)};"
+                f" {existing_confirmation or 'none'}"
+                f" {_candidate_text(existing_candidate)};"
                 f" request {finding.request or 'none'}"
             )
             continue
