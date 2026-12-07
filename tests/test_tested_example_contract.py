@@ -165,8 +165,6 @@ def test_the_migration_guide_skeleton_body_is_pinned() -> None:
     assert "## Migration checklist" in skeleton.body
 
 
-
-
 def test_the_style_guide_marks_every_executable_fence() -> None:
     """The style guide marks its templates, Rust examples, and sweep command."""
     examples = load_tested_examples(STYLE_GUIDE_PATH)
