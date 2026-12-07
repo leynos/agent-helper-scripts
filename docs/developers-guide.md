@@ -991,7 +991,9 @@ The review-index workflow has an executable half.
 across paginated issue-comment pages, reports create/update/coordinate,
 rebuilds a lost ledger without promoting drafts, and binds confirmations to a
 base/head pair. Its `find`, `rebuild` and `confirmation` commands read the JSON
-shapes `gh api --paginate --slurp` prints and never write to GitHub.
+shapes `gh api --paginate --slurp` prints and never write to GitHub. `rebuild`
+also accepts GitHub findings that are not yet in the index and preserves them
+with an unknown disposition rather than dropping them.
 `tests/review_index_test_support.py` loads the shipped file by path.
 `tests/test_review_index_helper.py` covers lookup, recovery and confirmation;
 `tests/test_review_index_properties.py` checks page-partition,

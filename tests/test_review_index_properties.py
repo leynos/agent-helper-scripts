@@ -159,8 +159,8 @@ def test_rebuild_preserves_every_published_disposition(
 ) -> None:
     """An index rebuild keeps each published disposition, including unknown."""
     rows = tuple(
-        f"| {URL} | {disposition} | evidence | pending |"
-        for disposition in dispositions
+        f"| {URL}-{index} | {disposition} | evidence | pending |"
+        for index, disposition in enumerate(dispositions)
     )
     index = review_index.Comment(id=9, body=_index_body(rows))
     lookup = review_index.find_index(((index,),), 326)

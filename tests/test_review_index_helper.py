@@ -154,8 +154,15 @@ def test_parse_index_table_reads_dispositions_and_confirmations() -> None:
         7,
         rows=(
             _row(disposition="fixed", confirmation="pending"),
-            _row(disposition="", confirmation="unavailable"),
-            _row(source=f"[Finding]({SOURCE})", disposition="rejected"),
+            _row(
+                disposition="",
+                confirmation="unavailable",
+                source=f"{SOURCE}-2",
+            ),
+            _row(
+                source=f"[Finding]({SOURCE}-3)",
+                disposition="rejected",
+            ),
         ),
     ).body
     findings = review_index.parse_index_table(body)
@@ -166,7 +173,7 @@ def test_parse_index_table_reads_dispositions_and_confirmations() -> None:
     ]
     assert findings[0].evidence == "commit abc123"
     assert findings[0].confirmation == review_index.PENDING
-    assert findings[2].source == SOURCE
+    assert findings[2].source == f"{SOURCE}-3"
 
 
 def test_parse_index_table_preserves_escaped_pipes() -> None:
@@ -252,7 +259,13 @@ def test_confirmation_cell_binds_the_base_and_head() -> None:
 
 def test_rebuild_preserves_unknown_findings_and_pending_drafts() -> None:
     """Recovery keeps unresolved findings, pending drafts and revision evidence."""
-    index = _index(7, rows=(_row(disposition=""), _row(disposition="fixed")))
+    index = _index(
+        7,
+        rows=(
+            _row(disposition="", source=f"{SOURCE}-unknown"),
+            _row(disposition="fixed", source=f"{SOURCE}-fixed"),
+        ),
+    )
     drafts = (
         review_index.Draft("unposted acknowledgement"),
         review_index.Draft("published reply", published_url=CONFIRMATION),
@@ -302,6 +315,38 @@ def test_rebuild_reads_an_edited_banner_in_place() -> None:
     assert after.findings[0].evidence == "evidence"
 
 
+def test_rebuild_preserves_a_github_finding_missing_from_the_index() -> None:
+    """Recovery keeps an unresolved GitHub finding the index does not name."""
+    index = _index(7, rows=(_row(disposition="fixed"),))
+    github = (review_index.Finding(f"{SOURCE}-2"),)
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    assert [finding.source for finding in ledger.findings] == [
+        f"{SOURCE}-2",
+        SOURCE,
+    ]
+    assert ledger.findings[0].disposition == review_index.UNKNOWN
+
+
+def test_rebuild_prefers_the_published_disposition_and_fills_unknown() -> None:
+    """The index owns a known disposition; an edited finding fills a gap."""
+    index = _index(
+        7,
+        rows=(
+            _row(disposition="fixed"),
+            _row(disposition="", evidence="", source=f"{SOURCE}-2"),
+        ),
+    )
+    github = (
+        review_index.Finding(SOURCE, disposition="rejected", evidence="new"),
+        review_index.Finding(f"{SOURCE}-2", evidence="edited"),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    by_source = {finding.source: finding for finding in ledger.findings}
+    assert by_source[SOURCE].disposition == "fixed"
+    assert by_source[f"{SOURCE}-2"].disposition == review_index.UNKNOWN
+    assert by_source[f"{SOURCE}-2"].evidence == "edited"
+
+
 def _run_helper(*arguments: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
     """Run the shipped helper as an agent would, with isolated arguments."""
     return subprocess.run(
@@ -312,6 +357,13 @@ def _run_helper(*arguments: str, stdin: str = "") -> subprocess.CompletedProcess
         check=False,
         timeout=30,
     )
+
+
+def _write(tmp_path: Path, name: str, payload: object) -> Path:
+    """Write one JSON fixture and return its path."""
+    path = tmp_path / name
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 def test_cli_find_reports_the_paginated_lookup() -> None:
@@ -442,6 +494,43 @@ def test_cli_rejects_malformed_input(
     done = _run_helper(*arguments, stdin=payload)
     assert done.returncode != 0
     assert message in done.stderr
+
+
+def test_cli_rebuild_accepts_github_findings_and_round_trips(tmp_path: Path) -> None:
+    """A handoff rebuild reproduces findings and pending drafts exactly."""
+    pages_path = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(7, rows=(_row(),)).body}]],
+    )
+    drafts_path = _write(tmp_path, "drafts.json", [{"body": "unposted"}])
+    findings_path = _write(
+        tmp_path, "github-findings.json", [{"source": f"{SOURCE}-2"}]
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--drafts",
+        str(drafts_path),
+        "--github-findings",
+        str(findings_path),
+        str(pages_path),
+    )
+    assert first.returncode == 0, first.stderr
+    handoff_path = _write(tmp_path, "handoff.json", json.loads(first.stdout))
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--drafts",
+        str(drafts_path),
+        "--github-findings",
+        str(handoff_path),
+        str(pages_path),
+    )
+    assert second.returncode == 0, second.stderr
+    assert json.loads(second.stdout) == json.loads(first.stdout)
 
 
 def test_cli_rejects_a_non_object_draft_record(tmp_path: Path) -> None:

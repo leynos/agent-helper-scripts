@@ -80,6 +80,12 @@ RULE_CITATIONS = {
         "Use `confirmation` to report whether each recovered finding's"
         " confirmation still covers the candidate pair.",
     ),
+    "helper-unindexed": RuleCitation(
+        "index",
+        "Find or recover the ledger and index",
+        "Pass any GitHub findings not yet in the index to `rebuild` so"
+        " recovery preserves them.",
+    ),
     "rebuild-from-github": RuleCitation(
         "index",
         "Find or recover the ledger and index",

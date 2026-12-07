@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import re
@@ -285,6 +285,7 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
         silently lose a published finding.
     """
     findings: list[Finding] = []
+    seen_sources: set[str] = set()
     seen_header = False
     for line in body.splitlines():
         cells = _cells(line)
@@ -303,6 +304,9 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
         permalink = _source_url(source)
         if permalink is None:
             raise ValueError(f"index row has no source permalink: {line}")
+        if permalink in seen_sources:
+            raise ValueError(f"index table repeats source: {permalink}")
+        seen_sources.add(permalink)
         confirmation_text, candidate = _parse_confirmation(confirmation)
         findings.append(
             Finding(
@@ -316,10 +320,62 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
     return tuple(findings)
 
 
+def merge_findings(
+    index_findings: Iterable[Finding],
+    github_findings: Iterable[Finding],
+) -> tuple[Finding, ...]:
+    """Merge published index rows with GitHub findings by source identity.
+
+    The index is authoritative for a source it names. A finding that exists
+    on GitHub but not yet in the index is preserved, so recovery cannot lose
+    an unresolved finding that no one has indexed. Where the index row exists
+    but its disposition is still ``unknown``, the GitHub finding's evidence
+    and confirmation fill the gaps without inventing a disposition.
+
+    Parameters
+    ----------
+    index_findings : Iterable[Finding]
+        Rows parsed from the published index.
+    github_findings : Iterable[Finding]
+        Findings read from the current GitHub discussion objects.
+
+    Returns
+    -------
+    tuple[Finding, ...]
+        One finding per source: GitHub order first, then index-only rows.
+    """
+    rows = {finding.source: finding for finding in index_findings}
+    merged: list[Finding] = []
+    for finding in github_findings:
+        row = rows.pop(finding.source, None)
+        if row is None:
+            merged.append(finding)
+        elif row.disposition != UNKNOWN:
+            merged.append(row)
+        else:
+            merged.append(
+                replace(
+                    row,
+                    evidence=row.evidence or finding.evidence,
+                    confirmation=(
+                        finding.confirmation
+                        if row.confirmation == UNAVAILABLE
+                        else row.confirmation
+                    ),
+                    confirmed_candidate=(
+                        row.confirmed_candidate or finding.confirmed_candidate
+                    ),
+                )
+            )
+    merged.extend(rows.values())
+    return tuple(merged)
+
+
 def rebuild_ledger(
     lookup: IndexLookup,
     drafts: Iterable[Draft],
     local_evidence: Iterable[LocalEvidence],
+    github_findings: Iterable[Finding] = (),
 ) -> RecoveredLedger:
     """Rebuild the local ledger from a selected index and retained records.
 
@@ -336,6 +392,9 @@ def rebuild_ledger(
         Local drafts, each carrying its published permalink when it has one.
     local_evidence : Iterable[LocalEvidence]
         Retained local execution records and the revision each covers.
+    github_findings : Iterable[Finding], optional
+        Findings read from GitHub that may not yet appear in the index.
+        Defaults to none.
 
     Returns
     -------
@@ -352,12 +411,13 @@ def rebuild_ledger(
         raise ValueError(
             "competing review indexes require coordination; pass the agreed ID"
         )
+    index_findings = (
+        parse_index_table(lookup.comment.body)
+        if lookup.state == FOUND and lookup.comment is not None
+        else ()
+    )
     return RecoveredLedger(
-        findings=(
-            parse_index_table(lookup.comment.body)
-            if lookup.state == FOUND and lookup.comment is not None
-            else ()
-        ),
+        findings=merge_findings(index_findings, github_findings),
         pending_drafts=tuple(
             draft for draft in drafts if draft.published_url is None
         ),
@@ -576,6 +636,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rebuild.add_argument("--agreed-id", type=int)
     rebuild.add_argument("--drafts")
     rebuild.add_argument("--evidence")
+    rebuild.add_argument("--github-findings")
     rebuild.add_argument("pages", nargs="?", default="-")
 
     confirm = commands.add_parser(
@@ -619,7 +680,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             if arguments.evidence
             else ()
         )
-        ledger = rebuild_ledger(lookup, drafts, evidence)
+        github_findings = (
+            _findings(_read_json(arguments.github_findings))
+            if arguments.github_findings
+            else ()
+        )
+        ledger = rebuild_ledger(
+            lookup, drafts, evidence, github_findings
+        )
         payload = _ledger_payload(ledger)
         payload["lookup"] = _lookup_payload(lookup)
         print(json.dumps(payload, indent=2, sort_keys=True))
