@@ -138,6 +138,8 @@ class GhDoubleOptions:
     pr_view_base: str | None = None
     recheck_exit: int = 0
     recheck_stderr: str = ""
+    check_runs: Sequence[dict[str, object]] | None = None
+    statuses: Sequence[dict[str, object]] | None = None
     pr_view_rate_limit_after: int | None = None
     pr_view_exit_sequence: list[int] | None = None
     pr_view_omit_base_after: int | None = None
@@ -247,6 +249,8 @@ class GhDouble:
         self.pr_view_base = settings.pr_view_base
         self.recheck_exit = settings.recheck_exit
         self.recheck_stderr = settings.recheck_stderr
+        self.check_runs = settings.check_runs
+        self.statuses = settings.statuses
         self.pr_view_rate_limit_after = settings.pr_view_rate_limit_after
         self.pr_view_exit_sequence = settings.pr_view_exit_sequence
         self.pr_view_omit_base_after = settings.pr_view_omit_base_after
@@ -517,13 +521,32 @@ class GhDouble:
             }
         return (json.dumps(candidate), "", 0)
 
-    def _handle_api_rate_limit(
+    def _handle_api(
         self, args: Sequence[str]
     ) -> tuple[str, str, int]:
-        """Answer ``gh api rate_limit`` with the configured core reset."""
-        self._check_flags(args, ["--jq"])
-        reset = self.rate_limit_reset or 0
-        return (f"{reset}\n", "", 0)
+        """Answer ``gh api`` rate-limit, check-runs and statuses reads."""
+        path = args[1]
+        commit_prefix = (
+            f"repos/{self.assignment.repo}/commits/"
+            f"{self.assignment.expected_sha}/"
+        )
+        if path == "rate_limit":
+            self._check_flags(args, ["--jq"])
+            reset = self.rate_limit_reset or 0
+            return (f"{reset}\n", "", 0)
+        if path.startswith(commit_prefix + "check-runs"):
+            self._check_flags(args, ["--jq"])
+            runs = self.check_runs or ()
+            return (
+                json.dumps({"total_count": len(runs), "check_runs": list(runs)}),
+                "",
+                0,
+            )
+        if path.startswith(commit_prefix + "statuses"):
+            self._check_flags(args, ["--jq"])
+            return (json.dumps(list(self.statuses or ())), "", 0)
+        self.violations.append(f"unexpected gh api path: {path}")
+        return ("", f"unexpected gh api path: {path}\n", 2)
 
     def _handle_event_listen(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh event listen`` with recorded notices, events, and status."""
@@ -577,8 +600,8 @@ class GhDouble:
                     return self._handle_run_view(args)
                 case ["event", "listen"]:
                     return self._handle_event_listen(args)
-                case ["api", "rate_limit"]:
-                    return self._handle_api_rate_limit(args)
+                case ["api", _]:
+                    return self._handle_api(args)
                 case _:
                     self.violations.append(f"unexpected gh invocation: {args}")
                     return ("", f"unexpected gh invocation: {args}\n", 2)

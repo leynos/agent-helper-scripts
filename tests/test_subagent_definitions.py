@@ -634,6 +634,8 @@ def test_scrutineer_description_puts_event_streams_before_polling() -> None:
         "expected_checks_error",
         "confirm_head",
         "confirm_status",
+        "check_runs_json",
+        "statuses_json",
         "resolution.deferred",
         "verification.deferred",
         "new-runs",

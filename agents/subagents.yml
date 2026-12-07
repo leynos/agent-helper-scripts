@@ -1195,12 +1195,30 @@ agent_tools_subagents:
             *::*)
               entry_workflow=${entry%%::*}
               entry_name=${entry#*::}
-              jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
+              if jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
                 '.statusCheckRollup[] | select(
-                  (.workflowName == $w or .context == $w
-                    or .checkSuite.app.name == $w or .creator.login == $w)
+                  (.workflowName == $w or .context == $w)
                   and (.name == $n or .context == $n or .workflowName == $n)
-                )' "$entry_json" >/dev/null
+                )' "$entry_json" >/dev/null; then
+                return 0
+              fi
+              check_runs_json=$(timeout 10s gh api \
+                "repos/$repo/commits/$expected_head/check-runs?per_page=100" \
+                2>/dev/null) || check_runs_json=""
+              if printf '%s' "$check_runs_json" | jq -e \
+                --arg w "$entry_workflow" --arg n "$entry_name" \
+                '.check_runs[] | select(
+                  .name == $n and (.app.slug == $w or .app.name == $w)
+                )' >/dev/null 2>&1; then
+                return 0
+              fi
+              statuses_json=$(timeout 10s gh api \
+                "repos/$repo/commits/$expected_head/statuses?per_page=100" \
+                2>/dev/null) || statuses_json=""
+              printf '%s' "$statuses_json" | jq -e \
+                --arg w "$entry_workflow" --arg n "$entry_name" \
+                '.[] | select(.context == $n and .creator.login == $w)' \
+                >/dev/null 2>&1
               ;;
             *)
               jq -e --arg name "$entry" \
@@ -1409,7 +1427,7 @@ agent_tools_subagents:
               "$stderr_log" 2>/dev/null; then
             record_rate_limit "$stderr_log"
           fi
-          if [ "$stop_reason" = none ] \
+          if { [ "$stop_reason" = none ] || [ "$stop_reason" = terminal ]; } \
             && { [ "$stream_status" -eq 0 ] || [ "$stream_status" -eq 8 ]; }; then
             if checkpoint_cycle; then :; fi
           fi
@@ -1555,12 +1573,30 @@ agent_tools_subagents:
             *::*)
               entry_workflow=${entry%%::*}
               entry_name=${entry#*::}
-              jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
+              if jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
                 '.statusCheckRollup[] | select(
-                  (.workflowName == $w or .context == $w
-                    or .checkSuite.app.name == $w or .creator.login == $w)
+                  (.workflowName == $w or .context == $w)
                   and (.name == $n or .context == $n or .workflowName == $n)
-                )' "$entry_json" >/dev/null
+                )' "$entry_json" >/dev/null; then
+                return 0
+              fi
+              check_runs_json=$(timeout 10s gh api \
+                "repos/$repo/commits/$expected_head/check-runs?per_page=100" \
+                2>/dev/null) || check_runs_json=""
+              if printf '%s' "$check_runs_json" | jq -e \
+                --arg w "$entry_workflow" --arg n "$entry_name" \
+                '.check_runs[] | select(
+                  .name == $n and (.app.slug == $w or .app.name == $w)
+                )' >/dev/null 2>&1; then
+                return 0
+              fi
+              statuses_json=$(timeout 10s gh api \
+                "repos/$repo/commits/$expected_head/statuses?per_page=100" \
+                2>/dev/null) || statuses_json=""
+              printf '%s' "$statuses_json" | jq -e \
+                --arg w "$entry_workflow" --arg n "$entry_name" \
+                '.[] | select(.context == $n and .creator.login == $w)' \
+                >/dev/null 2>&1
               ;;
             *)
               jq -e --arg name "$entry" \

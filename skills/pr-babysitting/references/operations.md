@@ -87,18 +87,21 @@ a five-second cleanup margin inside the selected bound. Each reconciliation
 reads the complete `statusCheckRollup` from `gh pr view`, not the deduplicated
 `gh pr checks` view, so duplicate names from different providers and optional
 failures remain visible. If `$bundle_dir/expected-checks.txt` is non-empty,
-every named check or context must appear before the set can be terminal. Each
-read is bounded by `reconcile_timeout_seconds` and the remaining call deadline.
-A failed or timed-out `gh pr view` records `observation-error`, as does a
-`gh pr checks` exit other than `0`, `1`, `8`, or `124` or a rate-limit response
-named on its standard error. A `124` is the bounded read itself, not a
-transport failure. A rate-limited `gh pr view` skips the `gh pr checks` request
-for that checkpoint and records the shared backoff or block; a rate-limited
-`gh pr checks` records the same. A `gh pr checks` exit `8` or `124`, or an
-empty table, keeps the wait open until the next complete read, because a rerun
-can start between the two reads. Before a terminal stop, one bounded
-`gh pr view` read revalidates the live head and base; a change records
-`superseded`. A changed head or base records `superseded`, never `terminal`.
+every named check or context must appear before the set can be terminal. A
+`workflow::name` entry also matches an app slug/name from the REST check-runs
+endpoint or a status creator login from the statuses endpoint when the rollup
+omits provider identity. Each read is bounded by `reconcile_timeout_seconds`
+and the remaining call deadline. A failed or timed-out `gh pr view` records
+`observation-error`, as does a `gh pr checks` exit other than `0`, `1`, `8`, or
+`124` or a rate-limit response named on its standard error. A `124` is the
+bounded read itself, not a transport failure. A rate-limited `gh pr view` skips
+the `gh pr checks` request for that checkpoint and records the shared backoff
+or block; a rate-limited `gh pr checks` records the same. A `gh pr checks` exit
+`8` or `124`, or an empty table, keeps the wait open until the next complete
+read, because a rerun can start between the two reads. Before a terminal stop,
+one bounded `gh pr view` read revalidates the live head and base; a change
+records `superseded`. A changed head or base records `superseded`, never
+`terminal`.
 
 The observer polls only local log files between GitHub reads; the independent
 status checkpoint is the only periodic API read. Each call writes its own

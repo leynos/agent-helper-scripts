@@ -684,10 +684,9 @@ def _assert_post_exit_reconcile(capture: dict[str, typ.Any]) -> None:
     )
     assert "COMPLETED" in reconciles[-1].read_text(), reconciles[-1].read_text()
     assert "SUCCESS" in reconciles[-1].read_text(), reconciles[-1].read_text()
-    assert (call_dir / "listener-exit.time").is_file()
-    stderr_log = call_dir / "event-stream.stderr"
-    assert reconciles[-1].stat().st_mtime_ns >= stderr_log.stat().st_mtime_ns, (
-        "the terminal read must follow the listener's attach output"
+    listener_exit = int((call_dir / "listener-exit.time").read_text())
+    assert reconciles[-1].stat().st_mtime_ns >= listener_exit, (
+        "the terminal read must follow the listener process exit"
     )
 
 

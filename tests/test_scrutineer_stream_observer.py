@@ -100,7 +100,7 @@ case "$1 $2" in
     fi
     if [ "${FAKE_EXTERNAL_PROVIDERS:-0}" = 1 ]; then
       rollup='[{"__typename":"StatusContext","context":"Build",\
-"state":"SUCCESS","creator":{"login":"app-a"}}]'
+"state":"SUCCESS"}]'
     elif [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ]; then
       if [ "$count" -eq 1 ]; then
         rollup='[{"__typename":"StatusContext","context":"legacy-status",\
@@ -203,6 +203,12 @@ case "$1 $2" in
     sleep 30 &
     sleeper=$!
     wait "$sleeper"
+    ;;
+  "api repos/"*"/check-runs?per_page=100")
+    printf '{"total_count":1,"check_runs":[{"name":"Build","app":{"slug":"app-a","name":"App A"}}]}\\n'
+    ;;
+  "api repos/"*"/statuses?per_page=100")
+    printf '[]\\n'
     ;;
   *)
     printf 'unexpected gh invocation: %s\\n' "$*" >&2
@@ -807,3 +813,18 @@ def test_external_app_provider_is_distinguished(tmp_path: Path) -> None:
     )
 
     _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_external_app_provider_matches_when_present(tmp_path: Path) -> None:
+    """A creator-qualified expectation matches the REST app identity."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            expected_checks="app-a::Build",
+            allowance=10,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
