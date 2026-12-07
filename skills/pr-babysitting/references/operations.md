@@ -323,7 +323,7 @@ checkpoint_cycle() {
     if [ "$confirm_seconds" -gt 0 ]; then
       timeout "${confirm_seconds}s" \
         gh pr view "$pr_number" --repo "$repo" \
-          --json headRefOid,baseRefOid \
+          --json headRefOid,baseRefOid,statusCheckRollup \
           > "$call_dir/confirm-$latest.json" \
           2> "$call_dir/confirm-$latest.stderr" || confirm_status=$?
     else
@@ -351,6 +351,27 @@ checkpoint_cycle() {
       || [ "$confirm_base" != "$expected_base" ]; then
       stop_reason=superseded
       return 1
+    fi
+    if ! jq -e '
+      (.statusCheckRollup | length) > 0
+      and ([.statusCheckRollup[] | select(
+        (.__typename == "CheckRun" and .status != "COMPLETED")
+        or (.__typename == "StatusContext"
+          and (.state == "PENDING" or .state == "EXPECTED"))
+      )] | length == 0)
+    ' "$call_dir/confirm-$latest.json" >/dev/null; then
+      return 0
+    fi
+    if [ -s "$call_expected_checks" ]; then
+      while IFS= read -r expected; do
+        [ -n "$expected" ] || continue
+        if ! jq -e --arg name "$expected" \
+          '.statusCheckRollup[] | select(
+            .name == $name or .context == $name or .workflowName == $name
+          )' "$call_dir/confirm-$latest.json" >/dev/null; then
+          return 0
+        fi
+      done < "$call_expected_checks"
     fi
     stop_reason=terminal
     return 1

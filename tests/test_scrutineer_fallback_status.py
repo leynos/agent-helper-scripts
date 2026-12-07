@@ -9,6 +9,8 @@ completed checkpoint and a complete failed-check table is not mistaken for one.
 
 from __future__ import annotations
 
+import dataclasses as dc
+import json
 import shlex
 import time
 import typing as typ
@@ -49,9 +51,10 @@ def _run_fallback(
     budget: int = 300,
     snippets: typ.Sequence[str] = ("gh run watch",),
     bindings: str = "",
+    assignment: Assignment | None = None,
 ) -> tuple[GhDouble, Path]:
     """Run the selected published fallback snippets once, in order."""
-    assignment = Assignment()
+    assignment = assignment or Assignment()
     bundle = bundle or (tmp_path / "bundle")
     bundle.mkdir(parents=True, exist_ok=True)
     double = GhDouble(
@@ -619,14 +622,28 @@ def test_status_only_new_runs_hand_off_to_verification(tmp_path: Path) -> None:
     )
 
     assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
-    assert "34537499940" in (bundle / "candidate-runs.txt").read_text()
-
+    runs = (bundle / "candidate-runs.txt").read_text().split()
+    assert runs
+    discovered = runs[0]
     verify, _ = _run_fallback(
         tmp_path,
-        {},
+        {"watch_exit": 1},
         bundle=bundle,
         budget=10,
-        snippets=("candidate_state=",),
+        snippets=(
+            "candidate_state=",
+            "gh run watch",
+            "--json status,conclusion",
+            "--json attempt,status,conclusion,headSha",
+            "--log-failed",
+        ),
+        assignment=dc.replace(Assignment(), run_id=discovered),
     )
 
     assert verify.calls("run", "view"), "the discovered run must be verified"
+    assert verify.calls("run", "watch"), "the discovered run must be watched"
+    assert (bundle / "run.json").is_file()
+    assert (bundle / "recheck.json").is_file()
+    assert (bundle / "failed.log").is_file()
+    observed = json.loads((bundle / "run.json").read_text())
+    assert observed["databaseId"] == int(discovered)
