@@ -1101,6 +1101,91 @@ def test_unavailable_index_does_not_restore_an_old_confirmation(
     )
 
 
+def test_auxiliary_conflict_survives_an_index_update(tmp_path: Path) -> None:
+    """A bound auxiliary observation against unavailable stays conflicted."""
+    first_pages = _write(
+        tmp_path,
+        "first.json",
+        [[{"id": 7, "body": _index(7, rows=(_row(confirmation="pending"),)).body}]],
+    )
+    findings_path = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            }
+        ],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(first_pages),
+    )
+    assert first.returncode == 0, first.stderr
+    result1 = json.loads(first.stdout)
+    assert result1["findings"][0]["github_confirmation"] == CONFIRMATION
+    handoff1 = _write(tmp_path, "handoff1.json", result1)
+    unavailable_pages = _write(
+        tmp_path,
+        "unavailable.json",
+        [[{"id": 7, "body": _index(
+            7, rows=(_row(confirmation="unavailable"),)
+        ).body}]],
+    )
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff1),
+        str(unavailable_pages),
+    )
+    assert second.returncode == 0, second.stderr
+    result2 = json.loads(second.stdout)
+    assert result2["findings"][0]["confirmation"] == review_index.UNAVAILABLE
+    assert result2["findings"][0]["conflicted"] is True
+    assert any(
+        "supplied auxiliary" in conflict for conflict in result2["conflicts"]
+    )
+    handoff2 = _write(tmp_path, "handoff2.json", result2)
+    confirmed_pages = _write(
+        tmp_path,
+        "confirmed.json",
+        [[{"id": 7, "body": _index(
+            7,
+            rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),),
+        ).body}]],
+    )
+    third = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff2),
+        str(confirmed_pages),
+    )
+    assert third.returncode == 0, third.stderr
+    assert json.loads(third.stdout)["findings"][0]["conflicted"] is True
+    confirmation = _run_helper(
+        "confirmation",
+        "--base",
+        BASE,
+        "--head",
+        HEAD,
+        stdin=third.stdout,
+    )
+    assert confirmation.returncode == 0, confirmation.stderr
+    assert json.loads(confirmation.stdout)[0]["state"] == (
+        review_index.CONFLICTED
+    )
+
+
 def test_confirmation_state_honours_a_persisted_conflict() -> None:
     """A conflict flag keeps the state conflicted even when pairs now match."""
     finding = review_index.Finding(

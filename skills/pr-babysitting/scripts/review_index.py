@@ -440,6 +440,17 @@ def merge_findings(
                 f" {_candidate_text(finding.confirmed_candidate)}"
             )
             conflicted = True
+        elif (
+            row.confirmation == UNAVAILABLE
+            and finding.github_confirmed_candidate is not None
+        ):
+            conflicts.append(
+                f"{finding.source} {finding.label}: published confirmation"
+                f" unavailable but supplied auxiliary"
+                f" {finding.github_confirmation or 'none'}"
+                f" {_candidate_text(finding.github_confirmed_candidate)}"
+            )
+            conflicted = True
         supplied_confirmation = ""
         supplied_candidate = None
         if _bound(finding) and (
