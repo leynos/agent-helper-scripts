@@ -358,6 +358,14 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
     return tuple(findings)
 
 
+def _bound(finding: Finding) -> bool:
+    """Return whether a finding carries a supported response and candidate."""
+    return (
+        finding.confirmed_candidate is not None
+        and finding.confirmation not in {"", PENDING, UNAVAILABLE}
+    )
+
+
 def merge_findings(
     index_findings: Iterable[Finding],
     github_findings: Iterable[Finding],
@@ -389,13 +397,10 @@ def merge_findings(
         if row is None:
             merged.append(finding)
             continue
-        adopted = (
-            row.confirmation == UNAVAILABLE
-            and finding.confirmed_candidate is not None
-        )
+        adopted = row.confirmation == UNAVAILABLE and _bound(finding)
         supplied_confirmation = ""
         supplied_candidate = None
-        if not adopted and finding.confirmation not in {"", UNAVAILABLE} and (
+        if not adopted and _bound(finding) and (
             finding.confirmation != row.confirmation
             or finding.confirmed_candidate != row.confirmed_candidate
         ):
@@ -417,9 +422,15 @@ def merge_findings(
                     else row.confirmed_candidate
                 ),
                 request=row.request or finding.request,
-                github_evidence=supplied_evidence,
-                github_confirmation=supplied_confirmation,
-                github_confirmed_candidate=supplied_candidate,
+                github_evidence=(
+                    supplied_evidence or finding.github_evidence
+                ),
+                github_confirmation=(
+                    supplied_confirmation or finding.github_confirmation
+                ),
+                github_confirmed_candidate=(
+                    supplied_candidate or finding.github_confirmed_candidate
+                ),
             )
         )
     merged.extend(rows.values())
@@ -502,8 +513,10 @@ def confirmation_state(finding: Finding, candidate: Candidate) -> str:
         ``stale`` when it covered another pair; otherwise the recorded
         ``pending`` or ``unavailable`` state.
     """
+    if finding.confirmation == PENDING:
+        return PENDING
     if finding.confirmed_candidate is None:
-        return PENDING if finding.confirmation == PENDING else UNAVAILABLE
+        return UNAVAILABLE
     if finding.confirmed_candidate == candidate:
         return CONFIRMED
     return STALE
@@ -639,19 +652,30 @@ def _findings(payload: object) -> tuple[Finding, ...]:
                 raise ValueError(
                     "github_confirmed_candidate is missing base or head"
                 ) from error
+        confirmation = str(item.get("confirmation", UNAVAILABLE))
+        if confirmation in {PENDING, UNAVAILABLE} and confirmed is not None:
+            raise ValueError(
+                "contradictory confirmation state and candidate"
+            )
+        github_confirmation = str(item.get("github_confirmation", ""))
+        if (
+            github_confirmation in {PENDING, UNAVAILABLE}
+            and supplied_candidate is not None
+        ):
+            raise ValueError(
+                "contradictory supplied confirmation state and candidate"
+            )
         findings.append(
             Finding(
                 source=str(item.get("source", "")),
                 label=str(item.get("label", "")),
                 disposition=str(item.get("disposition", UNKNOWN)),
                 evidence=str(item.get("evidence", "")),
-                confirmation=str(item.get("confirmation", UNAVAILABLE)),
+                confirmation=confirmation,
                 confirmed_candidate=confirmed,
                 request=item.get("request"),
                 github_evidence=str(item.get("github_evidence", "")),
-                github_confirmation=str(
-                    item.get("github_confirmation", "")
-                ),
+                github_confirmation=github_confirmation,
                 github_confirmed_candidate=supplied_candidate,
             )
         )
