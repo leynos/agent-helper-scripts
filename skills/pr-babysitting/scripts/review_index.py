@@ -57,9 +57,7 @@ _SOURCE_LINK = re.compile(
 )
 _REQUEST_URL = re.compile(r"https?://[^)\s>]+")
 _RESPONSE_URL = re.compile(r"https?://[^\s()<>]+")
-_FENCED = re.compile(
-    r"(?ms)^[ ]{0,3}(?:`{3,}|~{3,}).*?^[ ]{0,3}(?:`{3,}|~{3,})[ \t]*$"
-)
+_FENCE_OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 
 
 @dataclass(frozen=True)
@@ -257,8 +255,35 @@ def _cells(line: str) -> list[str] | None:
 
 
 def _outside_fences(body: str) -> str:
-    """Return a comment body without fenced code examples."""
-    return _FENCED.sub("", body)
+    """Return a comment body without fenced code examples.
+
+    A closing fence must use the opening delimiter character, be at least as
+    long, and carry no info text. An unclosed fence extends to the end of the
+    comment.
+    """
+    lines = body.splitlines()
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        opening = _FENCE_OPEN.match(lines[index])
+        if opening is None:
+            kept.append(lines[index])
+            index += 1
+            continue
+        _indent, delimiter, info = opening.groups()
+        if delimiter[0] == "`" and "`" in info:
+            kept.append(lines[index])
+            index += 1
+            continue
+        closing = re.compile(
+            rf"^ {{0,3}}{re.escape(delimiter[0])}{{{len(delimiter)},}}[ \t]*$"
+        )
+        index += 1
+        while index < len(lines) and closing.match(lines[index]) is None:
+            index += 1
+        if index < len(lines):
+            index += 1
+    return "\n".join(kept)
 
 
 def _is_separator(cells: Sequence[str]) -> bool:
@@ -527,6 +552,18 @@ def merge_findings(
                 f" {_candidate_text(supplied_candidate)}"
             )
             conflicted = True
+        notes = [
+            note
+            for note in (row.confirmation_note, finding.confirmation_note)
+            if note
+        ]
+        confirmation_note = " | ".join(dict.fromkeys(notes))
+        if len(set(notes)) > 1:
+            conflicts.append(
+                f"{finding.source} {finding.label}: differing confirmation"
+                f" notes {row.confirmation_note!r} and"
+                f" {finding.confirmation_note!r}"
+            )
         github_evidence = "; ".join(
             dict.fromkeys(
                 value
@@ -578,9 +615,7 @@ def merge_findings(
                 confirmation=row.confirmation,
                 confirmed_candidate=row.confirmed_candidate,
                 request=row.request or finding.request,
-                confirmation_note=(
-                    row.confirmation_note or finding.confirmation_note
-                ),
+                confirmation_note=confirmation_note,
                 github_evidence=github_evidence,
                 github_confirmation=aux_confirmation,
                 github_confirmed_candidate=aux_candidate,

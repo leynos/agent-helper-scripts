@@ -329,8 +329,11 @@ def test_parse_index_table_ignores_fenced_rows() -> None:
     [
         "~~~text\n<!-- pr-review-index -->\nPR: #326\n~~~\n",
         "   ```text\n   <!-- pr-review-index -->\n   PR: #326\n   ```\n",
+        "````text\n<!-- pr-review-index -->\nPR: #326\n```\n````\n",
+        "~~~text\n<!-- pr-review-index -->\nPR: #326\n```\n~~~\n",
+        "```text\n<!-- pr-review-index -->\nPR: #326\n",
     ],
-    ids=["tilde", "indented"],
+    ids=["tilde", "indented", "long-backtick", "tilde-with-backtick", "unclosed"],
 )
 def test_other_fence_forms_are_ignored(fenced_body: str) -> None:
     """Tilde and indented fences do not create a competing index."""
@@ -340,6 +343,31 @@ def test_other_fence_forms_are_ignored(fenced_body: str) -> None:
     assert lookup.comment is not None and lookup.comment.id == 7
     body = _index(7, rows=(_row(),)).body + fenced_body
     assert len(review_index.parse_index_table(body)) == 1
+
+
+def test_differing_confirmation_notes_are_preserved() -> None:
+    """Two different retained notes are both kept and reported."""
+    index = _index(
+        7,
+        rows=(
+            _row(confirmation=f"confirmed: {CONFIRMATION} for {BASE}..{HEAD}"),
+        ),
+    )
+    github = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=review_index.UNAVAILABLE,
+            confirmation_note="handoff note",
+        ),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    finding = ledger.findings[0]
+    assert "confirmed:" in finding.confirmation_note
+    assert "handoff note" in finding.confirmation_note
+    assert any(
+        "differing confirmation notes" in conflict
+        for conflict in ledger.conflicts
+    )
 
 
 def test_confirmation_note_survives_an_index_change(tmp_path: Path) -> None:

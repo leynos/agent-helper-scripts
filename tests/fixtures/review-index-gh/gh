@@ -25,6 +25,20 @@ MUTATION_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
 METHOD_FLAGS = {"--method", "-X"}
 
 
+def has_mutation(argv: list[str]) -> bool:
+    """Return whether an invocation carries a write body."""
+    for part in argv:
+        if part in MUTATION_FLAGS:
+            return True
+        if part.startswith(
+            ("-f=", "-F=", "--field=", "--raw-field=", "--input=")
+        ):
+            return True
+        if part.startswith(("-f", "-F")) and len(part) > 2 and "=" in part:
+            return True
+    return False
+
+
 def request_method(argv: list[str]) -> str:
     """Return the explicit HTTP method, or GET when none is given."""
     for index, part in enumerate(argv):
@@ -48,9 +62,7 @@ def main(argv: list[str]) -> int:
     if not route:
         print("gh: unsupported route for the review-index fixture", file=sys.stderr)
         return 2
-    if any(
-        part in MUTATION_FLAGS or part.startswith(("-f=", "-F=")) for part in argv
-    ) or request_method(argv) != "GET":
+    if has_mutation(argv) or request_method(argv) != "GET":
         print("gh: this fixture serves reads only", file=sys.stderr)
         return 2
     pages = json.loads(DATA.read_text(encoding="utf-8"))

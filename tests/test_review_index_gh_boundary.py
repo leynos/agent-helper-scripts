@@ -268,15 +268,21 @@ def test_stand_in_refuses_mutation_flags(tmp_path: Path) -> None:
     """The read-only stand-in cannot record a write as a successful read."""
     shim = _shim(tmp_path)
     (tmp_path / "comments.json").write_text("[]", encoding="utf-8")
-    done = subprocess.run(
-        [str(shim), "api", "-f", "body=x", ROUTE],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    assert done.returncode == 2
-    assert "serves reads only" in done.stderr
+    for flags in (
+        ("-f", "body=x"),
+        ("--raw-field=body=x",),
+        ("--field=body=x",),
+        ("--input=/tmp/x",),
+    ):
+        done = subprocess.run(
+            [str(shim), "api", *flags, ROUTE],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert done.returncode == 2
+        assert "serves reads only" in done.stderr
 
 
 def test_stand_in_refuses_a_write_method_without_a_body(tmp_path: Path) -> None:
