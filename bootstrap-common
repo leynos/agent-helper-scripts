@@ -57,6 +57,7 @@ HELPER_TOOLS_SPARSE_PATHS=(
   adr-serial-sweep
   agents
   apt-update-if-stale
+  bootstrap-adapters
   bootstrap-common
   get-ai-tooling
   get-github-tooling

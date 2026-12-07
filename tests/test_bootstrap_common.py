@@ -563,6 +563,7 @@ def test_sparse_paths_include_the_adr_sweep_helper(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     sparse_paths = result.stdout.splitlines()
     assert "adr-serial-sweep" in sparse_paths, sparse_paths
+    assert "bootstrap-adapters" in sparse_paths, sparse_paths
     for module in (
         "scripts/adr_serial_sweep.py",
         "scripts/adr_serial_sweep_cli.py",
@@ -880,6 +881,10 @@ def _write_sequence_shims(bin_directory: Path, real_git: str) -> None:
     git_shim.write_text(
         "#!/usr/bin/env bash\n"
         "set -u\n"
+        'if [[ "${1:-}" == "version" && "${FAKE_OLD_GIT:-0}" == "1" ]]; then\n'
+        "  printf 'git version 2.36.0\\n'\n"
+        "  exit 0\n"
+        "fi\n"
         'if [[ "${1:-}" == "clone" ]]; then\n'
         '  target=${!#}\n'
         '  mkdir -p "$target/skills/demo"\n'
@@ -918,8 +923,12 @@ def _write_sequence_shims(bin_directory: Path, real_git: str) -> None:
     fd_shim.chmod(0o755)
 
 
+@pytest.mark.parametrize(
+    "old_git", (False, True), ids=("cone", "non-cone")
+)
 def test_the_home_installer_sequence_keeps_the_sweep_launcher(
     tmp_path: Path,
+    old_git: bool,
 ) -> None:
     """Real Git keeps the CLI usable through the home installer sequence."""
     helper_checkout = tmp_path / "helpers"
@@ -937,6 +946,7 @@ def test_the_home_installer_sequence_keeps_the_sweep_launcher(
         "HOME": home.as_posix(),
         "PATH": f"{bin_directory}:{os.defpath}",
         "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
+        "FAKE_OLD_GIT": "1" if old_git else "0",
     }
 
     for installer in (
