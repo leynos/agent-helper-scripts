@@ -343,7 +343,7 @@ def test_status_only_refresh_requires_the_expected_check(
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         bundle=bundle,
-        budget=2,
+        budget=5,
         snippets=("Status-only pull requests",),
         bindings=(
             "status_checkpoint_seconds=1\n"
@@ -583,3 +583,24 @@ def test_status_only_confirmation_requires_both_ids(tmp_path: Path) -> None:
     )
 
     assert (bundle / "status-only.stop").read_text().strip() == "observation-error"
+
+
+def test_status_only_preserves_a_new_run_across_a_failed_confirmation(
+    tmp_path: Path,
+) -> None:
+    """A discovered run survives a failed confirmation and still stops new-runs."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "pr_checks": PR_CHECKS_TSV,
+            "pr_view_exit_sequence": [0, 1, 0, 0],
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
+    runs = (bundle / "candidate-runs.txt").read_text().split()
+    assert "34537499940" in runs

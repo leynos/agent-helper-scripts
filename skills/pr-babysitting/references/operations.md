@@ -306,6 +306,9 @@ checkpoint_cycle() {
     return 1
   fi
   latest_tsv="$call_dir/reconcile-$latest.tsv"
+  if [ ! -s "$latest_tsv" ]; then
+    return 0
+  fi
   if [ "${checks_status:-0}" -eq 8 ] \
     || [ "${checks_status:-0}" -eq 124 ] \
     || grep -q $'\tpending\t' "$latest_tsv" 2>/dev/null; then
@@ -431,11 +434,11 @@ exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
 standard error. A `124` is the bounded read itself, not a transport failure. A
 rate-limited `gh pr view` skips the `gh pr checks` request for that checkpoint
 and records the shared backoff or block; a rate-limited `gh pr checks` records
-the same. A `gh pr checks` exit `8` or `124` keeps the wait open until the next
-complete read, because a rerun can start between the two reads. Before a
-terminal stop, one bounded `gh pr view` read revalidates the live head and
-base; a change records `superseded`. A changed head or base records
-`superseded`, never `terminal`.
+the same. A `gh pr checks` exit `8` or `124`, or an empty table, keeps the wait
+open until the next complete read, because a rerun can start between the two
+reads. Before a terminal stop, one bounded `gh pr view` read revalidates the
+live head and base; a change records `superseded`. A changed head or base
+records `superseded`, never `terminal`.
 
 The observer polls only local log files between GitHub reads; the independent
 status checkpoint is the only periodic API read. Each call writes its own

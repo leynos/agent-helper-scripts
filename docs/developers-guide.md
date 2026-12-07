@@ -1461,39 +1461,40 @@ points at the newest call, and the expected-checks input is preserved with it.
 Those artefacts are transport evidence; the run and attempt artefacts below
 belong to the polling fallback and to any post-event evidence capture. A
 rate-limited `gh pr view` skips that checkpoint's `gh pr checks` request; a
-pending `gh pr checks` exit `8` or a timed-out `124` prevents a terminal stop
-until the next complete read, and the terminal path revalidates the live head
-and base with one more bounded read. A stream call also checks the shared
-backoff before resolving the PR URL, and a failed copy of a non-empty
-expected-checks input is an observation error. Resolution and verification add
-their own artefacts to that bundle: `pr.json` and `candidate-runs.txt` for
-PR-scoped resolution, with `non-actions-checks.txt` recording checks that are
-not Actions runs; `run-list.json` and `candidate-runs.txt` for commit-scoped
-resolution, with `candidates.missing` written only when no runs were found for
-the commit; and `candidate.json` plus `candidate-identity.txt` for
-verification. The shared `status-check.*` scheduling, backoff, and block
-markers live in the assignment bundle root (`assignment_bundle_dir`) rather
-than a per-run directory, so a limit observed for one run still gates the next.
-The bundle also holds `run.json` and a `watch-call-*` directory per bounded
-watch call; each holds `watch.log` and `watch.bound`, and `watch-latest` points
-at the newest. A status-only wait writes `status-only.stop` with its outcome and
-`status-only.bound` with its read count, elapsed time, and end timestamp. Each
-refreshed commit-status view is retained as `status-check-<timestamp>.tsv`, and
-`recheck.json` covers the attempt recheck before hand-off, with
-`attempt.superseded` written only when the latest attempt differs from the one
-the evidence covers. `failed.log` and `failed-log.stderr` are conditional: they
-are captured only for a run that has reached `status=completed` with a
-non-success conclusion. The procedure enforces this condition itself, reading
-`status` and `conclusion` from the already-captured `run.json` with `jq` rather
-than making a second API call. A successful, still-pending, missing, or
-inaccessible run legitimately has no failure-log artefacts; the procedure
-instead writes a `failed-log.omitted` note recording the observed status and
-conclusion, so the omission is self-describing. The root `summary.md` manifest
-records the reason for any expected artefact's absence, so an omission is never
-ambiguous between "not applicable" and "retrieval failed". Failed-step log
-capture is never gated on watcher success with `&&`, and retrieval exit codes
-are recorded separately from the observed Actions conclusion. Logs stay
-private, and secrets are redacted from any excerpts.
+pending `gh pr checks` exit `8`, a timed-out `124`, or an empty table prevents
+a terminal stop until the next complete read, and the terminal path revalidates
+the live head and base with one more bounded read. A stream call also checks
+the shared backoff before resolving the PR URL, and a failed copy of a
+non-empty expected-checks input is an observation error. Resolution and
+verification add their own artefacts to that bundle: `pr.json` and
+`candidate-runs.txt` for PR-scoped resolution, with `non-actions-checks.txt`
+recording checks that are not Actions runs; `run-list.json` and
+`candidate-runs.txt` for commit-scoped resolution, with `candidates.missing`
+written only when no runs were found for the commit; and `candidate.json` plus
+`candidate-identity.txt` for verification. The shared `status-check.*`
+scheduling, backoff, and block markers live in the assignment bundle root
+(`assignment_bundle_dir`) rather than a per-run directory, so a limit observed
+for one run still gates the next. The bundle also holds `run.json` and a
+`watch-call-*` directory per bounded watch call; each holds `watch.log` and
+`watch.bound`, and `watch-latest` points at the newest. A status-only wait
+writes `status-only.stop` with its outcome and `status-only.bound` with its
+read count, elapsed time, and end timestamp. Each refreshed commit-status view
+is retained as `status-check-<timestamp>.tsv`, and `recheck.json` covers the
+attempt recheck before hand-off, with `attempt.superseded` written only when
+the latest attempt differs from the one the evidence covers. `failed.log` and
+`failed-log.stderr` are conditional: they are captured only for a run that has
+reached `status=completed` with a non-success conclusion. The procedure
+enforces this condition itself, reading `status` and `conclusion` from the
+already-captured `run.json` with `jq` rather than making a second API call. A
+successful, still-pending, missing, or inaccessible run legitimately has no
+failure-log artefacts; the procedure instead writes a `failed-log.omitted` note
+recording the observed status and conclusion, so the omission is
+self-describing. The root `summary.md` manifest records the reason for any
+expected artefact's absence, so an omission is never ambiguous between "not
+applicable" and "retrieval failed". Failed-step log capture is never gated on
+watcher success with `&&`, and retrieval exit codes are recorded separately
+from the observed Actions conclusion. Logs stay private, and secrets are
+redacted from any excerpts.
 
 `agents/subagents.yml` is the single authoritative copy of these procedures.
 `tests/test_scrutineer_actions_discovery.py` and

@@ -1212,6 +1212,9 @@ agent_tools_subagents:
             return 1
           fi
           latest_tsv="$call_dir/reconcile-$latest.tsv"
+          if [ ! -s "$latest_tsv" ]; then
+            return 0
+          fi
           if [ "${checks_status:-0}" -eq 8 ] \
             || [ "${checks_status:-0}" -eq 124 ] \
             || grep -q $'\tpending\t' "$latest_tsv" 2>/dev/null; then
@@ -1337,9 +1340,9 @@ agent_tools_subagents:
         itself, not a transport failure. A rate-limited `gh pr view` skips the
         `gh pr checks` request for that checkpoint and records the shared
         backoff or block before any further read; a rate-limited `gh pr checks`
-        records the same. A `gh pr checks` exit `8` or `124` prevents `terminal`
-        at that checkpoint until the next complete read, because a rerun can
-        start between the two reads. Before a terminal stop, revalidate the
+        records the same. A `gh pr checks` exit `8` or `124`, or an empty table,
+        prevents `terminal` at that checkpoint until the next complete read,
+        because a rerun can start between the two reads. Before a terminal stop, revalidate the
         live head and base with one bounded `gh pr view` read; a change records
         `superseded`. A changed head or base records `superseded`; neither is a
         terminal stop. Each read is
@@ -1630,7 +1633,6 @@ agent_tools_subagents:
               if [ "$runs_seconds" -gt "$reconcile_timeout_seconds" ]; then
                 runs_seconds=$reconcile_timeout_seconds
               fi
-              status_only_new_runs=0
               status_only_hold=0
               if [ "$runs_seconds" -le 0 ]; then
                 status_only_hold=1
@@ -1660,12 +1662,13 @@ agent_tools_subagents:
                   status_only_hold=1
                 fi
                 if [ "$status_only_hold" -eq 0 ]; then
+                  : > "$bundle_dir/status-only.new-runs"
                   while IFS= read -r run_id; do
                     [ -n "$run_id" ] || continue
                     if ! grep -qx "$run_id" "$bundle_dir/candidate-runs.txt" \
                       2>/dev/null; then
-                      printf '%s\n' "$run_id" >> "$bundle_dir/candidate-runs.txt"
-                      status_only_new_runs=$(( status_only_new_runs + 1 ))
+                      printf '%s\n' "$run_id" \
+                        >> "$bundle_dir/status-only.new-runs"
                     fi
                   done < <(grep -oE '/actions/runs/[0-9]+' "$runs_tsv" \
                     2>/dev/null | grep -oE '[0-9]+$' | sort -un)
@@ -1722,7 +1725,9 @@ agent_tools_subagents:
                 fi
               fi
               if [ "$status_only_hold" -eq 0 ]; then
-                if [ "$status_only_new_runs" -gt 0 ]; then
+                if [ -s "$bundle_dir/status-only.new-runs" ]; then
+                  cat "$bundle_dir/status-only.new-runs" \
+                    >> "$bundle_dir/candidate-runs.txt"
                   status_only_stop=new-runs
                 else
                   status_only_stop=terminal
@@ -1760,7 +1765,9 @@ agent_tools_subagents:
         refreshes the Actions run links from `gh pr checks`; when a new run
         appears, it appends the ID to `candidate-runs.txt` and stops as
         `new-runs` so that run is verified and watched before the wait
-        concludes. A failed or timed-out link refresh records
+        concludes. Discovered run IDs are held in `status-only.new-runs` until the
+        confirmation succeeds, so a failed confirmation cannot turn them into
+        an accepted terminal stop. A failed or timed-out link refresh records
         `observation-error`; a rate-limited one records the shared backoff or
         block; a later table with a pending row continues the wait instead of
         stopping. A `bounded-call` stop means the foreground allowance or

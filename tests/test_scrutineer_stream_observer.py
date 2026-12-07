@@ -141,6 +141,10 @@ case "$1 $2" in
       printf 'Makefile gates\\tfail\\t1s\\t\\t\\nLint\\tpending\\t0\\t\\t\\n'
       exit 1
     fi
+    if [ "${FAKE_CHECKS_EMPTY_FAIL:-0}" = 1 ] && [ "$count" -eq 1 ]; then
+      printf 'HTTP 500: server error\\n' >&2
+      exit 1
+    fi
     pending=0
     if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
       pending=1
@@ -204,6 +208,7 @@ class ObserverOptions:
     view_delay: int = 0
     checks_stall: bool = False
     checks_stall_first: bool = False
+    checks_empty_fail: bool = False
     url_stall: bool = False
     url_fail: bool = False
     url_rate_limit: bool = False
@@ -268,6 +273,9 @@ def _environment(
             "FAKE_VIEW_DELAY": str(options.view_delay),
             "FAKE_CHECKS_STALL": "1" if options.checks_stall else "0",
             "FAKE_CHECKS_STALL_FIRST": "1" if options.checks_stall_first else "0",
+            "FAKE_CHECKS_EMPTY_FAIL": (
+                "1" if options.checks_empty_fail else "0"
+            ),
             "FAKE_URL_STALL": "1" if options.url_stall else "0",
             "FAKE_URL_FAIL": "1" if options.url_fail else "0",
             "FAKE_URL_RATE_LIMIT": "1" if options.url_rate_limit else "0",
@@ -688,3 +696,21 @@ def test_confirm_rate_limit_records_shared_state(tmp_path: Path) -> None:
 
     _assert_stop(tmp_path, outcome, reason="observation-error")
     assert (outcome.bundle / "status-check.backoff").is_file()
+
+
+def test_incomplete_checks_read_prevents_a_terminal_stop(tmp_path: Path) -> None:
+    """An exit-1 read with no table is incomplete, not a failed-check table."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            checks_empty_fail=True,
+            status_checkpoint=1,
+            reconcile_timeout=2,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    assert (call / "reconcile-0.tsv").read_text() == ""
+    assert (call / "confirm-1.json").is_file()

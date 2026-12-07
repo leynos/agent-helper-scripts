@@ -136,6 +136,7 @@ class GhDoubleOptions:
     pr_view_stderr: str = ""
     pr_view_delay: float = 0.0
     pr_view_rate_limit_after: int | None = None
+    pr_view_exit_sequence: list[int] | None = None
     pr_view_omit_base_after: int | None = None
     run_list: Sequence[dict[str, object]] | None = None
     candidate: dict[str, object] | None = None
@@ -235,6 +236,7 @@ class GhDouble:
         self.pr_view_stderr = settings.pr_view_stderr
         self.pr_view_delay = settings.pr_view_delay
         self.pr_view_rate_limit_after = settings.pr_view_rate_limit_after
+        self.pr_view_exit_sequence = settings.pr_view_exit_sequence
         self.pr_view_omit_base_after = settings.pr_view_omit_base_after
         self.pr_view_count = 0
         self.run_list = settings.run_list
@@ -372,6 +374,15 @@ class GhDouble:
             return sequence.pop(0)
         return sequence[0]
 
+    def _next_view_exit(self) -> int:
+        """Return the next canned `gh pr view` exit status."""
+        sequence = self.pr_view_exit_sequence
+        if not sequence:
+            return self.pr_view_exit
+        if len(sequence) > 1:
+            return sequence.pop(0)
+        return sequence[0]
+
     def _handle_pr(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh pr view`` with the PR identity and ``gh pr checks`` with the table."""
         self._check_repo(args)
@@ -380,11 +391,12 @@ class GhDouble:
             self._check_flags(args, ["--json"])
             if _flag_value(args, "--jq") == ".url":
                 return (f"{self._pr_url()}\n", "", 0)
-            if self.pr_view_exit != 0:
-                return ("", self.pr_view_stderr, self.pr_view_exit)
+            self.pr_view_count += 1
+            view_exit = self._next_view_exit()
+            if view_exit != 0:
+                return ("", self.pr_view_stderr, view_exit)
             if self.pr_view_delay:
                 time.sleep(self.pr_view_delay)
-            self.pr_view_count += 1
             if self.pr_view_rate_limit_after is not None \
                 and self.pr_view_count > self.pr_view_rate_limit_after:
                 return (
