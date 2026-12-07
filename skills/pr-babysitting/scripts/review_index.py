@@ -89,6 +89,7 @@ class Finding:
     github_evidence: str = ""
     github_confirmation: str = ""
     github_confirmed_candidate: Candidate | None = None
+    conflicted: bool = False
 
     @property
     def key(self) -> tuple[str, str]:
@@ -426,6 +427,7 @@ def merge_findings(
     for finding in github_findings:
         if finding.key in positions:
             _reject_duplicate(finding)
+        conflicted = finding.conflicted
         row = rows.pop(finding.key, None)
         if row is None:
             positions[finding.key] = len(merged)
@@ -457,6 +459,7 @@ def merge_findings(
                 f" published {row.confirmation}"
                 f" {_candidate_text(row.confirmed_candidate)}"
             )
+            conflicted = True
         if (
             row.disposition != UNKNOWN
             and finding.disposition != UNKNOWN
@@ -485,6 +488,7 @@ def merge_findings(
                 f" {supplied_confirmation}"
                 f" {_candidate_text(supplied_candidate)}"
             )
+            conflicted = True
         github_evidence = "; ".join(
             dict.fromkeys(
                 value
@@ -527,6 +531,7 @@ def merge_findings(
                 github_evidence=github_evidence,
                 github_confirmation=aux_confirmation,
                 github_confirmed_candidate=aux_candidate,
+                conflicted=conflicted,
             )
         )
     merged.extend(rows.values())
@@ -617,6 +622,8 @@ def confirmation_state(finding: Finding, candidate: Candidate) -> str:
     state = _confirmation_state_text(finding.confirmation)
     if state is not None:
         return state
+    if finding.conflicted:
+        return CONFLICTED
     if (
         finding.github_confirmation or finding.github_confirmed_candidate
     ) and (
@@ -823,6 +830,7 @@ def _findings(payload: object) -> tuple[Finding, ...]:
                 github_evidence=str(item.get("github_evidence", "")),
                 github_confirmation=github_confirmation,
                 github_confirmed_candidate=supplied_candidate,
+                conflicted=bool(item.get("conflicted", False)),
             )
         )
     return tuple(findings)
@@ -849,6 +857,7 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
                 "evidence": finding.evidence,
                 "confirmation": finding.confirmation,
                 "request": finding.request,
+                "conflicted": finding.conflicted,
                 "github_evidence": finding.github_evidence,
                 "github_confirmation": finding.github_confirmation,
                 "github_confirmed_candidate": (

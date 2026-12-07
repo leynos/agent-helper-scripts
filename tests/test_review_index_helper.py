@@ -1037,6 +1037,90 @@ def test_confirmation_state_reports_a_conflict() -> None:
     )
 
 
+def test_confirmation_state_honours_a_persisted_conflict() -> None:
+    """A conflict flag keeps the state conflicted even when pairs now match."""
+    finding = review_index.Finding(
+        SOURCE,
+        confirmation=CONFIRMATION,
+        confirmed_candidate=review_index.Candidate(BASE, HEAD),
+        github_confirmation=CONFIRMATION,
+        github_confirmed_candidate=review_index.Candidate(BASE, HEAD),
+        conflicted=True,
+    )
+    assert (
+        review_index.confirmation_state(
+            finding, review_index.Candidate(BASE, HEAD)
+        )
+        == review_index.CONFLICTED
+    )
+
+
+def test_confirmation_conflict_survives_an_index_update(tmp_path: Path) -> None:
+    """An unresolved conflict remains effective after the index catches up."""
+    first_pages = _write(
+        tmp_path,
+        "first.json",
+        [[{"id": 7, "body": _index(7, rows=(_row(confirmation="pending"),)).body}]],
+    )
+    findings_path = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+                "github_confirmation": CONFIRMATION,
+                "github_confirmed_candidate": {
+                    "base": OTHER_BASE,
+                    "head": HEAD,
+                },
+            }
+        ],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(first_pages),
+    )
+    assert first.returncode == 0, first.stderr
+    result = json.loads(first.stdout)
+    assert result["findings"][0]["conflicted"] is True
+    handoff_path = _write(tmp_path, "handoff.json", result)
+    changed_pages = _write(
+        tmp_path,
+        "changed.json",
+        [[{"id": 7, "body": _index(
+            7,
+            rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),),
+        ).body}]],
+    )
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff_path),
+        str(changed_pages),
+    )
+    assert second.returncode == 0, second.stderr
+    confirmation = _run_helper(
+        "confirmation",
+        "--base",
+        BASE,
+        "--head",
+        HEAD,
+        stdin=second.stdout,
+    )
+    assert confirmation.returncode == 0, confirmation.stderr
+    assert json.loads(confirmation.stdout)[0]["state"] == (
+        review_index.CONFLICTED
+    )
+
+
 def test_merge_keeps_an_unbound_response_unpaired() -> None:
     """An unbound primary response does not acquire an auxiliary candidate."""
     index = _index(7, rows=(_row(confirmation="pending"),))
