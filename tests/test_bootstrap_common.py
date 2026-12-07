@@ -671,7 +671,7 @@ def _write_restoring_git_shim(
     *,
     create_cli: bool,
 ) -> None:
-    """Write a git shim that records and can materialise the sparse selection."""
+    """Write a git shim that records and can materialize the sparse selection."""
     restore = (
         'mkdir -p "$HELPER_TOOLS_REPO_DIR/scripts"\n'
         ': > "$HELPER_TOOLS_REPO_DIR/scripts/adr_serial_sweep_cli.py"\n'

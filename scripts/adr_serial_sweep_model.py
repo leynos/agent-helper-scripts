@@ -255,7 +255,7 @@ def _strip_markdown_title_decoration(text: str) -> str:
     compares as ``Alpha``. Matched emphasis and code spans are then unwrapped
     wherever they appear, so ``**Zulu** and more`` compares as ``Zulu and
     more``. The prefix and the title may each carry their own span, so the
-    normalisation repeats until the text is stable. A hash that is part of a
+    normalization repeats until the text is stable. A hash that is part of a
     word, such as ``C#``, never matches the closing-hash pattern, and
     underscores inside a word are not treated as emphasis.
     """
