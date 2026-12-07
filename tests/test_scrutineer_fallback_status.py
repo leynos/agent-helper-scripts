@@ -771,3 +771,24 @@ def test_near_term_reset_without_retry_after_uses_the_minimum(
     backoff = int((bundle / "status-check.backoff").read_text())
     assert backoff >= started + 60
     assert backoff <= started + 90
+
+
+def test_recheck_block_skips_the_base_read(tmp_path: Path) -> None:
+    """A blocked recheck does not issue the PR base request."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "watch_exit": 0,
+            "recheck_exit": 1,
+            "recheck_stderr": "HTTP 403: API rate limit exceeded.\n",
+        },
+        snippets=(
+            "gh run watch",
+            "--json status,conclusion",
+            "--json attempt,status,conclusion,headSha",
+            "--log-failed",
+        ),
+    )
+
+    assert double.calls("pr", "view") == []
+    assert (bundle / "failed-log.deferred").is_file()

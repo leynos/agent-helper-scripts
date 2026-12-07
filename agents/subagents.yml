@@ -1197,7 +1197,8 @@ agent_tools_subagents:
               entry_name=${entry#*::}
               jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
                 '.statusCheckRollup[] | select(
-                  (.workflowName == $w or .context == $w)
+                  (.workflowName == $w or .context == $w
+                    or .checkSuite.app.name == $w or .creator.login == $w)
                   and (.name == $n or .context == $n or .workflowName == $n)
                 )' "$entry_json" >/dev/null
               ;;
@@ -1401,6 +1402,7 @@ agent_tools_subagents:
             kill "$listen_pid" 2>/dev/null || true
           fi
           wait "$listen_pid" || stream_status=$?
+          printf '%s\n' "$(date +%s%N)" > "$call_dir/listener-exit.time"
           if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
             "$stderr_log" 2>/dev/null \
             && ! grep -qiE 'event streams|preview access|enablement' \
@@ -1555,7 +1557,8 @@ agent_tools_subagents:
               entry_name=${entry#*::}
               jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
                 '.statusCheckRollup[] | select(
-                  (.workflowName == $w or .context == $w)
+                  (.workflowName == $w or .context == $w
+                    or .checkSuite.app.name == $w or .creator.login == $w)
                   and (.name == $n or .context == $n or .workflowName == $n)
                 )' "$entry_json" >/dev/null
               ;;
@@ -2296,7 +2299,8 @@ agent_tools_subagents:
             printf 'blocked: evidence read rate limited\n' \
               > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
           fi
-          if [ -n "${pr_number:-}" ]; then
+          if [ -n "${pr_number:-}" ] \
+            && [ ! -f "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked" ]; then
             recheck_base_status=0
             recheck_base_json=$(timeout 10s gh pr view "$pr_number" \
               --repo "$repo" --json baseRefOid \

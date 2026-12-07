@@ -136,6 +136,8 @@ class GhDoubleOptions:
     pr_view_stderr: str = ""
     pr_view_delay: float = 0.0
     pr_view_base: str | None = None
+    recheck_exit: int = 0
+    recheck_stderr: str = ""
     pr_view_rate_limit_after: int | None = None
     pr_view_exit_sequence: list[int] | None = None
     pr_view_omit_base_after: int | None = None
@@ -243,6 +245,8 @@ class GhDouble:
         self.pr_view_stderr = settings.pr_view_stderr
         self.pr_view_delay = settings.pr_view_delay
         self.pr_view_base = settings.pr_view_base
+        self.recheck_exit = settings.recheck_exit
+        self.recheck_stderr = settings.recheck_stderr
         self.pr_view_rate_limit_after = settings.pr_view_rate_limit_after
         self.pr_view_exit_sequence = settings.pr_view_exit_sequence
         self.pr_view_omit_base_after = settings.pr_view_omit_base_after
@@ -500,6 +504,11 @@ class GhDouble:
         candidate = (
             self._default_candidate() if self.candidate is None else dict(self.candidate)
         )
+        if (
+            set(requested) == {"attempt", "status", "conclusion", "headSha"}
+            and self.recheck_exit != 0
+        ):
+            return ("", self.recheck_stderr, self.recheck_exit)
         if "attempt" in requested and self.latest_attempt is not None:
             candidate["attempt"] = int(self.latest_attempt)
         if requested:

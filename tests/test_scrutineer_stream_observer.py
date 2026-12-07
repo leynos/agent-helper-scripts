@@ -98,7 +98,10 @@ case "$1 $2" in
     if [ "${FAKE_CONFIRM_PENDING_ONCE:-0}" = 1 ] && [ "$count" -eq 2 ]; then
       pending=1
     fi
-    if [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ]; then
+    if [ "${FAKE_EXTERNAL_PROVIDERS:-0}" = 1 ]; then
+      rollup='[{"__typename":"StatusContext","context":"Build",\
+"state":"SUCCESS","creator":{"login":"app-a"}}]'
+    elif [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ]; then
       if [ "$count" -eq 1 ]; then
         rollup='[{"__typename":"StatusContext","context":"legacy-status",\
 "state":"EXPECTED"}]'
@@ -235,6 +238,7 @@ class ObserverOptions:
     url_rate_limit: bool = False
     confirm_rate_limit: bool = False
     preview_denied: bool = False
+    external_providers: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -309,6 +313,9 @@ def _environment(
                 "1" if options.confirm_rate_limit else "0"
             ),
             "FAKE_PREVIEW_DENIED": "1" if options.preview_denied else "0",
+            "FAKE_EXTERNAL_PROVIDERS": (
+                "1" if options.external_providers else "0"
+            ),
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
             "STATUS_CHECKPOINT": str(options.status_checkpoint),
@@ -781,6 +788,21 @@ def test_expected_provider_distinguishes_duplicate_names(
             notice="Listening for events.",
             expected_checks="Other::Makefile gates",
             allowance=1,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_external_app_provider_is_distinguished(tmp_path: Path) -> None:
+    """A creator-qualified expectation is not satisfied by another app."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            expected_checks="app-b::Build",
+            allowance=2,
         ),
     )
 
