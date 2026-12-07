@@ -31,6 +31,7 @@ from scrutineer_actions_support import (
     child_environment,
     preamble,
     run_script,
+    shared_rate_limit_snippet,
     snippet_containing,
 )
 
@@ -69,7 +70,7 @@ def _capture_procedure() -> str:
 
 def _stream_procedure() -> str:
     """Return the published Event Streams wait procedure."""
-    return snippet_containing(STREAM)
+    return shared_rate_limit_snippet() + "\n" + snippet_containing(STREAM)
 
 
 def _report() -> str:
@@ -159,10 +160,17 @@ def _no_suite_events(capture: dict[str, typ.Any]) -> None:
 
 @given("the checks become terminal after the listener exits")
 def _terminal_after_exit(capture: dict[str, typ.Any]) -> None:
-    """Serve a terminal rollup to the post-exit reconciliation."""
-    capture["options"]["status_check_rollup"] = TERMINAL_ROLLUP
-    capture["options"]["pr_checks"] = "CI\tpass\t1s\t\t\n"
+    """Serve a pending attach read and a terminal post-exit read."""
+    capture["options"]["status_check_rollup_sequence"] = [
+        list(PENDING_ROLLUP),
+        list(TERMINAL_ROLLUP),
+    ]
+    capture["options"]["pr_checks_sequence"] = [
+        "CI\tpending\t0\t\t\n",
+        "CI\tpass\t1s\t\t\n",
+    ]
     capture["options"]["pr_checks_exit"] = 0
+    capture["options"]["event_delay"] = 3.5
 
 
 @given(parsers.parse("the stream listener attaches {count:d} times"))
@@ -295,6 +303,15 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
 def _run_procedures_twice(capture: dict[str, typ.Any], budget: int) -> None:
     """Run two bounded fallback calls so the status refresh can differ."""
     _run_procedures(capture, budget)
+    for key in (
+        "pr_checks_sequence",
+        "status_check_rollup_sequence",
+        "pr_view_head_sequence",
+        "pr_view_exit_sequence",
+    ):
+        sequence = capture["options"].get(key)
+        if sequence and len(sequence) > 1:
+            capture["options"][key] = sequence[1:]
     _run_procedures(capture, budget)
 
 
@@ -326,6 +343,12 @@ def _run_stream_procedure(capture: dict[str, typ.Any], budget: int) -> None:
             if allowance is None
             else f"execution_allowance_seconds={allowance}\n"
         )
+        checkpoint = capture.get("status_checkpoint_seconds")
+        if checkpoint is not None:
+            bindings += f"status_checkpoint_seconds={checkpoint}\n"
+        reconcile = capture.get("reconcile_timeout_seconds")
+        if reconcile is not None:
+            bindings += f"reconcile_timeout_seconds={reconcile}\n"
         completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
@@ -652,11 +675,15 @@ def _assert_stop_reason_deadline(capture: dict[str, typ.Any]) -> None:
 
 @then("a post-exit reconciliation is recorded")
 def _assert_post_exit_reconcile(capture: dict[str, typ.Any]) -> None:
-    """The listener exit is followed by a live reconciliation read."""
+    """The listener exit is followed by a live terminal reconciliation."""
     call_dir = typ.cast("Path", capture["call_dir"])
     reconciles = sorted(call_dir.glob("reconcile-*.json"))
 
-    assert reconciles, "the listener exit must trigger a live reconciliation"
+    assert len(reconciles) >= 2, (
+        f"expected an attach read and a post-exit read, found {len(reconciles)}"
+    )
+    assert "COMPLETED" in reconciles[-1].read_text(), reconciles[-1].read_text()
+    assert "SUCCESS" in reconciles[-1].read_text(), reconciles[-1].read_text()
 
 
 @then(parsers.parse("the listener timeout is bounded by {seconds:d} seconds"))

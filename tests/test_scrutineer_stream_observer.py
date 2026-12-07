@@ -21,7 +21,11 @@ import time
 from pathlib import Path
 
 import pytest
-from scrutineer_actions_support import MISSING_PREREQUISITES, snippet_containing
+from scrutineer_actions_support import (
+    MISSING_PREREQUISITES,
+    shared_rate_limit_snippet,
+    snippet_containing,
+)
 
 BASH = shutil.which("bash")
 if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
@@ -343,7 +347,10 @@ def _run_observer(
         [
             BASH,
             "-c",
-            _preamble(settings) + snippet_containing("gh event listen"),
+            _preamble(settings)
+            + shared_rate_limit_snippet()
+            + "\n"
+            + snippet_containing("gh event listen"),
         ],
         env=_environment(tmp_path, bundle, settings),
         text=True,

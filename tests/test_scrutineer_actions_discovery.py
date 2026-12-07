@@ -31,6 +31,7 @@ from scrutineer_actions_support import (
     preamble,
     run_script,
     scrutineer_snippets,
+    shared_rate_limit_snippet,
     snippet_containing,
 )
 
@@ -46,7 +47,7 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
         allow_module_level=True,
     )
 
-PUBLISHED_SNIPPET_COUNT = 9
+PUBLISHED_SNIPPET_COUNT = 10
 
 # Each procedure is selected by a fragment unique to it, so reordering the
 # manifest cannot silently swap one procedure for another.
@@ -98,7 +99,7 @@ def _execute(context: dict[str, typ.Any], procedure: str) -> None:
         assert shim_dir is not None, "cmd-mox must expose its shim directory"
         assert_gh_is_doubled(environment, shim_dir)
         completed = run_script(
-            preamble(assignment) + procedure,
+            preamble(assignment) + shared_rate_limit_snippet() + "\n" + procedure,
             bundle_dir=bundle_dir,
             environment=environment,
         )

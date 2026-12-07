@@ -196,6 +196,11 @@ def snippet_containing(needle: str) -> str:
     return matches[0]
 
 
+def shared_rate_limit_snippet() -> str:
+    """Return the shared rate-limit recorder block."""
+    return snippet_containing("record_rate_limit() {")
+
+
 def _flag_value(args: Sequence[str], flag: str) -> str | None:
     """Return the value following ``flag``, or None when it is absent."""
     if flag not in args:
@@ -257,6 +262,7 @@ class GhDouble:
         self.event_marker = settings.event_marker
         self.violations: list[str] = []
         self.invocations: list[list[str]] = []
+        self._cursors: dict[str, int] = {}
 
     # -- validation -------------------------------------------------------- #
 
@@ -349,41 +355,55 @@ class GhDouble:
             f"{self.assignment.pr_number}"
         )
 
+    def _next_from(
+        self,
+        name: str,
+        sequence: Sequence[typ.Any] | None,
+        default: typ.Any,
+    ) -> typ.Any:
+        """Return the next canned value without mutating the sequence."""
+        if not sequence:
+            return default
+        index = self._cursors.get(name, 0)
+        value = sequence[min(index, len(sequence) - 1)]
+        self._cursors[name] = index + 1
+        return value
+
     def _next_pr_checks(self) -> str:
         """Return the next canned `gh pr checks` output."""
-        sequence = self.pr_checks_sequence
-        if not sequence:
-            return self.pr_checks
-        if len(sequence) > 1:
-            return sequence.pop(0)
-        return sequence[0]
+        return typ.cast(
+            "str",
+            self._next_from("pr_checks", self.pr_checks_sequence, self.pr_checks),
+        )
 
     def _next_status_rollup(self) -> Sequence[dict[str, object]]:
         """Return the next canned status rollup."""
-        sequence = self.status_check_rollup_sequence
-        if not sequence:
-            return self.status_check_rollup
-        if len(sequence) > 1:
-            return sequence.pop(0)
-        return sequence[0]
+        return typ.cast(
+            "Sequence[dict[str, object]]",
+            self._next_from(
+                "rollup",
+                self.status_check_rollup_sequence,
+                self.status_check_rollup,
+            ),
+        )
 
     def _next_view_head(self) -> str:
         """Return the next canned PR head read by `gh pr view`."""
-        sequence = self.pr_view_head_sequence
-        if not sequence:
-            return self.assignment.expected_sha
-        if len(sequence) > 1:
-            return sequence.pop(0)
-        return sequence[0]
+        return typ.cast(
+            "str",
+            self._next_from(
+                "head",
+                self.pr_view_head_sequence,
+                self.assignment.expected_sha,
+            ),
+        )
 
     def _next_view_exit(self) -> int:
         """Return the next canned `gh pr view` exit status."""
-        sequence = self.pr_view_exit_sequence
-        if not sequence:
-            return self.pr_view_exit
-        if len(sequence) > 1:
-            return sequence.pop(0)
-        return sequence[0]
+        return typ.cast(
+            "int",
+            self._next_from("exit", self.pr_view_exit_sequence, self.pr_view_exit),
+        )
 
     def _handle_pr(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh pr view`` with the PR identity and ``gh pr checks`` with the table."""

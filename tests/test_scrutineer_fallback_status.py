@@ -30,6 +30,7 @@ from scrutineer_actions_support import (
     child_environment,
     preamble,
     run_script,
+    shared_rate_limit_snippet,
     snippet_containing,
 )
 
@@ -74,6 +75,8 @@ def _run_fallback(
         completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
+            + shared_rate_limit_snippet()
+            + "\n"
             + "\n".join(snippet_containing(name) for name in snippets),
             bundle_dir=bundle,
             environment=environment,
@@ -426,6 +429,9 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
     assert len(first.calls("pr", "view")) == 1
     assert (bundle / "status-only.stop").read_text().strip() == "bounded-call"
 
+    sequence = options.get("status_check_rollup_sequence")
+    if sequence and len(sequence) > 1:
+        options["status_check_rollup_sequence"] = sequence[1:]
     last_refresh = int((bundle / "status-check.last").read_text())
     started = time.monotonic()
     started_wall = time.time()

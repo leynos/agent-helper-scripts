@@ -973,37 +973,12 @@ agent_tools_subagents:
         terminal. On a changed head or base, retain the earlier evidence as
         superseded and reassess the new candidate. An event is a prompt to
         refresh, never a verdict.
-      - Resolve the PR URL and run the listener as a joined background child
-        of one foreground observer call. Set `execution_allowance_seconds`
-        (default 1800), `status_checkpoint_seconds` (default 60), and
-        `reconcile_timeout_seconds` (default 30). Record the expected check or
-        workflow names in `$bundle_dir/expected-checks.txt` and capture the
-        expected head and base. Check the shared `status-check.backoff` and
-        `status-check.blocked` state before resolving the URL; while it is
-        active, record `stop_reason=backoff` and start no listener. A
-        rate-limited URL read records the shared state too. A failed copy of a
-        non-empty expected-checks input is an observation error, not an empty
-        list. Bound the call by the lesser of 30 minutes,
-        that allowance, and the remaining observation budget; reconcile after
-        each attach or reconnect notice and each event, and at every status
-        checkpoint. Each call writes its own `stream-call-*` directory and
-        points `stream-latest` at it:
+      - Run the monitoring snippets below in one shell. The shared
+        recorder is the only writer of `status-check.*` rate-limit state;
+        call it as a command step after a read returns rate-limit
+        evidence, never inside a read.
 
         ```bash
-        call_start=$(date +%s)
-        execution_allowance_seconds=${execution_allowance_seconds:-1800}
-        status_checkpoint_seconds=${status_checkpoint_seconds:-60}
-        reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
-        expected_checks_file=${expected_checks_file:-$bundle_dir/expected-checks.txt}
-        remaining_assignment=$(( deadline_epoch - call_start ))
-        call_seconds=$execution_allowance_seconds
-        if [ "$remaining_assignment" -le 0 ]; then
-          call_seconds=0
-        elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
-          call_seconds=$remaining_assignment
-        fi
-        if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi
-        call_deadline=$(( call_start + call_seconds ))
         record_rate_limit() {
           rate_stderr=$1
           status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
@@ -1042,6 +1017,39 @@ agent_tools_subagents:
               > "$status_state_dir/status-check.deferred"
           fi
         }
+        ```
+
+      - Resolve the PR URL and run the listener as a joined background child
+        of one foreground observer call. Set `execution_allowance_seconds`
+        (default 1800), `status_checkpoint_seconds` (default 60), and
+        `reconcile_timeout_seconds` (default 30). Record the expected check or
+        workflow names in `$bundle_dir/expected-checks.txt` and capture the
+        expected head and base. Check the shared `status-check.backoff` and
+        `status-check.blocked` state before resolving the URL; while it is
+        active, record `stop_reason=backoff` and start no listener. A
+        rate-limited URL read records the shared state too. A failed copy of a
+        non-empty expected-checks input is an observation error, not an empty
+        list. Bound the call by the lesser of 30 minutes,
+        that allowance, and the remaining observation budget; reconcile after
+        each attach or reconnect notice and each event, and at every status
+        checkpoint. Each call writes its own `stream-call-*` directory and
+        points `stream-latest` at it:
+
+        ```bash
+        call_start=$(date +%s)
+        execution_allowance_seconds=${execution_allowance_seconds:-1800}
+        status_checkpoint_seconds=${status_checkpoint_seconds:-60}
+        reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
+        expected_checks_file=${expected_checks_file:-$bundle_dir/expected-checks.txt}
+        remaining_assignment=$(( deadline_epoch - call_start ))
+        call_seconds=$execution_allowance_seconds
+        if [ "$remaining_assignment" -le 0 ]; then
+          call_seconds=0
+        elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
+          call_seconds=$remaining_assignment
+        fi
+        if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi
+        call_deadline=$(( call_start + call_seconds ))
         if [ "$call_seconds" -gt 0 ]; then
           status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
           stream_backoff=$(cat \
@@ -1101,6 +1109,8 @@ agent_tools_subagents:
         reconcile_failed=0
         reconcile() {
           reconcile_failed=0
+          view_rate_limited=0
+          checks_rate_limited=0
           now=$(date +%s)
           remaining_call=$(( call_deadline - now ))
           if [ "$remaining_call" -le 0 ]; then
@@ -1130,7 +1140,8 @@ agent_tools_subagents:
           if [ "$view_status" -ne 0 ] \
             && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$call_dir/reconcile-$checkpoint.stderr" 2>/dev/null; then
-            record_rate_limit "$call_dir/reconcile-$checkpoint.stderr"
+            view_rate_limited=1
+            view_rate_stderr="$call_dir/reconcile-$checkpoint.stderr"
             checks_status=125
             : > "$call_dir/reconcile-$checkpoint.tsv"
             printf 'rate limited on pr view\n' \
@@ -1152,7 +1163,8 @@ agent_tools_subagents:
           if [ "$checks_status" -ne 125 ] \
             && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$checks_stderr_file" 2>/dev/null; then
-            record_rate_limit "$checks_stderr_file"
+            checks_rate_limited=1
+            checks_rate_stderr="$checks_stderr_file"
           fi
           if [ "$view_status" -ne 0 ] \
             || { [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 1 ] \
@@ -1212,12 +1224,22 @@ agent_tools_subagents:
           expected_checks_present
         }
 
+        persist_rate_limit_after_read() {
+          if [ "$view_rate_limited" -eq 1 ]; then
+            record_rate_limit "$view_rate_stderr"
+          fi
+          if [ "$checks_rate_limited" -eq 1 ]; then
+            record_rate_limit "$checks_rate_stderr"
+          fi
+        }
+
         checkpoint_cycle() {
           if [ "$expected_checks_error" -ne 0 ]; then
             stop_reason=observation-error
             return 1
           fi
           reconcile
+          persist_rate_limit_after_read
           if [ "$reconcile_failed" -ne 0 ]; then
             stop_reason=observation-error
             return 1
@@ -1456,43 +1478,6 @@ agent_tools_subagents:
 
         ```bash
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        record_rate_limit() {
-          rate_stderr=$1
-          rate_retry_after=$(sed -n \
-            's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
-            "$rate_stderr" 2>/dev/null | head -n 1)
-          rate_reset_at=$(sed -n \
-            's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
-            "$rate_stderr" 2>/dev/null | head -n 1)
-          now=$(date +%s)
-          rate_backoff=0
-          if [ -n "$rate_reset_at" ] && [ "$rate_reset_at" -gt "$now" ]; then
-            rate_backoff=$rate_reset_at
-          fi
-          if [ -n "$rate_retry_after" ]; then
-            rate_retry_until=$(( now + rate_retry_after ))
-            if [ "$rate_retry_until" -gt "$rate_backoff" ]; then
-              rate_backoff=$rate_retry_until
-            fi
-          fi
-          if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
-            rate_api_reset=$(timeout 5s gh api rate_limit \
-              --jq '.resources.core.reset' 2>/dev/null) || rate_api_reset=""
-            if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt "$now" ]; then
-              rate_backoff=$rate_api_reset
-            fi
-          fi
-          if [ "$rate_backoff" -gt "$now" ]; then
-            printf '%s\n' "$rate_backoff" \
-              > "$status_state_dir/status-check.backoff"
-            printf 'backoff until %s\n' "$rate_backoff" \
-              > "$status_state_dir/status-check.deferred"
-          else
-            : > "$status_state_dir/status-check.blocked"
-            printf 'blocked: status read needs a reset\n' \
-              > "$status_state_dir/status-check.deferred"
-          fi
-        }
         resolution_backoff=$(cat \
           "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
         if [ -f "$status_state_dir/status-check.blocked" ] \
@@ -1546,42 +1531,6 @@ agent_tools_subagents:
         status_backoff_file="$status_state_dir/status-check.backoff"
         status_blocked_file="$status_state_dir/status-check.blocked"
         status_deferred_file="$status_state_dir/status-check.deferred"
-        record_rate_limit() {
-          rate_stderr=$1
-          rate_retry_after=$(sed -n \
-            's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
-            "$rate_stderr" 2>/dev/null | head -n 1)
-          rate_reset_at=$(sed -n \
-            's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
-            "$rate_stderr" 2>/dev/null | head -n 1)
-          now=$(date +%s)
-          rate_backoff=0
-          if [ -n "$rate_reset_at" ] && [ "$rate_reset_at" -gt "$now" ]; then
-            rate_backoff=$rate_reset_at
-          fi
-          if [ -n "$rate_retry_after" ]; then
-            rate_retry_until=$(( now + rate_retry_after ))
-            if [ "$rate_retry_until" -gt "$rate_backoff" ]; then
-              rate_backoff=$rate_retry_until
-            fi
-          fi
-          if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
-            rate_api_reset=$(timeout 5s gh api rate_limit \
-              --jq '.resources.core.reset' 2>/dev/null) || rate_api_reset=""
-            if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt "$now" ]; then
-              rate_backoff=$rate_api_reset
-            fi
-          fi
-          if [ "$rate_backoff" -gt "$now" ]; then
-            printf '%s\n' "$rate_backoff" > "$status_backoff_file"
-            printf 'backoff until %s\n' "$rate_backoff" \
-              > "$status_deferred_file"
-          else
-            : > "$status_blocked_file"
-            printf 'blocked: status read needs a reset\n' \
-              > "$status_deferred_file"
-          fi
-        }
         expected_entry_present() {
           entry=$1
           entry_json=$2
