@@ -108,6 +108,7 @@ def test_an_emphasized_adr_prefix_is_recognized() -> None:
         ("# ADR 0084: **Zulu** and more", "Zulu and more"),
         ("# ADR 0084: Zulu **Beta**", "Zulu Beta"),
         ("# ADR 0084: `code` and **bold**", "code and bold"),
+        ("# ADR 0084: `**Zulu**` and more", "**Zulu** and more"),
         ("# ADR 0084: snake_case_title", "snake_case_title"),
     ),
 )
@@ -475,6 +476,34 @@ def test_same_commit_inline_emphasis_orders_by_the_rendered_title(
         files={
             (commit, alpha_path): "# ADR 0084: Zulu Beta\n",
             (commit, zulu_path): "# ADR 0084: **Zulu** and more\n",
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.retain == zulu_path
+    assert collision.tie_break.renumber == (alpha_path,)
+
+
+def test_same_commit_code_span_title_keeps_literal_markers(
+    tmp_path: Path,
+) -> None:
+    """Markers inside a code span are comparison text, not decoration."""
+    alpha_path = "docs/adrs/adr-0084-alpha.md"
+    zulu_path = "docs/adrs/adr-0084-zulu.md"
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: (alpha_path, zulu_path)},
+        introductions={
+            (commit, alpha_path): (intro,),
+            (commit, zulu_path): (intro,),
+        },
+        files={
+            (commit, alpha_path): "# ADR 0084: Alpha\n",
+            (commit, zulu_path): "# ADR 0084: `**Zulu**` and more\n",
         },
     )
     report = sweep.sweep(reader)

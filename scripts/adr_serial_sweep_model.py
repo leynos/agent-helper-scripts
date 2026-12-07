@@ -40,15 +40,18 @@ _MARKDOWN_LEADING_EMPHASIS = re.compile(r"^(?:\*\*|__|\*|_|`)+")
 #: Trailing Markdown emphasis and code markers on a heading or title.
 _MARKDOWN_TRAILING_EMPHASIS = re.compile(r"(?:\*\*|__|\*|_|`)+$")
 
-#: Matched emphasis and code spans inside a title. Underscore markers must sit
-#: on word boundaries, because CommonMark does not emphasize inside a word.
+#: Matched emphasis spans inside a title. Underscore markers must sit on word
+#: boundaries, because CommonMark does not emphasize inside a word.
 _MARKDOWN_EMPHASIS_SPANS = (
     re.compile(r"\*\*(?P<inner>\S(?:.*?\S)?)\*\*"),
     re.compile(r"(?<![A-Za-z0-9])__(?P<inner>\S(?:.*?\S)?)__(?![A-Za-z0-9])"),
-    re.compile(r"`(?P<inner>\S(?:.*?\S)?)`"),
     re.compile(r"\*(?P<inner>\S(?:.*?\S)?)\*"),
     re.compile(r"(?<![A-Za-z0-9])_(?P<inner>\S(?:.*?\S)?)_(?![A-Za-z0-9])"),
 )
+
+#: A single-backtick code span. Its content renders literally, so emphasis and
+#: closing-hash markers inside it must not be treated as decoration.
+_MARKDOWN_CODE_SPAN = re.compile(r"`(?P<inner>[^`\n]+)`")
 
 #: Status for a complete scan with no collisions.
 EXIT_CLEAN = 0
@@ -248,16 +251,30 @@ def parse_adr_path(path: str) -> AdrPath | None:
     )
 
 
-def _strip_markdown_title_decoration(text: str) -> str:
-    """Return ``text`` without closing hashes or Markdown emphasis spans.
+def _stash_code_spans(text: str) -> tuple[str, list[str]]:
+    """Replace each code span with a sentinel and return its literal content."""
+    code_spans: list[str] = []
 
-    Markdown closing hashes are removed first, so ``# ADR 0084: Alpha ###``
-    compares as ``Alpha``. Matched emphasis and code spans are then unwrapped
-    wherever they appear, so ``**Zulu** and more`` compares as ``Zulu and
-    more``. The prefix and the title may each carry their own span, so the
-    normalization repeats until the text is stable. A hash that is part of a
-    word, such as ``C#``, never matches the closing-hash pattern, and
-    underscores inside a word are not treated as emphasis.
+    def stash(match: re.Match[str]) -> str:
+        """Record the literal content and return a decoration-proof sentinel."""
+        code_spans.append(match.group("inner"))
+        return f"\x00{len(code_spans) - 1}\x00"
+
+    return _MARKDOWN_CODE_SPAN.sub(stash, text), code_spans
+
+
+def _restore_code_spans(text: str, code_spans: list[str]) -> str:
+    """Replace stashed code-span sentinels with their literal content."""
+    for index, inner in enumerate(code_spans):
+        text = text.replace(f"\x00{index}\x00", inner)
+    return text
+
+
+def _normalize_markdown_decoration(text: str) -> str:
+    """Remove closing hashes and matched emphasis spans from stashed text.
+
+    Code spans must already be stashed, so their literal markers are never
+    interpreted as decoration.
     """
     title = _MARKDOWN_CLOSING_HASHES.sub("", text).strip()
     while True:
@@ -273,6 +290,23 @@ def _strip_markdown_title_decoration(text: str) -> str:
         if trimmed == title:
             return title
         title = trimmed
+
+
+def _strip_markdown_title_decoration(text: str) -> str:
+    """Return ``text`` without closing hashes or Markdown emphasis spans.
+
+    Markdown closing hashes are removed first, so ``# ADR 0084: Alpha ###``
+    compares as ``Alpha``. Matched emphasis spans are then unwrapped wherever
+    they appear, so ``**Zulu** and more`` compares as ``Zulu and more``. Code
+    spans render literally, so their content is stashed before normalization
+    and restored afterwards: ``**`` inside backticks stays comparison text.
+    A hash that is part of a word, such as ``C#``, never matches the
+    closing-hash pattern, and underscores inside a word are not emphasis.
+    """
+    stashed, code_spans = _stash_code_spans(text)
+    return _restore_code_spans(
+        _normalize_markdown_decoration(stashed), code_spans
+    )
 
 
 def extract_adr_title_or_none(text: str) -> str | None:
@@ -291,15 +325,17 @@ def extract_adr_title_or_none(text: str) -> str | None:
             continue
         if not stripped.startswith("# "):
             return None
-        heading = _strip_markdown_title_decoration(stripped[2:].strip())
+        stashed, code_spans = _stash_code_spans(stripped[2:].strip())
+        heading = _normalize_markdown_decoration(stashed)
         prefix_heading = _MARKDOWN_LEADING_EMPHASIS.sub("", heading).strip()
         match = _ADR_TITLE_PREFIX_PATTERN.match(prefix_heading)
         if match is not None:
-            title = _strip_markdown_title_decoration(match.group("title"))
+            title = _normalize_markdown_decoration(match.group("title"))
             if not title:
                 return None
         else:
-            title = _strip_markdown_title_decoration(heading)
+            title = heading
+        title = _restore_code_spans(title, code_spans)
         return title or None
     return None
 
