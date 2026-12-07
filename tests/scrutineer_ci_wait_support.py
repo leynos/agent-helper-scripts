@@ -76,15 +76,20 @@ class LiveState:
 
     @property
     def all_terminal(self) -> bool:
-        """Return whether every applicable check is terminal.
+        """Return whether every applicable result is terminal.
 
         Returns
         -------
         bool
-            True only when at least one check was observed and every observed
-            check is completed. An empty or unknown set is not green.
+            True only when at least one check was observed, every observed
+            check is completed, and no uncovered commit status is pending. An
+            empty or unknown set is not green.
         """
-        return bool(self.checks) and all(check.terminal for check in self.checks)
+        return (
+            bool(self.checks)
+            and all(check.terminal for check in self.checks)
+            and not self.commit_status_pending
+        )
 
 
 def eligible(state: LiveState) -> bool:
@@ -133,11 +138,12 @@ class Transcript:
     exit_status: int = 0
     exit_budget_remaining: int | None = None
     exit_state: LiveState | None = None
+    exit_at_seconds: int = 0
     error: str | None = None
 
 
-def _final_budget(transcript: Transcript) -> int:
-    """Return the observation budget remaining after the listener exited.
+def _final_budget(transcript: Transcript) -> int | None:
+    """Return the observation budget recorded at the listener exit.
 
     Parameters
     ----------
@@ -146,18 +152,32 @@ def _final_budget(transcript: Transcript) -> int:
 
     Returns
     -------
-    int
-        The exit-time reconciliation budget when recorded, otherwise the
-        exit-time budget, otherwise the last checkpoint's budget, otherwise
-        zero.
+    int or None
+        The exit-time budget when recorded, otherwise None. A checkpoint's
+        budget is not reused: it may be stale by the time the listener exits.
     """
     if transcript.exit_state is not None:
         return transcript.exit_state.budget_remaining
-    if transcript.exit_budget_remaining is not None:
-        return transcript.exit_budget_remaining
-    if transcript.checkpoints:
-        return transcript.checkpoints[-1].state.budget_remaining
-    return 0
+    return transcript.exit_budget_remaining
+
+
+def _rate_limited(state: LiveState) -> bool:
+    """Return whether a positive backoff outlasts the remaining budget.
+
+    Parameters
+    ----------
+    state : LiveState
+        The live state at this checkpoint.
+
+    Returns
+    -------
+    bool
+        True only for a positive delay that exceeds the remaining budget.
+    """
+    return (
+        state.rate_limit_seconds > 0
+        and state.rate_limit_seconds > state.budget_remaining
+    )
 
 
 def _status_refresh_due(
@@ -210,7 +230,9 @@ def _candidate_changed(
     return state.head != expected_head or state.base != expected_base
 
 
-def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
+def _checkpoint_decisions(
+    transcript: Transcript,
+) -> tuple[list[str], bool, int | None]:
     """Return reconciliation decisions for each recorded checkpoint.
 
     Parameters
@@ -221,7 +243,8 @@ def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
     Returns
     -------
     tuple
-        The decisions in observation order and whether the wait is terminal.
+        The decisions in observation order, whether the wait is terminal, and
+        the time of the last status refresh.
     """
     decisions: list[str] = []
     expected_head = transcript.initial_head
@@ -236,18 +259,22 @@ def _checkpoint_decisions(transcript: Transcript) -> tuple[list[str], bool]:
             expected_base = state.base
         if state.all_terminal:
             decisions.append(STOP_TERMINAL)
-            return decisions, True
-        if state.rate_limit_seconds > state.budget_remaining:
+            return decisions, True, last_status_refresh
+        if _rate_limited(state):
             decisions.append(RATE_LIMITED)
-            return decisions, True
+            return decisions, True, last_status_refresh
         if _status_refresh_due(state, checkpoint, last_status_refresh):
             decisions.append(STATUS_REFRESH)
             last_status_refresh = checkpoint.at_seconds
-    return decisions, False
+    return decisions, False, last_status_refresh
 
 
-def _exit_reconciliation(transcript: Transcript, decisions: list[str]) -> int:
-    """Append the post-timeout live read and return the remaining budget.
+def _exit_reconciliation(
+    transcript: Transcript,
+    decisions: list[str],
+    last_status_refresh: int | None,
+) -> tuple[int | None, bool]:
+    """Append the exit-time live read and return its budget and stop state.
 
     Parameters
     ----------
@@ -255,16 +282,18 @@ def _exit_reconciliation(transcript: Transcript, decisions: list[str]) -> int:
         One recorded listener call.
     decisions : list of str
         Decisions already taken.
+    last_status_refresh : int or None
+        Time of the last status refresh before the listener exited.
 
     Returns
     -------
-    int
-        The remaining assignment budget, or a negative value when the
-        reconciliation made the wait terminal.
+    tuple
+        The exit-time budget, or None when none was recorded, and whether
+        reconciliation already recorded a stop.
     """
     exit_state = transcript.exit_state
     if exit_state is None:
-        return _final_budget(transcript)
+        return _final_budget(transcript), False
     decisions.append(RECONCILE)
     previous = (
         transcript.checkpoints[-1].state
@@ -275,15 +304,23 @@ def _exit_reconciliation(transcript: Transcript, decisions: list[str]) -> int:
         decisions.append(SUPERSEDE)
     if exit_state.all_terminal:
         decisions.append(STOP_TERMINAL)
-        return -1
-    if exit_state.rate_limit_seconds > exit_state.budget_remaining:
+        return exit_state.budget_remaining, True
+    if _rate_limited(exit_state):
         decisions.append(RATE_LIMITED)
-        return -1
-    return exit_state.budget_remaining
+        return exit_state.budget_remaining, True
+    if _status_refresh_due(
+        exit_state,
+        Checkpoint("exit", exit_state, transcript.exit_at_seconds),
+        last_status_refresh,
+    ):
+        decisions.append(STATUS_REFRESH)
+    return exit_state.budget_remaining, False
 
 
 def _success_exit(
-    transcript: Transcript, decisions: list[str]
+    transcript: Transcript,
+    decisions: list[str],
+    last_status_refresh: int | None,
 ) -> tuple[str, ...]:
     """Reconcile the live state after a successful listener exit.
 
@@ -293,6 +330,8 @@ def _success_exit(
         One recorded listener call.
     decisions : list of str
         Decisions already taken.
+    last_status_refresh : int or None
+        Time of the last status refresh before the listener exited.
 
     Returns
     -------
@@ -303,7 +342,9 @@ def _success_exit(
     exit_state = transcript.exit_state
     if exit_state is None:
         budget = _final_budget(transcript)
-        decisions.append(CONTINUE if budget > 0 else DEADLINE)
+        decisions.append(
+            CONTINUE if budget is not None and budget > 0 else DEADLINE
+        )
         return tuple(decisions)
     decisions.append(RECONCILE)
     previous = (
@@ -316,15 +357,23 @@ def _success_exit(
     if exit_state.all_terminal:
         decisions.append(STOP_TERMINAL)
         return tuple(decisions)
-    if exit_state.rate_limit_seconds > exit_state.budget_remaining:
+    if _rate_limited(exit_state):
         decisions.append(RATE_LIMITED)
         return tuple(decisions)
+    if _status_refresh_due(
+        exit_state,
+        Checkpoint("exit", exit_state, transcript.exit_at_seconds),
+        last_status_refresh,
+    ):
+        decisions.append(STATUS_REFRESH)
     decisions.append(CONTINUE if exit_state.budget_remaining > 0 else DEADLINE)
     return tuple(decisions)
 
 
 def _transport_decisions(
-    transcript: Transcript, decisions: list[str]
+    transcript: Transcript,
+    decisions: list[str],
+    last_status_refresh: int | None,
 ) -> tuple[str, ...]:
     """Append the documented outcome for the listener's exit or error.
 
@@ -334,6 +383,8 @@ def _transport_decisions(
         One recorded listener call.
     decisions : list of str
         Reconciliation decisions already taken.
+    last_status_refresh : int or None
+        Time of the last status refresh before the listener exited.
 
     Returns
     -------
@@ -348,15 +399,19 @@ def _transport_decisions(
         return tuple(decisions)
     if transcript.exit_status in (8, 124):
         decisions.append(CHECKPOINT)
-        budget = _exit_reconciliation(transcript, decisions)
-        if budget < 0:
+        budget, stopped = _exit_reconciliation(
+            transcript, decisions, last_status_refresh
+        )
+        if stopped:
             return tuple(decisions)
-        decisions.append(CONTINUE if budget > 0 else DEADLINE)
+        decisions.append(
+            CONTINUE if budget is not None and budget > 0 else DEADLINE
+        )
         return tuple(decisions)
     if transcript.exit_status != 0:
         decisions.append(TRANSPORT_ERROR)
         return tuple(decisions)
-    return _success_exit(transcript, decisions)
+    return _success_exit(transcript, decisions, last_status_refresh)
 
 
 def decide(transcript: Transcript) -> tuple[str, ...]:
@@ -376,7 +431,7 @@ def decide(transcript: Transcript) -> tuple[str, ...]:
     first = transcript.checkpoints[0].state if transcript.checkpoints else None
     if first is not None and not eligible(first):
         return (FALLBACK,)
-    decisions, terminal = _checkpoint_decisions(transcript)
+    decisions, terminal, last_status_refresh = _checkpoint_decisions(transcript)
     if terminal:
         return tuple(decisions)
-    return _transport_decisions(transcript, decisions)
+    return _transport_decisions(transcript, decisions, last_status_refresh)

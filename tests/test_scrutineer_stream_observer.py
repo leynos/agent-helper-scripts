@@ -20,11 +20,15 @@ import textwrap
 import time
 from pathlib import Path
 
+import pytest
 from scrutineer_actions_support import snippet_containing
 
 BASH = shutil.which("bash")
 if BASH is None:  # pragma: no cover - environment guard.
-    raise RuntimeError("bash is required for the stream observer tests")
+    pytest.skip(
+        "bash is required to run the stream observer tests",
+        allow_module_level=True,
+    )
 
 FAKE_GH = """\
 #!/usr/bin/env bash
@@ -47,6 +51,10 @@ case "$1 $2" in
     fi
     if [ "${FAKE_VIEW_FAIL:-0}" = 1 ]; then
       printf 'pr view failed\\n' >&2
+      exit 1
+    fi
+    if [ "${FAKE_VIEW_RATE_LIMIT:-0}" = 1 ]; then
+      printf 'HTTP 403: API rate limit exceeded.\\n' >&2
       exit 1
     fi
     if [ "${FAKE_VIEW_STALL:-0}" = 1 ]; then
@@ -106,6 +114,7 @@ case "$1 $2" in
 "statusCheckRollup":%s}\\n' "$head" "$rollup"
     ;;
   "pr checks")
+    : > "$FAKE_DIR/checks-called"
     if [ "${FAKE_CHECKS_STALL:-0}" = 1 ]; then
       sleep 30 &
       sleeper=$!
@@ -170,6 +179,7 @@ class ObserverOptions:
     status_context_expected: bool = False
     head_change: bool = False
     view_fail: bool = False
+    view_rate_limit: bool = False
     view_stall: bool = False
     view_delay: int = 0
     checks_stall: bool = False
@@ -229,6 +239,7 @@ def _environment(
             ),
             "FAKE_HEAD_CHANGE": "1" if options.head_change else "0",
             "FAKE_VIEW_FAIL": "1" if options.view_fail else "0",
+            "FAKE_VIEW_RATE_LIMIT": "1" if options.view_rate_limit else "0",
             "FAKE_VIEW_STALL": "1" if options.view_stall else "0",
             "FAKE_VIEW_DELAY": str(options.view_delay),
             "FAKE_CHECKS_STALL": "1" if options.checks_stall else "0",
@@ -469,6 +480,19 @@ def test_failed_pr_read_records_observation_error(tmp_path: Path) -> None:
     )
 
     _assert_stop(tmp_path, outcome, reason="observation-error")
+
+
+def test_rate_limited_view_skips_the_checks_read(tmp_path: Path) -> None:
+    """A rate-limited PR read is recorded before any second request."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(notice="Listening for events.", view_rate_limit=True),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="observation-error")
+    call = _latest_call(outcome.bundle)
+    assert (call / "reconcile-0.rate-limited").is_file()
+    assert not (tmp_path / "checks-called").exists()
 
 
 def test_stalled_reconciliation_is_bounded(tmp_path: Path) -> None:

@@ -165,6 +165,7 @@ def test_one_successful_suite_leaves_other_pending_checks_pending() -> None:
             _attach(_state(checks=(pending,))),
             _event(_state(checks=(pending, _check()))),
         ),
+        exit_budget_remaining=300,
     )
 
     assert decide(transcript) == (RECONCILE, RECONCILE, CONTINUE)
@@ -295,6 +296,7 @@ _TRANSCRIPT_CASES = (
                 _event(_STATUS_STATE, at_seconds=0),
                 _event(_STATUS_STATE, at_seconds=1),
             ),
+            exit_budget_remaining=300,
         ),
         (RECONCILE, STATUS_REFRESH, RECONCILE, CONTINUE),
         id="commit-status-interval",
@@ -305,6 +307,7 @@ _TRANSCRIPT_CASES = (
                 _event(_STATUS_STATE, at_seconds=0),
                 _event(_STATUS_STATE, at_seconds=60),
             ),
+            exit_budget_remaining=300,
         ),
         (RECONCILE, STATUS_REFRESH, RECONCILE, STATUS_REFRESH, CONTINUE),
         id="commit-status-resume",
@@ -316,9 +319,50 @@ _TRANSCRIPT_CASES = (
                     _state(checks=(_check(),), commit_status_pending=True)
                 ),
             ),
+            exit_budget_remaining=300,
         ),
-        (RECONCILE, STOP_TERMINAL),
-        id="terminal-before-status-refresh",
+        (RECONCILE, STATUS_REFRESH, CONTINUE),
+        id="pending-commit-status-keeps-wait-open",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_STATUS_STATE, at_seconds=0),),
+            exit_status=8,
+            exit_state=_STATUS_STATE,
+            exit_at_seconds=59,
+            exit_budget_remaining=300,
+        ),
+        (RECONCILE, STATUS_REFRESH, CHECKPOINT, RECONCILE, CONTINUE),
+        id="exit-status-refresh-not-due-at-59",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_STATUS_STATE, at_seconds=0),),
+            exit_status=8,
+            exit_state=_STATUS_STATE,
+            exit_at_seconds=60,
+            exit_budget_remaining=300,
+        ),
+        (RECONCILE, STATUS_REFRESH, CHECKPOINT, RECONCILE, STATUS_REFRESH,
+         CONTINUE),
+        id="exit-status-refresh-due-at-60",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state(budget_remaining=10)),),
+            exit_status=8,
+            exit_budget_remaining=-1,
+        ),
+        (RECONCILE, CHECKPOINT, DEADLINE),
+        id="negative-exit-budget-records-deadline",
+    ),
+    pytest.param(
+        Transcript(
+            checkpoints=(_event(_state(budget_remaining=10)),),
+            exit_status=8,
+        ),
+        (RECONCILE, CHECKPOINT, DEADLINE),
+        id="missing-exit-budget-is-not-a-continuation",
     ),
     pytest.param(
         Transcript(
@@ -354,6 +398,24 @@ def test_recorded_transcript_decisions(
 ) -> None:
     """Each recorded transcript produces its documented decision sequence."""
     assert decide(transcript) == expected
+
+
+def test_every_observed_decision_has_a_citation() -> None:
+    """Every decision in the rehearsals must cite a manifest sentence."""
+    observed = {
+        decision
+        for case in _TRANSCRIPT_CASES
+        for decision in case.values[1]
+    }
+    observed.update(
+        decision
+        for case in _TRANSCRIPT_CASES
+        for decision in decide(case.values[0])
+    )
+
+    assert observed <= set(DECISION_CITATIONS), (
+        f"uncited decisions: {sorted(observed - set(DECISION_CITATIONS))}"
+    )
 
 
 def test_changed_head_stops_when_the_new_candidate_is_terminal() -> None:
@@ -404,6 +466,7 @@ def test_commit_status_not_in_the_stream_gets_a_bounded_refresh() -> None:
                 )
             ),
         ),
+        exit_budget_remaining=300,
     )
 
     assert decide(transcript) == (RECONCILE, STATUS_REFRESH, CONTINUE)
@@ -454,6 +517,7 @@ def test_empty_check_set_is_not_terminal() -> None:
     transcript = Transcript(
         checkpoints=(_event(_state(checks=())),),
         exit_status=8,
+        exit_budget_remaining=300,
     )
 
     assert decide(transcript) == (RECONCILE, CHECKPOINT, CONTINUE)

@@ -115,9 +115,17 @@ _ELIGIBLE_TRANSCRIPTS = st.builds(
 )
 
 
+def _rate_limited(state: LiveState) -> bool:
+    """Return whether a positive backoff outlasts the remaining budget."""
+    return (
+        state.rate_limit_seconds > 0
+        and state.rate_limit_seconds > state.budget_remaining
+    )
+
+
 def _stopped_here(state: LiveState) -> bool:
     """Return whether this checkpoint ends the wait."""
-    return state.all_terminal or state.rate_limit_seconds > state.budget_remaining
+    return state.all_terminal or _rate_limited(state)
 
 
 def _changed_before_stop(transcript: Transcript) -> bool:
@@ -156,7 +164,7 @@ def test_terminal_observation_ends_the_wait(transcript: Transcript) -> None:
         if state.all_terminal:
             assert decide(transcript)[-1] == STOP_TERMINAL
             return
-        if state.rate_limit_seconds > state.budget_remaining:
+        if _rate_limited(state):
             return
 
 
@@ -168,7 +176,7 @@ def test_rate_limit_ends_the_wait(transcript: Transcript) -> None:
         state = checkpoint.state
         if state.all_terminal:
             return
-        if state.rate_limit_seconds > state.budget_remaining:
+        if _rate_limited(state):
             assert decide(transcript)[-1] == RATE_LIMITED
             return
 

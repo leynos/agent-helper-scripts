@@ -685,8 +685,11 @@ agent_tools_subagents:
       - Before dispatching either GitHub PR review or GitHub Actions
         monitoring, initialize one private, uniquely named evidence bundle
         under `/tmp` with `umask 077` and `mktemp -d`, then set
-        `bundle_dir` to that directory and retain the bundle for every
-        requested monitoring flow. Do not
+        `bundle_dir` to that directory, record that root as
+        `assignment_bundle_dir`, and retain the bundle for every
+        requested monitoring flow. The shared `status-check.*` scheduling,
+        backoff, and block state lives in `assignment_bundle_dir` so it
+        survives a switch to a per-run evidence directory. Do not
         reinitialize or overwrite it when Actions monitoring is also
         requested; Actions may create per-run, per-attempt subdirectories
         inside it.
@@ -1054,7 +1057,14 @@ agent_tools_subagents:
             fi
           fi
           checks_status=0
-          if [ "$checks_timeout" -gt 0 ]; then
+          if [ "$view_status" -ne 0 ] \
+            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              "$call_dir/reconcile-$checkpoint.stderr" 2>/dev/null; then
+            checks_status=125
+            : > "$call_dir/reconcile-$checkpoint.tsv"
+            printf 'rate limited on pr view\n' \
+              > "$call_dir/reconcile-$checkpoint.rate-limited"
+          elif [ "$checks_timeout" -gt 0 ]; then
             timeout "${checks_timeout}s" \
               gh pr checks "$pr_number" --repo "$repo" \
                 > "$call_dir/reconcile-$checkpoint.tsv" \
@@ -1127,6 +1137,9 @@ agent_tools_subagents:
             || [ "$live_base" != "$expected_base" ]; then
             stop_reason=superseded
             return 1
+          fi
+          if [ "${checks_status:-0}" -eq 8 ]; then
+            return 0
           fi
           if all_terminal; then
             stop_reason=terminal
@@ -1205,7 +1218,11 @@ agent_tools_subagents:
         failed or timed-out PR read records `observation-error`; so does a
         `gh pr checks` exit other than `0`, `1`, `8`, or `124`, or a rate-limit
         response named on its standard error. A `124` is the bounded read
-        itself, not a transport failure. A changed head or base records
+        itself, not a transport failure. A rate-limited `gh pr view` skips the
+        `gh pr checks` request for that checkpoint and records the failure
+        before any further read. A `gh pr checks` exit `8` prevents `terminal`
+        at that checkpoint until the next complete rollup read, because a rerun
+        can start between the two reads. A changed head or base records
         `superseded`; neither is a terminal stop. Each read is
         bounded by `reconcile_timeout_seconds` and the remaining call
         deadline, and `wait "$listen_pid" || stream_status=$?` preserves the
@@ -1286,11 +1303,12 @@ agent_tools_subagents:
         status_checkpoint_seconds=${status_checkpoint_seconds:-60}
         reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
         expected_checks_file=${expected_checks_file:-$bundle_dir/expected-checks.txt}
-        status_last_file="$bundle_dir/status-check.last"
-        status_due_file="$bundle_dir/status-check.due"
-        status_backoff_file="$bundle_dir/status-check.backoff"
-        status_blocked_file="$bundle_dir/status-check.blocked"
-        status_deferred_file="$bundle_dir/status-check.deferred"
+        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        status_last_file="$status_state_dir/status-check.last"
+        status_due_file="$status_state_dir/status-check.due"
+        status_backoff_file="$status_state_dir/status-check.backoff"
+        status_blocked_file="$status_state_dir/status-check.blocked"
+        status_deferred_file="$status_state_dir/status-check.deferred"
         status_only_stop=deadline
         status_only_seconds=$(( deadline_epoch - status_only_start ))
         if [ "$status_only_seconds" -gt "$execution_allowance_seconds" ]; then
@@ -1514,8 +1532,9 @@ agent_tools_subagents:
       - Within the evidence bundle established before monitoring dispatch,
         create a separate `run-<id>-attempt-<n>` subdirectory for each run
         and attempt. Set `bundle_dir` to that subdirectory while collecting
-        that run's evidence. Never overwrite an earlier attempt or another
-        observer's evidence.
+        that run's evidence, and keep `status_state_dir` pointed at
+        `assignment_bundle_dir` for scheduling and backoff. Never overwrite an
+        earlier attempt or another observer's evidence.
       - In the polling fallback, watch each selected run with `gh run watch`,
         using a modest refresh interval and the assignment's time budget.
         `gh run watch` blocks until
@@ -1545,11 +1564,12 @@ agent_tools_subagents:
         call_deadline=$(( fallback_start + call_seconds ))
         watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
         call_tag=$(basename "$watch_call")
-        status_last_file="$bundle_dir/status-check.last"
-        status_due_file="$bundle_dir/status-check.due"
-        status_backoff_file="$bundle_dir/status-check.backoff"
-        status_blocked_file="$bundle_dir/status-check.blocked"
-        status_deferred_file="$bundle_dir/status-check.deferred"
+        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        status_last_file="$status_state_dir/status-check.last"
+        status_due_file="$status_state_dir/status-check.due"
+        status_backoff_file="$status_state_dir/status-check.backoff"
+        status_blocked_file="$status_state_dir/status-check.blocked"
+        status_deferred_file="$status_state_dir/status-check.deferred"
         refresh_status() {
           [ -n "${pr_number:-}" ] || return 0
           if [ -f "$status_blocked_file" ]; then
@@ -1712,7 +1732,7 @@ agent_tools_subagents:
 
         ```bash
         view_status=0
-        deferred_file="$bundle_dir/status-check.deferred"
+        deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
         if [ -f "$deferred_file" ]; then
           {
             printf 'snapshot deferred: '
@@ -1737,7 +1757,7 @@ agent_tools_subagents:
         ```bash
         recheck_status=0
         latest_attempt=""
-        deferred_file="$bundle_dir/status-check.deferred"
+        deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
         if [ -f "$deferred_file" ]; then
           {
             printf 'recheck deferred: '
@@ -1791,7 +1811,7 @@ agent_tools_subagents:
 
         ```bash
         logs_status=0
-        deferred_file="$bundle_dir/status-check.deferred"
+        deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
         run_status=$(jq -r '.status // "unknown"' "$bundle_dir/run.json" \
           2>/dev/null) || run_status=unknown
         run_conclusion=$(jq -r '.conclusion // "unknown"' \

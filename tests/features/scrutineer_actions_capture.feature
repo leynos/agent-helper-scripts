@@ -143,6 +143,7 @@ Feature: Scrutineer captures GitHub Actions evidence
   Scenario: A listener timeout is recorded as an observation checkpoint
     Given the checks are still pending
     And the stream listener exits with status 8
+    And the listener emits no events
     When the stream wait procedure runs with 300 seconds of budget remaining
     Then the stream listener status is recorded as 8
     And the stream stop reason is none

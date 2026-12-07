@@ -152,7 +152,14 @@ reconcile() {
     fi
   fi
   checks_status=0
-  if [ "$checks_timeout" -gt 0 ]; then
+  if [ "$view_status" -ne 0 ] \
+    && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+      "$call_dir/reconcile-$checkpoint.stderr" 2>/dev/null; then
+    checks_status=125
+    : > "$call_dir/reconcile-$checkpoint.tsv"
+    printf 'rate limited on pr view\n' \
+      > "$call_dir/reconcile-$checkpoint.rate-limited"
+  elif [ "$checks_timeout" -gt 0 ]; then
     timeout "${checks_timeout}s" \
       gh pr checks "$pr_number" --repo "$repo" \
         > "$call_dir/reconcile-$checkpoint.tsv" \
@@ -225,6 +232,9 @@ checkpoint_cycle() {
     || [ "$live_base" != "$expected_base" ]; then
     stop_reason=superseded
     return 1
+  fi
+  if [ "${checks_status:-0}" -eq 8 ]; then
+    return 0
   fi
   if all_terminal; then
     stop_reason=terminal
@@ -304,7 +314,10 @@ must appear before the set can be terminal. Each read is bounded by
 timed-out `gh pr view` records `observation-error`, as does a `gh pr checks`
 exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
 standard error. A `124` is the bounded read itself, not a transport failure. A
-changed head or base records `superseded`, never `terminal`.
+rate-limited `gh pr view` skips the `gh pr checks` request for that checkpoint.
+A `gh pr checks` exit `8` keeps the wait open until the next complete rollup
+read, because a rerun can start between the two reads. A changed head or base
+records `superseded`, never `terminal`.
 
 The observer polls only local log files between GitHub reads; the independent
 status checkpoint is the only periodic API read. Each call writes its own

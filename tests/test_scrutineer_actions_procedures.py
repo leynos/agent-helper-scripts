@@ -150,6 +150,12 @@ def _stream_exit(capture: dict[str, typ.Any], status: int) -> None:
     capture["options"]["event_exit"] = status
 
 
+@given("the listener emits no events")
+def _no_suite_events(capture: dict[str, typ.Any]) -> None:
+    """The listener times out without receiving a suite event."""
+    capture["options"]["event_events"] = ()
+
+
 @given(parsers.parse("the stream listener attaches {count:d} times"))
 def _stream_attaches(capture: dict[str, typ.Any], count: int) -> None:
     """Emit the attach notice once per attachment, including reconnects."""
@@ -311,7 +317,7 @@ def _run_stream_procedure(capture: dict[str, typ.Any], budget: int) -> None:
             if allowance is None
             else f"execution_allowance_seconds={allowance}\n"
         )
-        run_script(
+        completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
             + _stream_procedure(),
@@ -319,6 +325,7 @@ def _run_stream_procedure(capture: dict[str, typ.Any], budget: int) -> None:
             environment=environment,
         )
         capture["journal"] = list(mox.journal)
+    assert completed.returncode == 0, completed.stderr
     call_dir = Path(
         (bundle_dir / "stream-latest").read_text(encoding="utf-8").strip()
     )
@@ -422,8 +429,12 @@ def _assert_watch_records(capture: dict[str, typ.Any]) -> None:
 def _assert_no_status_checkpoint(capture: dict[str, typ.Any]) -> None:
     """The fallback skips the status refresh once the deadline has expired."""
     bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    double = typ.cast(GhDouble, capture["double"])
 
     assert not list(bundle_dir.glob("status-check-*.tsv"))
+    assert double.calls("pr", "checks") == [], (
+        "an expired fallback must not call gh pr checks"
+    )
 
 
 @then("the second status checkpoint is pass")
@@ -580,13 +591,17 @@ def _assert_bounded(capture: dict[str, typ.Any]) -> None:
 
 @then("the fallback call finishes before the status read would have")
 def _assert_status_read_bounded(capture: dict[str, typ.Any]) -> None:
-    """A stalled status read is stopped by the fallback call deadline."""
+    """A stalled status read is stopped by the configured reconciliation cap."""
     elapsed = typ.cast("float", capture["elapsed"])
     delay = typ.cast("float", capture["options"]["pr_checks_delay"])
+    reconcile = typ.cast("int", capture["reconcile_timeout_seconds"])
+    checkpoint = typ.cast("int", capture.get("status_checkpoint_seconds", 0))
+    bound = reconcile + checkpoint + 5
 
-    assert elapsed < delay, (
-        "the status refresh must be bounded by the fallback call deadline, but "
-        f"the procedures took {elapsed:.1f}s against a {delay:.0f}s read"
+    assert elapsed < bound, (
+        "the status refresh must be bounded by the configured reconciliation "
+        f"timeout, but the procedures took {elapsed:.1f}s against a "
+        f"{bound}s bound (the read would have stalled {delay:.0f}s)"
     )
 
 
