@@ -804,7 +804,7 @@ def test_get_python_tooling_reports_a_cli_missing_after_restore(
 def _populate_sequence_checkout(checkout: Path) -> None:
     """Populate and commit a real Git checkout with the home installer inputs."""
     subprocess.run(  # noqa: S603 - fixed git argv, no shell.
-        ["git", "init", "--quiet", str(checkout)],
+        ["git", "init", "--quiet", "--initial-branch=main", str(checkout)],
         check=True,
         capture_output=True,
     )
