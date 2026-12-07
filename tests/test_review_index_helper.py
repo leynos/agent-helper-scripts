@@ -527,6 +527,8 @@ def test_confirmation_state_pending_wins_over_a_stray_candidate() -> None:
         (review_index.PENDING, review_index.PENDING),
         (f"pending: {REQUEST}", review_index.PENDING),
         ("", review_index.UNAVAILABLE),
+        (f"{CONFIRMATION} (not confirmed)", review_index.UNAVAILABLE),
+        ("http-not-a-url", review_index.UNAVAILABLE),
     ):
         finding = review_index.Finding(
             SOURCE,
@@ -906,6 +908,53 @@ def test_handoff_preserves_earlier_evidence_when_the_index_changes(
     assert finding["github_confirmation"] == CONFIRMATION
 
 
+@pytest.mark.parametrize(
+    "confirmation",
+    [f"{CONFIRMATION} (not confirmed)", "http-not-a-url"],
+    ids=["suffixed", "malformed"],
+)
+def test_cli_rejects_an_unsupported_response_url(
+    tmp_path: Path, confirmation: str
+) -> None:
+    """A confirmation that is not a response URL is rejected."""
+    findings_path = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": confirmation,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            }
+        ],
+    )
+    done = _run_helper(
+        "confirmation",
+        "--base",
+        BASE,
+        "--head",
+        HEAD,
+        str(findings_path),
+    )
+    assert done.returncode == 2
+    assert "not a supported response URL" in done.stderr
+
+
+def test_merge_reports_duplicate_supplied_identities() -> None:
+    """Two supplied records for one identity are reconciled with a conflict."""
+    index = _index(7, rows=(_row(),))
+    github = (
+        review_index.Finding(SOURCE, evidence="one"),
+        review_index.Finding(SOURCE, evidence="two"),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    assert len(ledger.findings) == 1
+    assert any(
+        "duplicate supplied finding identity" in conflict
+        for conflict in ledger.conflicts
+    )
+
+
 def test_handoff_reports_competing_supplied_confirmations(
     tmp_path: Path,
 ) -> None:
@@ -940,10 +989,24 @@ def test_handoff_reports_competing_supplied_confirmations(
     result = json.loads(done.stdout)
     finding = result["findings"][0]
     assert finding["github_confirmation"] == f"{CONFIRMATION}-new"
-    assert any(
-        "competing supplied confirmations" in conflict
+    conflict = next(
+        conflict
         for conflict in result["conflicts"]
+        if "competing supplied confirmations" in conflict
     )
+    assert BASE in conflict
+    assert OTHER_BASE in conflict
+    handoff_path = _write(tmp_path, "handoff.json", result)
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff_path),
+        str(pages_path),
+    )
+    assert second.returncode == 0, second.stderr
+    assert json.loads(second.stdout) == result
 
 
 @pytest.mark.parametrize(

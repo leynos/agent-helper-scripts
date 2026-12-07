@@ -55,6 +55,7 @@ _SOURCE_LINK = re.compile(
     r"^\[(?P<text>[^\]]*)\]\((?P<url>https?://[^)\s]+)\)\s*(?P<label>.*)$"
 )
 _REQUEST_URL = re.compile(r"https?://[^)\s]+")
+_RESPONSE_URL = re.compile(r"https?://[^\s()<>]+")
 
 
 @dataclass(frozen=True)
@@ -369,11 +370,18 @@ def _confirmation_state_text(text: str) -> str | None:
     return None
 
 
+def _candidate_text(candidate: Candidate | None) -> str:
+    """Return a readable candidate suffix for a conflict message."""
+    if candidate is None:
+        return "without a candidate"
+    return f"for {candidate.base}..{candidate.head}"
+
+
 def _bound(finding: Finding) -> bool:
     """Return whether a finding carries a supported response and candidate."""
     return (
         finding.confirmed_candidate is not None
-        and finding.confirmation.startswith("http")
+        and _RESPONSE_URL.fullmatch(finding.confirmation) is not None
     )
 
 
@@ -405,7 +413,15 @@ def merge_findings(
     rows = {finding.key: finding for finding in index_findings}
     merged: list[Finding] = []
     conflicts: list[str] = []
+    seen: set[tuple[str, str]] = set()
     for finding in github_findings:
+        if finding.key in seen:
+            conflicts.append(
+                f"{finding.source} {finding.label}: duplicate supplied"
+                " finding identity"
+            )
+            continue
+        seen.add(finding.key)
         row = rows.pop(finding.key, None)
         if row is None:
             merged.append(finding)
@@ -429,8 +445,10 @@ def merge_findings(
         ):
             conflicts.append(
                 f"{finding.source} {finding.label}: competing supplied"
-                f" confirmations {finding.github_confirmation} and"
+                f" confirmations {finding.github_confirmation}"
+                f" {_candidate_text(finding.github_confirmed_candidate)} and"
                 f" {supplied_confirmation}"
+                f" {_candidate_text(supplied_candidate)}"
             )
         github_evidence = "; ".join(
             dict.fromkeys(
@@ -470,6 +488,7 @@ def rebuild_ledger(
     drafts: Iterable[Draft],
     local_evidence: Iterable[LocalEvidence],
     github_findings: Iterable[Finding] = (),
+    prior_conflicts: Iterable[str] = (),
 ) -> RecoveredLedger:
     """Rebuild the local ledger from a selected index and retained records.
 
@@ -489,6 +508,8 @@ def rebuild_ledger(
     github_findings : Iterable[Finding], optional
         Findings read from GitHub that may not yet appear in the index.
         Defaults to none.
+    prior_conflicts : Iterable[str], optional
+        Conflict records carried by a handoff document. Defaults to none.
 
     Returns
     -------
@@ -521,7 +542,7 @@ def rebuild_ledger(
             draft for draft in drafts if draft.published_url is None
         ),
         evidence=tuple(local_evidence),
-        conflicts=conflicts,
+        conflicts=tuple(prior_conflicts) + conflicts,
     )
 
 
@@ -546,7 +567,7 @@ def confirmation_state(finding: Finding, candidate: Candidate) -> str:
     state = _confirmation_state_text(finding.confirmation)
     if state is not None:
         return state
-    if not finding.confirmation.startswith("http"):
+    if _RESPONSE_URL.fullmatch(finding.confirmation) is None:
         return UNAVAILABLE
     if finding.confirmed_candidate is None:
         return UNAVAILABLE
@@ -640,6 +661,24 @@ def _evidence(payload: object) -> tuple[LocalEvidence, ...]:
     return tuple(evidence)
 
 
+def _conflicts(payload: object) -> tuple[str, ...]:
+    """Return any prior conflict records carried by a handoff document.
+
+    Raises
+    ------
+    ValueError
+        Raised when the conflicts field is not a list of strings.
+    """
+    if not isinstance(payload, dict):
+        return ()
+    raw = payload.get("conflicts", [])
+    if not isinstance(raw, list) or not all(
+        isinstance(item, str) for item in raw
+    ):
+        raise ValueError("conflicts is not a JSON list of strings")
+    return tuple(raw)
+
+
 def _findings(payload: object) -> tuple[Finding, ...]:
     """Convert a recovered-ledger JSON result into findings.
 
@@ -693,7 +732,21 @@ def _findings(payload: object) -> tuple[Finding, ...]:
             raise ValueError(
                 "contradictory confirmation state and candidate"
             )
+        if (
+            confirmation
+            and _confirmation_state_text(confirmation) is None
+            and _RESPONSE_URL.fullmatch(confirmation) is None
+        ):
+            raise ValueError("confirmation is not a supported response URL")
         github_confirmation = str(item.get("github_confirmation", ""))
+        if (
+            github_confirmation
+            and _confirmation_state_text(github_confirmation) is None
+            and _RESPONSE_URL.fullmatch(github_confirmation) is None
+        ):
+            raise ValueError(
+                "supplied confirmation is not a supported response URL"
+            )
         if (
             _confirmation_state_text(github_confirmation) is not None
             and supplied_candidate is not None
@@ -835,13 +888,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             if arguments.evidence
             else ()
         )
-        github_findings = (
-            _findings(_read_json(arguments.github_findings))
+        github_payload = (
+            _read_json(arguments.github_findings)
             if arguments.github_findings
+            else None
+        )
+        github_findings = (
+            _findings(github_payload)
+            if github_payload is not None
+            else ()
+        )
+        prior_conflicts = (
+            _conflicts(github_payload)
+            if github_payload is not None
             else ()
         )
         ledger = rebuild_ledger(
-            lookup, drafts, evidence, github_findings
+            lookup,
+            drafts,
+            evidence,
+            github_findings,
+            prior_conflicts,
         )
         payload = _ledger_payload(ledger)
         payload["lookup"] = _lookup_payload(lookup)
