@@ -149,6 +149,15 @@ Feature: Scrutineer captures GitHub Actions evidence
     And the stream stop reason is none
     And the stream listener attach notice is preserved
 
+  Scenario: A listener timeout re-reads live state
+    Given the checks are still pending
+    And the stream listener exits with status 8
+    And the checks become terminal after the listener exits
+    When the stream wait procedure runs with 300 seconds of budget remaining
+    Then the stream listener status is recorded as 8
+    And the stream stop reason is terminal
+    And a post-exit reconciliation is recorded
+
   Scenario: The execution allowance bounds the listener
     Given the checks are still pending
     And the execution allowance is 60 seconds

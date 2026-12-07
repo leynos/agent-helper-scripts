@@ -21,12 +21,13 @@ import time
 from pathlib import Path
 
 import pytest
-from scrutineer_actions_support import snippet_containing
+from scrutineer_actions_support import MISSING_PREREQUISITES, snippet_containing
 
 BASH = shutil.which("bash")
-if BASH is None:  # pragma: no cover - environment guard.
+if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
     pytest.skip(
-        "bash is required to run the stream observer tests",
+        f"{', '.join(MISSING_PREREQUISITES)} are required to run the stream "
+        "observer tests",
         allow_module_level=True,
     )
 

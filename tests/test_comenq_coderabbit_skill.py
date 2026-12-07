@@ -145,7 +145,8 @@ def validate_skill_contract(skill: str, failure_modes: str, evidence: str) -> No
     for example in QUEUE_EXAMPLES:
         assert example in skill, f"the skill must document `{example}`"
 
-    assert CI_WAIT_LINK in skill, (
+    link_targets = re.findall(r"\]\(([^)]+)\)", skill)
+    assert CI_WAIT_LINK in link_targets, (
         "the skill must link the CI wait to the canonical pr-babysitting "
         "procedure instead of restating a transport"
     )

@@ -298,8 +298,10 @@ The bounded `gh run watch` fallback remains for standalone Actions runs,
 exact-commit or post-merge jobs, older CLIs, non-github.com hosts, accounts
 without preview access, runtimes that cannot run the joined observer loop, and
 commit statuses the stream does not carry. Refresh the skills with
-`install-skills` to pick up the change; no installer, review-policy, or
-readiness-model change is required.
+`install-skills`, and refresh the provider-native Scrutineer definition through
+the downstream `agent_tools` role procedure described above; `install-skills`
+alone leaves an existing definition unchanged. No installer code,
+review-policy, or readiness-model change is required.
 
 ## Repository scratch sidecars
 

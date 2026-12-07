@@ -1357,8 +1357,11 @@ status checkpoint, and stops the listener intentionally once every applicable
 check is terminal. Each read is bounded by `reconcile_timeout_seconds` and the
 remaining call deadline. The terminal test reads the complete
 `statusCheckRollup` from `gh pr view`, not the deduplicated `gh pr checks`
-view, and requires every name in `expected-checks.txt` to appear; a failed read
-is `observation-error`, and a changed head or base is `superseded`, not a check
+view, and requires every entry in `expected-checks.txt` to appear. An entry is
+either a check name or context, matched against any provider, or
+`workflow::name`, which requires a row from that workflow or provider; the
+two-provider form is how duplicate names are kept distinct. A failed read is
+`observation-error`, and a changed head or base is `superseded`, not a check
 verdict. Each call writes to its own `stream-call-*` directory and points
 `stream-latest` at it, so bounded retries preserve earlier evidence. A runtime
 that cannot run the joined observer loop does not qualify for the stream path.

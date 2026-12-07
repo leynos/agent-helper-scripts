@@ -9,6 +9,7 @@ transport outcome cannot manufacture a check verdict.
 
 from __future__ import annotations
 
+import dataclasses as dc
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -98,6 +99,16 @@ _ELIGIBLE_CHECKPOINTS = st.builds(
     state=_ELIGIBLE_LIVE_STATES,
     at_seconds=st.integers(min_value=0, max_value=300),
 )
+def _anchor_initial(transcript: Transcript) -> Transcript:
+    """Bind the initial candidate to the first observed checkpoint."""
+    if not transcript.checkpoints:
+        return transcript
+    first = transcript.checkpoints[0].state
+    return dc.replace(
+        transcript, initial_head=first.head, initial_base=first.base
+    )
+
+
 _ELIGIBLE_TRANSCRIPTS = st.builds(
     Transcript,
     checkpoints=st.lists(
@@ -139,7 +150,11 @@ def _changed_before_stop(transcript: Transcript) -> bool:
         if _stopped_here(state):
             return False
         expected_head, expected_base = state.head, state.base
-    if transcript.exit_status in (0, 8, 124) and transcript.exit_state is not None:
+    if (
+        transcript.error is None
+        and transcript.exit_status in (0, 8, 124)
+        and transcript.exit_state is not None
+    ):
         return (transcript.exit_state.head, transcript.exit_state.base) != (
             expected_head,
             expected_base,

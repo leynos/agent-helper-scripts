@@ -25,6 +25,8 @@ CONTINUE = "continue"
 CHECKPOINT = "checkpoint"
 #: The assignment budget expired without terminal evidence.
 DEADLINE = "deadline"
+#: No exit-time budget was recorded, so expiry is not established.
+BUDGET_UNKNOWN = "budget-unknown"
 #: The head or base moved, so earlier eligibility is superseded.
 SUPERSEDE = "supersede"
 #: The stream does not apply, so bounded polling is required.
@@ -344,9 +346,10 @@ def _success_exit(
     exit_state = transcript.exit_state
     if exit_state is None:
         budget = _final_budget(transcript)
-        decisions.append(
-            CONTINUE if budget is not None and budget > 0 else DEADLINE
-        )
+        if budget is None:
+            decisions.append(BUDGET_UNKNOWN)
+        else:
+            decisions.append(CONTINUE if budget > 0 else DEADLINE)
         return tuple(decisions)
     decisions.append(RECONCILE)
     previous = (
@@ -407,9 +410,10 @@ def _transport_decisions(
         )
         if stopped:
             return tuple(decisions)
-        decisions.append(
-            CONTINUE if budget is not None and budget > 0 else DEADLINE
-        )
+        if budget is None:
+            decisions.append(BUDGET_UNKNOWN)
+        else:
+            decisions.append(CONTINUE if budget > 0 else DEADLINE)
         return tuple(decisions)
     if transcript.exit_status != 0:
         decisions.append(TRANSPORT_ERROR)

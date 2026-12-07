@@ -23,6 +23,7 @@ from scrutineer_actions_support import (
     CHECK_SUITE_EVENT,
     MISSING_PREREQUISITES,
     PENDING_ROLLUP,
+    TERMINAL_ROLLUP,
     Assignment,
     GhDouble,
     GhDoubleOptions,
@@ -154,6 +155,14 @@ def _stream_exit(capture: dict[str, typ.Any], status: int) -> None:
 def _no_suite_events(capture: dict[str, typ.Any]) -> None:
     """The listener times out without receiving a suite event."""
     capture["options"]["event_events"] = ()
+
+
+@given("the checks become terminal after the listener exits")
+def _terminal_after_exit(capture: dict[str, typ.Any]) -> None:
+    """Serve a terminal rollup to the post-exit reconciliation."""
+    capture["options"]["status_check_rollup"] = TERMINAL_ROLLUP
+    capture["options"]["pr_checks"] = "CI\tpass\t1s\t\t\n"
+    capture["options"]["pr_checks_exit"] = 0
 
 
 @given(parsers.parse("the stream listener attaches {count:d} times"))
@@ -623,6 +632,12 @@ def _assert_stream_status(capture: dict[str, typ.Any], status: int) -> None:
     )
 
 
+@then("the stream stop reason is terminal")
+def _assert_stream_terminal(capture: dict[str, typ.Any]) -> None:
+    """A terminal live observation stops the listener deliberately."""
+    assert capture["stop_reason"] == "terminal", capture["stop_reason"]
+
+
 @then("the stream stop reason is none")
 def _assert_stop_reason_none(capture: dict[str, typ.Any]) -> None:
     """A timeout or an observed listener exit leaves no terminal stop reason."""
@@ -633,6 +648,15 @@ def _assert_stop_reason_none(capture: dict[str, typ.Any]) -> None:
 def _assert_stop_reason_deadline(capture: dict[str, typ.Any]) -> None:
     """An exhausted observation budget is recorded as the deadline."""
     assert capture["stop_reason"] == "deadline", capture["stop_reason"]
+
+
+@then("a post-exit reconciliation is recorded")
+def _assert_post_exit_reconcile(capture: dict[str, typ.Any]) -> None:
+    """The listener exit is followed by a live reconciliation read."""
+    call_dir = typ.cast("Path", capture["call_dir"])
+    reconciles = sorted(call_dir.glob("reconcile-*.json"))
+
+    assert reconciles, "the listener exit must trigger a live reconciliation"
 
 
 @then(parsers.parse("the listener timeout is bounded by {seconds:d} seconds"))

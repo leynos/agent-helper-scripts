@@ -477,13 +477,9 @@ else
     "$stderr_log" 2>/dev/null; then
     record_rate_limit "$stderr_log"
   fi
-  if [ "$stop_reason" = none ]; then
-    stderr_lines=$(wc -l < "$stderr_log") || stderr_lines=0
-    stdout_lines=$(wc -l < "$stdout_log") || stdout_lines=0
-    if [ "$stderr_lines" -gt "$seen_stderr" ] \
-      || [ "$stdout_lines" -gt "$seen_stdout" ]; then
-      if checkpoint_cycle; then :; fi
-    fi
+  if [ "$stop_reason" = none ] \
+    && { [ "$stream_status" -eq 0 ] || [ "$stream_status" -eq 8 ]; }; then
+    if checkpoint_cycle; then :; fi
   fi
 fi
 printf '%s %s %s\n' "$stop_reason" "$stream_status" "$(date +%s)" \
@@ -597,15 +593,18 @@ request is made until the backoff expires or a reset is available. Those
 deferred reads record `view.deferred`, `recheck.deferred`, or
 `failed-log.deferred` and leave the evidence incomplete. A post-watcher refresh
 runs only when the watcher did not time out and the status checkpoint has
-elapsed again. If all work is terminal, stop rather than restarting the
-watcher. Each call writes its own `watch-call-*` directory, so a later
-checkpoint cannot overwrite an earlier watcher log or bound. Read those
-statuses no more often than every 60 seconds while pending, and use the same
-observation budget. For mixed checks, keep suite events for the covered CI and
-give the uncovered commit statuses their own bounded refresh checkpoints.
-Respect `Retry-After` and rate-limit reset; do not switch transports to bypass
-backoff. If the wait extends past the deadline, record incomplete evidence
-rather than a pass.
+elapsed again. A watcher that reaches the status checkpoint returns `124` and
+the refresh is deferred to the start of the next call, before the next watcher.
+If all work is terminal, stop rather than restarting the watcher. Each call
+writes its own `watch-call-*` directory, so a later checkpoint cannot overwrite
+an earlier watcher log or bound. Read those statuses no more often than every
+60 seconds while pending, and use the same observation budget. For a PR with
+both an eligible check-suite stream and uncovered commit statuses, keep the
+stream for the covered CI and give only the uncovered statuses their own
+bounded refresh checkpoints; do not switch the whole wait to polling. Respect
+`Retry-After` and rate-limit reset; do not switch transports to bypass backoff.
+If the wait extends past the deadline, record incomplete evidence rather than a
+pass.
 
 The fallback preserves the exact run ID, attempt, tested commit, workflow
 event, conclusion, and failure logs. A PR-level suite event is transport

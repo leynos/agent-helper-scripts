@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from scrutineer_ci_wait_support import (
+    BUDGET_UNKNOWN,
     CHECKPOINT,
     CONTINUE,
     DEADLINE,
@@ -49,6 +50,9 @@ DECISION_CITATIONS = {
     DEADLINE: (
         "An outer `timeout` status `124` is the assignment deadline when the "
         "chosen bound was the remaining assignment budget"
+    ),
+    BUDGET_UNKNOWN: (
+        "report every pending or missing item as incomplete"
     ),
     FALLBACK: "Otherwise use the bounded polling fallback below",
     TRANSPORT_ERROR: (
@@ -385,8 +389,8 @@ _TRANSCRIPT_CASES = (
             checkpoints=(_event(_state(budget_remaining=10)),),
             exit_status=8,
         ),
-        (RECONCILE, CHECKPOINT, DEADLINE),
-        id="missing-exit-budget-is-not-a-continuation",
+        (RECONCILE, CHECKPOINT, BUDGET_UNKNOWN),
+        id="missing-exit-budget-is-unknown",
     ),
     pytest.param(
         Transcript(

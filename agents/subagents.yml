@@ -1370,13 +1370,9 @@ agent_tools_subagents:
             "$stderr_log" 2>/dev/null; then
             record_rate_limit "$stderr_log"
           fi
-          if [ "$stop_reason" = none ]; then
-            stderr_lines=$(wc -l < "$stderr_log") || stderr_lines=0
-            stdout_lines=$(wc -l < "$stdout_log") || stdout_lines=0
-            if [ "$stderr_lines" -gt "$seen_stderr" ] \
-              || [ "$stdout_lines" -gt "$seen_stdout" ]; then
-              if checkpoint_cycle; then :; fi
-            fi
+          if [ "$stop_reason" = none ] \
+            && { [ "$stream_status" -eq 0 ] || [ "$stream_status" -eq 8 ]; }; then
+            if checkpoint_cycle; then :; fi
           fi
         fi
         printf '%s %s %s\n' "$stop_reason" "$stream_status" "$(date +%s)" \
@@ -1942,6 +1938,11 @@ agent_tools_subagents:
             --json databaseId,workflowName,event,headSha,status,conclusion,attempt,url \
             > "$bundle_dir/candidate.json" 2> "$bundle_dir/candidate.stderr" \
             || verify_status=$?
+          if [ "$verify_status" -ne 0 ] \
+            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              "$bundle_dir/candidate.stderr" 2>/dev/null; then
+            : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
+          fi
           observed_sha=$(jq -r '.headSha // ""' \
             "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
           observed_event=$(jq -r '.event // ""' \
@@ -2215,6 +2216,13 @@ agent_tools_subagents:
         view_status=0
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
         deferred_file="$status_state_dir/status-check.deferred"
+        live_backoff=$(cat "$status_state_dir/status-check.backoff" \
+          2>/dev/null || echo 0)
+        if [ -f "$deferred_file" ] \
+          && [ ! -f "$status_state_dir/status-check.blocked" ] \
+          && [ "$(date +%s)" -ge "$live_backoff" ]; then
+          rm -f "$deferred_file"
+        fi
         if [ -f "$deferred_file" ]; then
           {
             printf 'snapshot deferred: '
@@ -2255,6 +2263,13 @@ agent_tools_subagents:
         recheck_status=0
         latest_attempt=""
         deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
+        state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        live_backoff=$(cat "$state_dir/status-check.backoff" 2>/dev/null || echo 0)
+        if [ -f "$deferred_file" ] \
+          && [ ! -f "$state_dir/status-check.blocked" ] \
+          && [ "$(date +%s)" -ge "$live_backoff" ]; then
+          rm -f "$deferred_file"
+        fi
         if [ -f "$deferred_file" ]; then
           {
             printf 'recheck deferred: '
@@ -2314,6 +2329,13 @@ agent_tools_subagents:
         ```bash
         logs_status=0
         deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
+        state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        live_backoff=$(cat "$state_dir/status-check.backoff" 2>/dev/null || echo 0)
+        if [ -f "$deferred_file" ] \
+          && [ ! -f "$state_dir/status-check.blocked" ] \
+          && [ "$(date +%s)" -ge "$live_backoff" ]; then
+          rm -f "$deferred_file"
+        fi
         run_status=$(jq -r '.status // "unknown"' "$bundle_dir/run.json" \
           2>/dev/null) || run_status=unknown
         run_conclusion=$(jq -r '.conclusion // "unknown"' \

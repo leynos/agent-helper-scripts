@@ -52,6 +52,7 @@ def _run_fallback(
     snippets: typ.Sequence[str] = ("gh run watch",),
     bindings: str = "",
     assignment: Assignment | None = None,
+    expected_exit: int = 0,
 ) -> tuple[GhDouble, Path]:
     """Run the selected published fallback snippets once, in order."""
     assignment = assignment or Assignment()
@@ -70,13 +71,14 @@ def _run_fallback(
         shim_dir = manager.shim_dir
         assert shim_dir is not None, "cmd-mox must expose its shim directory"
         assert_gh_is_doubled(environment, shim_dir)
-        run_script(
+        completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
             + "\n".join(snippet_containing(name) for name in snippets),
             bundle_dir=bundle,
             environment=environment,
         )
+    assert completed.returncode == expected_exit, completed.stderr
     assert double.violations == [], double.violations
     return double, bundle
 
@@ -125,7 +127,7 @@ def test_rate_limit_backs_off_before_the_watcher(tmp_path: Path) -> None:
             "pr_checks_output": "",
             "pr_checks_exit": 1,
             "pr_checks_stderr": (
-                "HTTP 403: API rate limit exceeded. Retry-After: 1\n"
+                "HTTP 403: API rate limit exceeded. Retry-After: 60\n"
             ),
         },
     )
@@ -140,7 +142,9 @@ def test_rate_limit_backs_off_before_the_watcher(tmp_path: Path) -> None:
     assert (watch_dir / "backoff").is_file()
     assert (watch_dir / "watch.bound").read_text().split()[0] == "124"
 
-    time.sleep(1.1)
+    (bundle / "status-check.backoff").write_text(
+        str(int(time.time()) - 1), encoding="utf-8"
+    )
     retry, _ = _run_fallback(
         tmp_path,
         {
