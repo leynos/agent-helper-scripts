@@ -525,7 +525,9 @@ class GhDouble:
         self, args: Sequence[str]
     ) -> tuple[str, str, int]:
         """Answer ``gh api`` rate-limit, check-runs and statuses reads."""
-        path = args[1]
+        path = next(
+            (arg for arg in args[1:] if not arg.startswith("-")), ""
+        )
         commit_prefix = (
             f"repos/{self.assignment.repo}/commits/"
             f"{self.assignment.expected_sha}/"
@@ -535,16 +537,18 @@ class GhDouble:
             reset = self.rate_limit_reset or 0
             return (f"{reset}\n", "", 0)
         if path.startswith(commit_prefix + "check-runs"):
-            self._check_flags(args, ["--jq"])
+            self._check_flags(args, ["--paginate", "--slurp"])
             runs = self.check_runs or ()
             return (
-                json.dumps({"total_count": len(runs), "check_runs": list(runs)}),
+                json.dumps(
+                    [{"total_count": len(runs), "check_runs": list(runs)}]
+                ),
                 "",
                 0,
             )
         if path.startswith(commit_prefix + "statuses"):
-            self._check_flags(args, ["--jq"])
-            return (json.dumps(list(self.statuses or ())), "", 0)
+            self._check_flags(args, ["--paginate", "--slurp"])
+            return (json.dumps([list(self.statuses or ())]), "", 0)
         self.violations.append(f"unexpected gh api path: {path}")
         return ("", f"unexpected gh api path: {path}\n", 2)
 

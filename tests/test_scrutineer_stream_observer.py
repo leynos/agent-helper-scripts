@@ -205,10 +205,25 @@ case "$1 $2" in
     wait "$sleeper"
     ;;
   "api repos/"*"/check-runs?per_page=100")
-    printf '{"total_count":1,"check_runs":[{"name":"Build","app":{"slug":"app-a","name":"App A"}}]}\\n'
+    if [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
+      printf '[{"total_count":0,"check_runs":[]}]\\n'
+    elif [ "${FAKE_PROVIDER_PENDING:-0}" = 1 ]; then
+      printf '[{"total_count":1,"check_runs":[{"name":"Build","status":"in_progress",\
+"app":{"slug":"app-a","name":"App A"}}]}]\\n'
+    else
+      printf '[{"total_count":1,"check_runs":[{"name":"Build","status":"completed",\
+"app":{"slug":"app-a","name":"App A"}}]}]\\n'
+    fi
     ;;
   "api repos/"*"/statuses?per_page=100")
-    printf '[]\\n'
+    if [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
+      printf '[[{"context":"Build","state":"success",\
+"creator":{"login":"app-b"},"created_at":"2026-01-02T00:00:00Z"},\
+{"context":"Build","state":"success","creator":{"login":"app-a"},\
+"created_at":"2026-01-01T00:00:00Z"}]]\\n'
+    else
+      printf '[[]]\\n'
+    fi
     ;;
   *)
     printf 'unexpected gh invocation: %s\\n' "$*" >&2
@@ -245,6 +260,8 @@ class ObserverOptions:
     confirm_rate_limit: bool = False
     preview_denied: bool = False
     external_providers: bool = False
+    provider_pending: bool = False
+    provider_historical: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -321,6 +338,12 @@ def _environment(
             "FAKE_PREVIEW_DENIED": "1" if options.preview_denied else "0",
             "FAKE_EXTERNAL_PROVIDERS": (
                 "1" if options.external_providers else "0"
+            ),
+            "FAKE_PROVIDER_PENDING": (
+                "1" if options.provider_pending else "0"
+            ),
+            "FAKE_PROVIDER_HISTORICAL": (
+                "1" if options.provider_historical else "0"
             ),
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
@@ -828,3 +851,39 @@ def test_external_app_provider_matches_when_present(tmp_path: Path) -> None:
     )
 
     _assert_stop(tmp_path, outcome, reason="terminal")
+
+
+def test_pending_provider_check_does_not_satisfy_the_expectation(
+    tmp_path: Path,
+) -> None:
+    """A REST check run must be completed before it satisfies an expectation."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_pending=True,
+            expected_checks="app-a::Build",
+            allowance=2,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_historical_status_from_another_creator_does_not_match(
+    tmp_path: Path,
+) -> None:
+    """Only the newest status for a context supplies its creator."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_historical=True,
+            expected_checks="app-a::Build",
+            allowance=2,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")

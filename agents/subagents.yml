@@ -1202,23 +1202,58 @@ agent_tools_subagents:
                 )' "$entry_json" >/dev/null; then
                 return 0
               fi
-              check_runs_json=$(timeout 10s gh api \
+              provider_deadline=${call_deadline:-${status_only_deadline:-0}}
+              provider_seconds=$(( provider_deadline - $(date +%s) ))
+              if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
+                provider_seconds=$reconcile_timeout_seconds
+              fi
+              if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
+              if [ "$provider_seconds" -le 0 ]; then
+                provider_incomplete=1
+                return 1
+              fi
+              provider_state_dir=${call_dir:-$bundle_dir}
+              check_runs_json=$(timeout "${provider_seconds}s" gh api \
                 "repos/$repo/commits/$expected_head/check-runs?per_page=100" \
-                2>/dev/null) || check_runs_json=""
+                --paginate --slurp \
+                2> "$provider_state_dir/provider-check-runs.stderr") \
+                || check_runs_json=""
+              if [ -z "$check_runs_json" ] \
+                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                  "$provider_state_dir/provider-check-runs.stderr" 2>/dev/null; then
+                provider_rate_limited=1
+                provider_rate_stderr="$provider_state_dir/provider-check-runs.stderr"
+                return 1
+              fi
               if printf '%s' "$check_runs_json" | jq -e \
-                --arg w "$entry_workflow" --arg n "$entry_name" \
-                '.check_runs[] | select(
-                  .name == $n and (.app.slug == $w or .app.name == $w)
-                )' >/dev/null 2>&1; then
+                --arg w "$entry_workflow" --arg n "$entry_name" '
+                [.[].check_runs[]]
+                | map(select(.name == $n
+                    and (.app.slug == $w or .app.name == $w)
+                    and .status == "completed"))
+                | length > 0' >/dev/null 2>&1; then
                 return 0
               fi
-              statuses_json=$(timeout 10s gh api \
+              statuses_json=$(timeout "${provider_seconds}s" gh api \
                 "repos/$repo/commits/$expected_head/statuses?per_page=100" \
-                2>/dev/null) || statuses_json=""
+                --paginate --slurp \
+                2> "$provider_state_dir/provider-statuses.stderr") \
+                || statuses_json=""
+              if [ -z "$statuses_json" ] \
+                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                  "$provider_state_dir/provider-statuses.stderr" 2>/dev/null; then
+                provider_rate_limited=1
+                provider_rate_stderr="$provider_state_dir/provider-statuses.stderr"
+                return 1
+              fi
               printf '%s' "$statuses_json" | jq -e \
-                --arg w "$entry_workflow" --arg n "$entry_name" \
-                '.[] | select(.context == $n and .creator.login == $w)' \
-                >/dev/null 2>&1
+                --arg w "$entry_workflow" --arg n "$entry_name" '
+                [.[][]]
+                | sort_by(.created_at) | reverse
+                | group_by(.context) | map(.[0]) | .[]
+                | select(.context == $n and .creator.login == $w
+                    and (.state == "success" or .state == "failure"
+                      or .state == "error"))' >/dev/null 2>&1
               ;;
             *)
               jq -e --arg name "$entry" \
@@ -1263,6 +1298,9 @@ agent_tools_subagents:
           if [ "$checks_rate_limited" -eq 1 ]; then
             record_rate_limit "$checks_rate_stderr"
           fi
+          if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+            record_rate_limit "$provider_rate_stderr"
+          fi
         }
 
         checkpoint_cycle() {
@@ -1300,6 +1338,14 @@ agent_tools_subagents:
             return 0
           fi
           if all_terminal; then
+            if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+              persist_rate_limit_after_read
+              stop_reason=observation-error
+              return 1
+            fi
+            if [ "${provider_incomplete:-0}" -eq 1 ]; then
+              return 0
+            fi
             confirm_seconds=$(( call_deadline - $(date +%s) ))
             if [ "$confirm_seconds" -gt "$reconcile_timeout_seconds" ]; then
               confirm_seconds=$reconcile_timeout_seconds
@@ -1429,6 +1475,7 @@ agent_tools_subagents:
           fi
           if { [ "$stop_reason" = none ] || [ "$stop_reason" = terminal ]; } \
             && { [ "$stream_status" -eq 0 ] || [ "$stream_status" -eq 8 ]; }; then
+            stop_reason=none
             if checkpoint_cycle; then :; fi
           fi
         fi
@@ -1580,23 +1627,58 @@ agent_tools_subagents:
                 )' "$entry_json" >/dev/null; then
                 return 0
               fi
-              check_runs_json=$(timeout 10s gh api \
+              provider_deadline=${call_deadline:-${status_only_deadline:-0}}
+              provider_seconds=$(( provider_deadline - $(date +%s) ))
+              if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
+                provider_seconds=$reconcile_timeout_seconds
+              fi
+              if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
+              if [ "$provider_seconds" -le 0 ]; then
+                provider_incomplete=1
+                return 1
+              fi
+              provider_state_dir=${call_dir:-$bundle_dir}
+              check_runs_json=$(timeout "${provider_seconds}s" gh api \
                 "repos/$repo/commits/$expected_head/check-runs?per_page=100" \
-                2>/dev/null) || check_runs_json=""
+                --paginate --slurp \
+                2> "$provider_state_dir/provider-check-runs.stderr") \
+                || check_runs_json=""
+              if [ -z "$check_runs_json" ] \
+                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                  "$provider_state_dir/provider-check-runs.stderr" 2>/dev/null; then
+                provider_rate_limited=1
+                provider_rate_stderr="$provider_state_dir/provider-check-runs.stderr"
+                return 1
+              fi
               if printf '%s' "$check_runs_json" | jq -e \
-                --arg w "$entry_workflow" --arg n "$entry_name" \
-                '.check_runs[] | select(
-                  .name == $n and (.app.slug == $w or .app.name == $w)
-                )' >/dev/null 2>&1; then
+                --arg w "$entry_workflow" --arg n "$entry_name" '
+                [.[].check_runs[]]
+                | map(select(.name == $n
+                    and (.app.slug == $w or .app.name == $w)
+                    and .status == "completed"))
+                | length > 0' >/dev/null 2>&1; then
                 return 0
               fi
-              statuses_json=$(timeout 10s gh api \
+              statuses_json=$(timeout "${provider_seconds}s" gh api \
                 "repos/$repo/commits/$expected_head/statuses?per_page=100" \
-                2>/dev/null) || statuses_json=""
+                --paginate --slurp \
+                2> "$provider_state_dir/provider-statuses.stderr") \
+                || statuses_json=""
+              if [ -z "$statuses_json" ] \
+                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                  "$provider_state_dir/provider-statuses.stderr" 2>/dev/null; then
+                provider_rate_limited=1
+                provider_rate_stderr="$provider_state_dir/provider-statuses.stderr"
+                return 1
+              fi
               printf '%s' "$statuses_json" | jq -e \
-                --arg w "$entry_workflow" --arg n "$entry_name" \
-                '.[] | select(.context == $n and .creator.login == $w)' \
-                >/dev/null 2>&1
+                --arg w "$entry_workflow" --arg n "$entry_name" '
+                [.[][]]
+                | sort_by(.created_at) | reverse
+                | group_by(.context) | map(.[0]) | .[]
+                | select(.context == $n and .creator.login == $w
+                    and (.state == "success" or .state == "failure"
+                      or .state == "error"))' >/dev/null 2>&1
               ;;
             *)
               jq -e --arg name "$entry" \
@@ -1695,6 +1777,8 @@ agent_tools_subagents:
               break
             fi
             expected_present=1
+            provider_rate_limited=0
+            provider_incomplete=0
             if [ -s "$expected_checks_file" ]; then
               while IFS= read -r expected || [ -n "$expected" ]; do
                 [ -n "$expected" ] || continue
@@ -1703,6 +1787,17 @@ agent_tools_subagents:
                   break
                 fi
               done < "$expected_checks_file"
+            fi
+            if [ "$provider_rate_limited" -eq 1 ]; then
+              record_rate_limit "$provider_rate_stderr"
+              if [ -f "$status_blocked_file" ]; then
+                status_only_stop=blocked
+                break
+              fi
+              expected_present=0
+            fi
+            if [ "$provider_incomplete" -eq 1 ]; then
+              expected_present=0
             fi
             all_terminal=0
             if jq -e '
