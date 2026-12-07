@@ -283,6 +283,7 @@ def _outside_fences(body: str) -> str:
             index += 1
         if index < len(lines):
             index += 1
+        kept.append("")
     return "\n".join(kept)
 
 
@@ -552,13 +553,19 @@ def merge_findings(
                 f" {_candidate_text(supplied_candidate)}"
             )
             conflicted = True
-        notes = [
-            note
-            for note in (row.confirmation_note, finding.confirmation_note)
-            if note
+        row_notes = [
+            part.strip()
+            for part in row.confirmation_note.split(" | ")
+            if part.strip()
         ]
-        confirmation_note = " | ".join(dict.fromkeys(notes))
-        if len(set(notes)) > 1:
+        new_notes = [
+            part.strip()
+            for part in finding.confirmation_note.split(" | ")
+            if part.strip()
+        ]
+        notes = list(dict.fromkeys([*row_notes, *new_notes]))
+        confirmation_note = " | ".join(notes)
+        if row_notes and new_notes and not set(row_notes).issubset(new_notes):
             conflicts.append(
                 f"{finding.source} {finding.label}: differing confirmation"
                 f" notes {row.confirmation_note!r} and"
@@ -686,7 +693,7 @@ def rebuild_ledger(
             draft for draft in draft_list if draft.published_url is None
         ),
         evidence=tuple(local_evidence),
-        conflicts=tuple(prior_conflicts) + conflicts,
+        conflicts=tuple(dict.fromkeys((*prior_conflicts, *conflicts))),
         posted_drafts=tuple(
             draft for draft in draft_list if draft.published_url is not None
         ),

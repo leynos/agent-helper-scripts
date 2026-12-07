@@ -345,6 +345,92 @@ def test_other_fence_forms_are_ignored(fenced_body: str) -> None:
     assert len(review_index.parse_index_table(body)) == 1
 
 
+def test_fence_removal_preserves_the_table_boundary() -> None:
+    """A removed fence separates the index table from a later table."""
+    body = _index(7, rows=(_row(),)).body + (
+        "```text\n"
+        f"| {SOURCE}-fenced | fixed | e | pending |\n"
+        "```\n"
+        "\n"
+        "| alpha | beta |\n"
+        "| --- | --- |\n"
+        "| one | two |\n"
+    )
+    findings = review_index.parse_index_table(body)
+    assert len(findings) == 1
+    assert findings[0].source == SOURCE
+
+
+def test_fence_content_after_an_inner_delimiter_is_ignored() -> None:
+    """A marker and table after an inner delimiter stay inside the fence."""
+    fenced = (
+        "````text\n```\n<!-- pr-review-index -->\nPR: #326\n"
+        f"| {SOURCE} | fixed | e | pending |\n````\n"
+    )
+    lookup = review_index.find_index(
+        ((_comment(1, fenced), _index(7)),), 326
+    )
+    assert lookup.state == review_index.FOUND
+    body = _index(7, rows=(_row(),)).body + fenced
+    assert len(review_index.parse_index_table(body)) == 1
+
+
+def test_differing_notes_are_stable_across_handoffs(tmp_path: Path) -> None:
+    """Repeated handoffs keep the note union and do not duplicate conflicts."""
+    index_body = _index(
+        7,
+        rows=(
+            _row(confirmation=f"confirmed: {CONFIRMATION} for {BASE}..{HEAD}"),
+        ),
+    ).body
+    pages_path = _write(
+        tmp_path, "pages.json", [[{"id": 7, "body": index_body}]]
+    )
+    findings_path = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": review_index.UNAVAILABLE,
+                "confirmation_note": "handoff note",
+            }
+        ],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(pages_path),
+    )
+    assert first.returncode == 0, first.stderr
+    result = json.loads(first.stdout)
+    assert "handoff note" in result["findings"][0]["confirmation_note"]
+    handoff = _write(tmp_path, "handoff.json", result)
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff),
+        str(pages_path),
+    )
+    assert second.returncode == 0, second.stderr
+    third = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(_write(tmp_path, "handoff2.json", json.loads(second.stdout))),
+        str(pages_path),
+    )
+    assert third.returncode == 0, third.stderr
+    assert json.loads(second.stdout) == result
+    assert json.loads(third.stdout) == result
+
+
 def test_differing_confirmation_notes_are_preserved() -> None:
     """Two different retained notes are both kept and reported."""
     index = _index(
