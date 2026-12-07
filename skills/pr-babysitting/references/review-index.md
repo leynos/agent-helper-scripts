@@ -46,9 +46,9 @@ the pull request on its own line as `PR: #<number>`, so a lookup selects the
 complete number rather than a prefix. Link each stable source object and keep
 the table short.
 
-| Finding                   | Disposition                                                      | Evidence or follow-up                                    | Confirmation                                                 |
-| ------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------ |
-| Original source permalink | Fixed, rejected, deferred, awaiting clarification, or superseded | Repair commit, evidence, follow-up issue, or replacement | Request and reviewer response links, pending, or unavailable |
+| Finding                             | Disposition                                                      | Evidence or follow-up                                    | Confirmation                                                 |
+| ----------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------ |
+| Original source permalink and label | Fixed, rejected, deferred, awaiting clarification, or superseded | Repair commit, evidence, follow-up issue, or replacement | Request and reviewer response links, pending, or unavailable |
 
 - Keep the original scope and severity where supplied. Reconcile new
   observations by object identity, processed revision and candidate. For a
@@ -61,8 +61,12 @@ the table short.
   the base invalidates it even when the head is unchanged. After a push or
   retarget, retain old evidence for that revision and check what needs
   reassessment.
+- When several findings share one source banner, add a short label after the
+  permalink; the source and label pair is the finding identity.
 - Write confirmation cells as `<permalink> for <base>..<head>`, `pending`, or
   `unavailable`, so `scripts/review_index.py rebuild` can recover the binding.
+  A pending cell may carry its request link; retain that link without treating
+  it as a confirmation.
 - Link evidence for a rejection. For a deferral, link the maintainer's
   authorization and the follow-up issue, and ensure that issue links the
   original finding. Apply the existing readiness and merge rules.

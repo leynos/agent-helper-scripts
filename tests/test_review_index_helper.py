@@ -58,10 +58,12 @@ def _row(
     evidence: str = "commit abc123",
     confirmation: str = "pending",
     source: str = SOURCE,
+    label: str = "",
 ) -> str:
     """Render one index table row."""
+    finding = f"{source} {label}".strip()
     return ROW.format(
-        source=source,
+        source=finding,
         disposition=disposition,
         evidence=evidence,
         confirmation=confirmation,
@@ -176,6 +178,36 @@ def test_parse_index_table_reads_dispositions_and_confirmations() -> None:
     assert findings[2].source == f"{SOURCE}-3"
 
 
+def test_parse_index_table_keeps_distinct_findings_from_one_source() -> None:
+    """Several findings from one banner stay distinct by their labels."""
+    labels = ("(Testing (Overall))", "(Testing (Unit))", "(Docs)")
+    body = _index(7, rows=tuple(_row(label=label) for label in labels)).body
+    findings = review_index.parse_index_table(body)
+    assert [finding.label for finding in findings] == list(labels)
+    assert len({finding.key for finding in findings}) == 3
+
+
+def test_parse_index_table_rejects_a_repeated_identity() -> None:
+    """The same source and label twice is a malformed identity, not two rows."""
+    body = _index(7, rows=(_row(label="(Same)"), _row(label="(Same)"))).body
+    with pytest.raises(ValueError, match="repeats finding identity"):
+        review_index.parse_index_table(body)
+
+
+def test_parse_index_table_accepts_rows_without_a_trailing_pipe() -> None:
+    """Markdown's optional trailing pipe does not hide a finding."""
+    body = (
+        "<!-- pr-review-index -->\nPR: #326\n"
+        "| Finding | Disposition | Evidence or follow-up | Confirmation |\n"
+        "| --- | --- | --- | --- |\n"
+        f"| {SOURCE} (first) | fixed | one | pending\n"
+        f"| {SOURCE} (second) | rejected | two | unavailable\n"
+    )
+    findings = review_index.parse_index_table(body)
+    assert [finding.label for finding in findings] == ["(first)", "(second)"]
+    assert [finding.disposition for finding in findings] == ["fixed", "rejected"]
+
+
 def test_parse_index_table_preserves_escaped_pipes() -> None:
     """An escaped pipe stays in its cell rather than shifting the columns."""
     body = _index(
@@ -207,6 +239,7 @@ def test_pending_request_link_is_not_a_confirmation() -> None:
         _index(7, rows=(_row(confirmation=cell),)).body
     )[0]
     assert finding.confirmation == review_index.PENDING
+    assert finding.request == CONFIRMATION
     assert finding.confirmed_candidate is None
     assert (
         review_index.confirmation_state(
@@ -345,6 +378,28 @@ def test_rebuild_prefers_the_published_disposition_and_fills_unknown() -> None:
     assert by_source[SOURCE].disposition == "fixed"
     assert by_source[f"{SOURCE}-2"].disposition == review_index.UNKNOWN
     assert by_source[f"{SOURCE}-2"].evidence == "edited"
+
+
+def test_merge_does_not_promote_a_pending_row_to_confirmed() -> None:
+    """A GitHub finding cannot attach a candidate to a pending index row."""
+    index = _index(7, rows=(_row(disposition="", confirmation="pending"),))
+    github = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=CONFIRMATION,
+            confirmed_candidate=review_index.Candidate(BASE, HEAD),
+        ),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    finding = ledger.findings[0]
+    assert finding.confirmation == review_index.PENDING
+    assert finding.confirmed_candidate is None
+    assert (
+        review_index.confirmation_state(
+            finding, review_index.Candidate(BASE, HEAD)
+        )
+        == review_index.PENDING
+    )
 
 
 def _run_helper(*arguments: str, stdin: str = "") -> subprocess.CompletedProcess[str]:

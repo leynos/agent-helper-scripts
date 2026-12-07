@@ -73,10 +73,17 @@ class Finding:
     """One published finding and its separately tracked confirmation."""
 
     source: str
+    label: str = ""
     disposition: str = UNKNOWN
     evidence: str = ""
     confirmation: str = UNAVAILABLE
     confirmed_candidate: Candidate | None = None
+    request: str | None = None
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """Return the stable identity of this finding within its source."""
+        return (self.source, self.label)
 
 
 @dataclass(frozen=True)
@@ -196,17 +203,21 @@ def find_index(
 def _cells(line: str) -> list[str] | None:
     """Return the cells of one Markdown table row, or None for other lines.
 
-    A backslash-escaped pipe is a literal cell character, not a column
-    divider, so a finding or evidence cell can carry Markdown prose without
-    shifting the remaining columns.
+    A leading pipe is required, while the trailing pipe is optional as it is
+    in Markdown tables. A backslash-escaped pipe is a literal cell character,
+    not a column divider, so a finding or evidence cell can carry Markdown
+    prose without shifting the remaining columns.
     """
     stripped = line.strip()
-    if not (stripped.startswith("|") and stripped.endswith("|")):
+    if not stripped.startswith("|"):
         return None
+    body = stripped[1:]
+    if body.endswith("|"):
+        body = body[:-1]
     cells: list[str] = []
     current: list[str] = []
     escaped = False
-    for character in stripped[1:-1]:
+    for character in body:
         if escaped:
             current.append(character)
             escaped = False
@@ -230,36 +241,51 @@ def _is_separator(cells: Sequence[str]) -> bool:
     )
 
 
-def _source_url(cell: str) -> str | None:
-    """Return the permalink a finding cell carries, or None when unsupported."""
+def _source_identity(cell: str) -> tuple[str, str] | None:
+    """Return the permalink and label a finding cell carries.
+
+    A cell may be a bare permalink or a Markdown link, optionally followed by
+    a short label. The label distinguishes several findings that share one
+    source banner. Unsupported cells return None.
+    """
     text = cell.strip()
+    link = _SOURCE_LINK.fullmatch(text)
+    if link:
+        label = re.match(r"^\[([^\]]*)\]", text)
+        return link.group("url"), label.group(1) if label else ""
     if text.startswith("http"):
-        return text.split()[0]
-    match = _SOURCE_LINK.fullmatch(text)
-    return match.group("url") if match else None
+        parts = text.split(None, 1)
+        return parts[0], parts[1].strip() if len(parts) > 1 else ""
+    return None
 
 
-def _parse_confirmation(cell: str) -> tuple[str, Candidate | None]:
-    """Read a confirmation cell into its text and the candidate it covered.
+def _parse_confirmation(
+    cell: str,
+) -> tuple[str, Candidate | None, str | None]:
+    """Read a confirmation cell into its state, candidate and request link.
 
     An explicit ``pending`` or ``unavailable`` cell wins over any URL it
-    carries, so a request link cannot become a confirmation. A bound
-    confirmation must match the documented ``<permalink> for <base>..<head>``
-    form; anything else stays unbound and therefore cannot report confirmed.
+    carries, so a request link cannot become a confirmation; a pending cell
+    keeps its request link. A bound confirmation must match the documented
+    ``<permalink> for <base>..<head>`` form; anything else stays unbound.
     """
     text = cell.strip()
     lowered = text.casefold()
     if lowered.startswith(PENDING):
-        return PENDING, None
+        request = next(
+            (token for token in text.split() if token.startswith("http")), None
+        )
+        return PENDING, None, request
     if not text or lowered in {"-", UNAVAILABLE}:
-        return UNAVAILABLE, None
+        return UNAVAILABLE, None, None
     match = _CONFIRMED_FOR.fullmatch(text)
     if match:
         return (
             match.group("url"),
             Candidate(match.group("base"), match.group("head")),
+            None,
         )
-    return text, None
+    return text, None, None
 
 
 def parse_index_table(body: str) -> tuple[Finding, ...]:
@@ -285,7 +311,7 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
         silently lose a published finding.
     """
     findings: list[Finding] = []
-    seen_sources: set[str] = set()
+    seen_sources: set[tuple[str, str]] = set()
     seen_header = False
     for line in body.splitlines():
         cells = _cells(line)
@@ -301,20 +327,23 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
         if len(cells) < 4:
             raise ValueError(f"index row has fewer than four columns: {line}")
         source, disposition, evidence, confirmation = cells[:4]
-        permalink = _source_url(source)
-        if permalink is None:
+        identity = _source_identity(source)
+        if identity is None:
             raise ValueError(f"index row has no source permalink: {line}")
-        if permalink in seen_sources:
-            raise ValueError(f"index table repeats source: {permalink}")
-        seen_sources.add(permalink)
-        confirmation_text, candidate = _parse_confirmation(confirmation)
+        permalink, label = identity
+        if identity in seen_sources:
+            raise ValueError(f"index table repeats finding identity: {line}")
+        seen_sources.add(identity)
+        confirmation_text, candidate, request = _parse_confirmation(confirmation)
         findings.append(
             Finding(
                 source=permalink,
+                label=label,
                 disposition=disposition or UNKNOWN,
                 evidence=evidence,
                 confirmation=confirmation_text,
                 confirmed_candidate=candidate,
+                request=request,
             )
         )
     return tuple(findings)
@@ -344,27 +373,30 @@ def merge_findings(
     tuple[Finding, ...]
         One finding per source: GitHub order first, then index-only rows.
     """
-    rows = {finding.source: finding for finding in index_findings}
+    rows = {finding.key: finding for finding in index_findings}
     merged: list[Finding] = []
     for finding in github_findings:
-        row = rows.pop(finding.source, None)
+        row = rows.pop(finding.key, None)
         if row is None:
             merged.append(finding)
         elif row.disposition != UNKNOWN:
             merged.append(row)
         else:
+            confirmation = row.confirmation
+            candidate = row.confirmed_candidate
+            if (
+                row.confirmation == UNAVAILABLE
+                and finding.confirmed_candidate is not None
+            ):
+                confirmation = finding.confirmation
+                candidate = finding.confirmed_candidate
             merged.append(
                 replace(
                     row,
                     evidence=row.evidence or finding.evidence,
-                    confirmation=(
-                        finding.confirmation
-                        if row.confirmation == UNAVAILABLE
-                        else row.confirmation
-                    ),
-                    confirmed_candidate=(
-                        row.confirmed_candidate or finding.confirmed_candidate
-                    ),
+                    confirmation=confirmation,
+                    confirmed_candidate=candidate,
+                    request=row.request or finding.request,
                 )
             )
     merged.extend(rows.values())
@@ -568,10 +600,12 @@ def _findings(payload: object) -> tuple[Finding, ...]:
         findings.append(
             Finding(
                 source=str(item.get("source", "")),
+                label=str(item.get("label", "")),
                 disposition=str(item.get("disposition", UNKNOWN)),
                 evidence=str(item.get("evidence", "")),
                 confirmation=str(item.get("confirmation", UNAVAILABLE)),
                 confirmed_candidate=confirmed,
+                request=item.get("request"),
             )
         )
     return tuple(findings)
@@ -593,9 +627,11 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
         "findings": [
             {
                 "source": finding.source,
+                "label": finding.label,
                 "disposition": finding.disposition,
                 "evidence": finding.evidence,
                 "confirmation": finding.confirmation,
+                "request": finding.request,
                 "confirmed_candidate": (
                     None
                     if finding.confirmed_candidate is None

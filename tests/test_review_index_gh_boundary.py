@@ -28,6 +28,7 @@ HEAD = "b" * 40
 OTHER_BASE = "c" * 40
 SOURCE = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecomment-1"
 CONFIRMATION = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecomment-2"
+SUMMARY = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecomment-7386350880"
 
 
 def _index_body(rows: tuple[str, ...] = ()) -> str:
@@ -187,6 +188,25 @@ def test_lost_ledger_recovery_through_gh(tmp_path: Path) -> None:
     assert result["pending_drafts"] == [{"body": "unposted"}]
     assert result["evidence"] == [{"revision": BASE, "summary": "gates"}]
     assert result["lookup"]["state"] == "found"
+
+
+def test_recovery_rebuilds_several_findings_from_one_banner(
+    tmp_path: Path,
+) -> None:
+    """An index whose rows share one source banner rebuilds every finding."""
+    rows = tuple(
+        f"| {SUMMARY} (Check {index}) | fixed | evidence | pending |"
+        for index in range(5)
+    )
+    served = _serve(tmp_path, [[{"id": 7, "body": _index_body(rows)}]])
+    pages_path = _write(tmp_path, "served.json", served)
+    done = _run_helper("rebuild", "--pr", "326", str(pages_path))
+    assert done.returncode == 0, done.stderr
+    findings = json.loads(done.stdout)["findings"]
+    assert len(findings) == 5
+    assert {finding["label"] for finding in findings} == {
+        f"(Check {index})" for index in range(5)
+    }
 
 
 def test_candidate_bound_confirmation_through_gh(tmp_path: Path) -> None:

@@ -126,11 +126,23 @@ RULE_CITATIONS = {
         " assessed, so a retarget that changes the base invalidates it even"
         " when the head is unchanged.",
     ),
+    "finding-label": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "When several findings share one source banner, add a short label after"
+        " the permalink; the source and label pair is the finding identity.",
+    ),
     "confirmation-cell": RuleCitation(
         "index",
         "Maintain the published index",
         "Write confirmation cells as `<permalink> for <base>..<head>`,"
         " `pending`, or `unavailable`",
+    ),
+    "pending-request-link": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "A pending cell may carry its request link; retain that link without"
+        " treating it as a confirmation.",
     ),
     "retain-old-evidence": RuleCitation(
         "index",
