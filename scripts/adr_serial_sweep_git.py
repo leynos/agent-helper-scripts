@@ -3,9 +3,10 @@
 `CuprumGitReader` implements the `GitReader` port defined in
 `adr_serial_sweep_model`, which the orchestrator in `adr_serial_sweep`
 consumes. The module separates three responsibilities: `GitCommandRunner` owns
-the cuprum process boundary, timeout, and failure translation; the pure
-functions in `adr_serial_sweep_parse` parse command output and decide the
-partial-clone policy; and `CuprumGitReader` composes them into the port.
+the cuprum process boundary, the 120-second per-command timeout, and failure
+translation; the pure functions in `adr_serial_sweep_parse` parse command
+output and decide the partial-clone policy; and `CuprumGitReader` composes
+them into the port.
 `open_git_reader` is the explicit factory that resolves the repository and
 applies the policy before any scan runs.
 """

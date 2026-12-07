@@ -40,6 +40,16 @@ _MARKDOWN_LEADING_EMPHASIS = re.compile(r"^(?:\*\*|__|\*|_|`)+")
 #: Trailing Markdown emphasis and code markers on a heading or title.
 _MARKDOWN_TRAILING_EMPHASIS = re.compile(r"(?:\*\*|__|\*|_|`)+$")
 
+#: Matched emphasis and code spans inside a title. Underscore markers must sit
+#: on word boundaries, because CommonMark does not emphasize inside a word.
+_MARKDOWN_EMPHASIS_SPANS = (
+    re.compile(r"\*\*(?P<inner>\S(?:.*?\S)?)\*\*"),
+    re.compile(r"(?<![A-Za-z0-9])__(?P<inner>\S(?:.*?\S)?)__(?![A-Za-z0-9])"),
+    re.compile(r"`(?P<inner>\S(?:.*?\S)?)`"),
+    re.compile(r"\*(?P<inner>\S(?:.*?\S)?)\*"),
+    re.compile(r"(?<![A-Za-z0-9])_(?P<inner>\S(?:.*?\S)?)_(?![A-Za-z0-9])"),
+)
+
 #: Status for a complete scan with no collisions.
 EXIT_CLEAN = 0
 
@@ -239,17 +249,25 @@ def parse_adr_path(path: str) -> AdrPath | None:
 
 
 def _strip_markdown_title_decoration(text: str) -> str:
-    """Return ``text`` without closing hashes or edge emphasis markers.
+    """Return ``text`` without closing hashes or Markdown emphasis spans.
 
     Markdown closing hashes are removed first, so ``# ADR 0084: Alpha ###``
-    compares as ``Alpha``. The prefix and the title may each carry their own
-    emphasis span, so leading and trailing markers are removed repeatedly
-    until the text is stable. A hash that is part of a word, such as ``C#``,
-    never matches the closing-hash pattern.
+    compares as ``Alpha``. Matched emphasis and code spans are then unwrapped
+    wherever they appear, so ``**Zulu** and more`` compares as ``Zulu and
+    more``. The prefix and the title may each carry their own span, so the
+    normalisation repeats until the text is stable. A hash that is part of a
+    word, such as ``C#``, never matches the closing-hash pattern, and
+    underscores inside a word are not treated as emphasis.
     """
     title = _MARKDOWN_CLOSING_HASHES.sub("", text).strip()
     while True:
-        trimmed = _MARKDOWN_LEADING_EMPHASIS.sub("", title)
+        trimmed = title
+        for pattern in _MARKDOWN_EMPHASIS_SPANS:
+            trimmed = pattern.sub(
+                lambda match: match.group("inner"), trimmed
+            )
+        trimmed = _MARKDOWN_CLOSING_HASHES.sub("", trimmed)
+        trimmed = _MARKDOWN_LEADING_EMPHASIS.sub("", trimmed)
         trimmed = _MARKDOWN_TRAILING_EMPHASIS.sub("", trimmed)
         trimmed = trimmed.strip()
         if trimmed == title:

@@ -105,6 +105,10 @@ def test_an_emphasized_adr_prefix_is_recognized() -> None:
             "Zulu",
         ),
         ("# **ADR 0084:** **Zulu**", "Zulu"),
+        ("# ADR 0084: **Zulu** and more", "Zulu and more"),
+        ("# ADR 0084: Zulu **Beta**", "Zulu Beta"),
+        ("# ADR 0084: `code` and **bold**", "code and bold"),
+        ("# ADR 0084: snake_case_title", "snake_case_title"),
     ),
 )
 def test_closing_hashes_and_independent_emphasis_do_not_affect_titles(
@@ -449,6 +453,35 @@ def test_same_commit_prefix_emphasis_still_orders_titles(
 
     collision = report.collisions[0]
     assert collision.tie_break.retain == alpha_path
+    assert collision.tie_break.renumber == (zulu_path,)
+
+
+def test_same_commit_inline_emphasis_orders_by_the_rendered_title(
+    tmp_path: Path,
+) -> None:
+    """An inline emphasis span does not change where its title sorts."""
+    alpha_path = "docs/adrs/adr-0084-alpha.md"
+    zulu_path = "docs/adrs/adr-0084-zulu.md"
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: (alpha_path, zulu_path)},
+        introductions={
+            (commit, alpha_path): (intro,),
+            (commit, zulu_path): (intro,),
+        },
+        files={
+            (commit, alpha_path): "# ADR 0084: Zulu Beta\n",
+            (commit, zulu_path): "# ADR 0084: **Zulu** and more\n",
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.retain == zulu_path
+    assert collision.tie_break.renumber == (alpha_path,)
 
 
 def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:

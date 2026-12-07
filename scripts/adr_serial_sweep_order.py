@@ -115,7 +115,13 @@ def decide_tie_break(
     evidences: tuple[PathEvidence, ...],
     shallow: bool,
 ) -> tuple[TieBreak, tuple[str, ...]]:
-    """Apply the ancestry, author-date, and title tie-break to one collision."""
+    """Apply the precedence rule to one collision.
+
+    Ancestry orders distinct introduction commits, and the case-folded
+    level-one title orders a same-commit pair. Author dates are reported as
+    evidence only; incomparable introduction commits, shallow history, and
+    three or more claimants remain unresolved.
+    """
     paths = tuple(evidence.adr.path for evidence in evidences)
     if shallow:
         return (
@@ -257,7 +263,7 @@ def _total_order(
                 return (
                     None,
                     f"{first} and {second} are not totally ordered by the "
-                    "available ancestry and author-date evidence",
+                    "available ancestry and title evidence",
                 )
     return tuple(order), None
 
@@ -267,10 +273,11 @@ def _compare_pair(
     first: PathEvidence,
     second: PathEvidence,
 ) -> tuple[str | None, str, str | None]:
-    """Compare two ADR paths with ancestry, author date, then title order.
+    """Compare two ADR paths with ancestry, then same-commit title order.
 
-    Returns the earlier path, a human-readable reason, and an optional Git
-    error. A ``None`` earlier path means the pair is genuinely ambiguous.
+    Author dates are evidence only. Returns the earlier path, a
+    human-readable reason, and an optional Git error. A ``None`` earlier path
+    means the pair is genuinely ambiguous or the commits are incomparable.
     """
     first_introduction = first.introductions[0]
     second_introduction = second.introductions[0]
