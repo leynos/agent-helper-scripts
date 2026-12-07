@@ -1020,7 +1020,9 @@ Find the existing index by its agreed comment ID or marker before creating one,
 and update that comment in place. If the local ledger is lost, rebuild it from
 the current GitHub objects and retained execution records, preserving findings
 whose disposition is unknown and keeping unsent drafts pending. A recovered
-local result is labelled local until it is published.
+local result is labelled local until it is published. The skill ships
+`scripts/review_index.py` for the mechanical lookup and recovery; it reads saved
+`gh api --paginate --slurp` output and never posts or edits.
 
 Standalone responses begin with an `In response to:` line for each source
 object and ask CodeRabbit to link each source and the reviewed candidate in

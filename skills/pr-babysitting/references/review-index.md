@@ -23,6 +23,12 @@ this PR and is the maintained index. Coordinate with the index owner when there
 are competing matches or the current identity cannot edit the comment. Save the
 index ID and URL after readback and update that comment in place.
 
+Run `scripts/review_index.py find` over the saved paginated comment JSON before
+creating an index. It reports `absent` with `create`, `found` with `update` or
+`coordinate`, and `competing` with `coordinate`. Use `rebuild` after a lost
+ledger to recover the published rows while keeping unsent drafts pending. The
+helper never posts or edits; publish through the comment routes below.
+
 If the ledger is lost, rebuild it from the current GitHub objects and available
 local execution evidence. Preserve findings whose disposition is unknown. Label
 any recovered local result as local and any unsent draft as pending. Publish
@@ -32,8 +38,10 @@ An ambiguous create or edit requires a fresh readback before retrying.
 
 ## Maintain the published index
 
-Include the repository, PR, full head/base and last reconciliation time. Link
-each stable source object and keep the table short.
+Include the repository, PR, full head/base and last reconciliation time. Name
+the pull request on its own line as `PR: #<number>`, so a lookup selects the
+complete number rather than a prefix. Link each stable source object and keep
+the table short.
 
 | Finding                   | Disposition                                                      | Evidence or follow-up                                    | Confirmation                                                 |
 | ------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------ |
@@ -45,8 +53,13 @@ each stable source object and keep the table short.
   Link any materially superseded finding to its replacement.
 - Record a published repair separately from a reviewer's confirmation.
   A resolved thread without a supported disposition remains unexplained.
-  Confirmations carry the candidate they covered. After a push or retarget,
-  retain old evidence for that revision and check what needs reassessment.
+  Confirmations carry the candidate they covered. A confirmation covers both
+  the base and head of the candidate it assessed, so a retarget that changes
+  the base invalidates it even when the head is unchanged. After a push or
+  retarget, retain old evidence for that revision and check what needs
+  reassessment.
+- Write confirmation cells as `<permalink> for <base>..<head>`, `pending`, or
+  `unavailable`, so `scripts/review_index.py rebuild` can recover the binding.
 - Link evidence for a rejection. For a deferral, link the maintainer's
   authorization and the follow-up issue, and ensure that issue links the
   original finding. Apply the existing readiness and merge rules.

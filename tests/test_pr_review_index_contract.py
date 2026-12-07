@@ -1,78 +1,82 @@
-"""Behavioural and contract tests for the published review index workflow.
+"""Contract tests for the published review index guidance.
 
-The review-index reference describes a workflow that is executable as a small
-model: find the single maintained index across paginated discussion pages,
-coordinate competing markers instead of creating a duplicate, rebuild a lost
-ledger without promoting drafts, and keep confirmations bound to the candidate
-they covered. The tests below exercise those cases and require the shipped
-references to keep stating every rule the model depends on.
+The review-index reference and its companion templates are prose. These tests
+require each rule in the section that governs it, forbid contrary guidance in
+that section, and pin the response templates and documentation anchors. The
+executable lookup and recovery logic is tested at its shipped helper boundary
+in `test_review_index_helper.py` and `test_review_index_gh_boundary.py`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from pathlib import Path
+import re
 
 import pytest
 
-from pr_review_index_model import (
-    ABSENT,
-    COMPETING,
-    CONFIRMED,
-    COORDINATE,
-    CREATE,
-    FOUND,
-    PENDING,
+from pr_review_index_contract_support import (
+    FORBIDDEN_CLAUSES,
     RULE_CITATIONS,
-    STALE,
-    UNAVAILABLE,
-    UNKNOWN_DISPOSITION,
-    UPDATE,
-    Comment,
-    Draft,
-    Finding,
-    LocalEvidence,
-    build_readiness_record,
-    confirmation_state,
-    find_review_index,
-    permalink_kind,
-    readiness_summary,
-    rebuild_ledger,
     review_index_contract,
-    source_header,
 )
-from skill_contract_support import mutate_one_clause
+from skill_contract_support import (
+    fenced_request,
+    mutate_one_clause,
+    raw_section,
+)
 
 
-SKILLS = Path(__file__).resolve().parents[1] / "skills"
+ROOT = Path(__file__).resolve().parents[1]
+SKILLS = ROOT / "skills"
 REVIEW = SKILLS / "pr-babysitting"
 INDEX = REVIEW / "references" / "review-index.md"
 COMMENTS = REVIEW / "references" / "comments.md"
+COMENQ = SKILLS / "comenq-coderabbit" / "references" / "evidence-and-rehearsal.md"
+GUIDE = ROOT / "docs" / "users-guide.md"
+MIGRATION = ROOT / "docs" / "v0-3-0-migration-guide.md"
 
 
-def _prose(path: Path) -> str:
-    """Read the shipped text without making assertions depend on wrapping."""
-    return " ".join(path.read_text(encoding="utf-8").split())
+def _text(path: Path) -> str:
+    """Read one shipped document."""
+    return path.read_text(encoding="utf-8")
 
 
-def _index_comment(comment_id: int, pr_number: int = 326) -> Comment:
-    """Build a well-formed published index comment for the given PR."""
-    return Comment(
-        id=comment_id,
-        body=(
-            "<!-- pr-review-index -->\n\n"
-            f"PR: #{pr_number}\n"
-            "Repository: leynos/agent-helper-scripts\n"
-            "| Finding | Disposition | Evidence or follow-up | Confirmation |"
-        ),
-    )
+def _documents() -> dict[str, str]:
+    """Read the three documents the index contract covers."""
+    return {
+        "index": _text(INDEX),
+        "comments": _text(COMMENTS),
+        "comenq": _text(COMENQ),
+    }
 
 
-@pytest.mark.parametrize("skill", ["comenq-coderabbit", "pr-babysitting", "sdlc-implementation"])
+def _insert_into_section(markdown: str, heading: str, clause: str) -> str:
+    """Append a contrary clause inside one level-2 section's body."""
+    body = raw_section(markdown, heading)
+    return markdown.replace(body, body + "\n" + clause + "\n", 1)
+
+
+def _remove_citation(markdown: str, heading: str | None, sentence: str) -> str:
+    """Delete one cited sentence from the document or its governing section."""
+    if heading is None:
+        return mutate_one_clause(markdown, sentence, "")
+    body = raw_section(markdown, heading)
+    return markdown.replace(body, mutate_one_clause(body, sentence, ""), 1)
+
+
+def _slug(heading: str) -> str:
+    """Return the GitHub anchor for a Markdown heading."""
+    cleaned = re.sub(r"[^a-z0-9 -]", "", heading.lower())
+    return cleaned.replace(" ", "-")
+
+
+@pytest.mark.parametrize(
+    "skill", ["comenq-coderabbit", "pr-babysitting", "sdlc-implementation"]
+)
 def test_review_skills_link_the_same_index(skill: str) -> None:
     """Follow each skill's handoff to the same canonical index reference."""
     path = SKILLS / skill / "SKILL.md"
-    text = _prose(path)
+    text = " ".join(_text(path).split())
     relative = (
         "references/review-index.md"
         if skill == "pr-babysitting"
@@ -82,196 +86,136 @@ def test_review_skills_link_the_same_index(skill: str) -> None:
     assert (path.parent / relative).resolve() == INDEX
 
 
-def test_standalone_templates_request_reciprocal_traceability() -> None:
-    """The outbound examples name their sources and ask for reviewed scope."""
-    text = _prose(COMMENTS)
-    standalone = text.split("## Standalone responses", 1)[1].split("## Pre-merge checks", 1)[0]
-    assert standalone.count("In response to:") >= 3
-    for fragment in (
-        "#issuecomment-…",
-        "#pullrequestreview-…",
-        "#discussion_r…",
-        "link the source permalink",
-        "reviewed candidate",
-        "findings you could not reassess",
-    ):
-        assert fragment in standalone
+def test_review_references_state_every_modelled_rule() -> None:
+    """Each shipped rule remains in the section that supplies its context."""
+    documents = _documents()
+    review_index_contract(
+        documents["index"], documents["comments"], documents["comenq"]
+    )
 
 
-def test_lost_local_ledger_remains_subordinate_to_published_evidence() -> None:
-    """Recovery preserves unresolved findings and keeps unsent material local."""
-    text = _prose(INDEX)
-    for fragment in (
-        "source of truth for published findings",
-        "<!-- pr-review-index -->",
-        "rebuild it from the current GitHub objects",
-        "Preserve findings whose disposition is unknown.",
-        "any unsent draft as pending.",
-        "retain old evidence for that revision",
-    ):
-        assert fragment in text
+@pytest.mark.parametrize("rule", list(RULE_CITATIONS))
+def test_contract_notices_a_removed_rule(rule: str) -> None:
+    """Deleting any cited sentence makes the contract fail with its rule name."""
+    citation = RULE_CITATIONS[rule]
+    documents = _documents()
+    documents[citation.document] = _remove_citation(
+        documents[citation.document], citation.heading, citation.sentence
+    )
+    with pytest.raises(AssertionError, match=rule):
+        review_index_contract(
+            documents["index"], documents["comments"], documents["comenq"]
+        )
+
+
+def test_contract_notices_a_rule_moved_out_of_its_section() -> None:
+    """A clause in the wrong section no longer supplies its context."""
+    citation = RULE_CITATIONS["update-in-place"]
+    mutated = mutate_one_clause(_text(INDEX), citation.sentence, "", move=True)
+    with pytest.raises(AssertionError, match="update-in-place"):
+        review_index_contract(mutated, _text(COMMENTS), _text(COMENQ))
 
 
 @pytest.mark.parametrize(
-    ("pages", "expected"),
+    ("rule", "clause"),
     [
-        ([[], []], ABSENT),
-        ([[Comment(1, "an ordinary comment")], []], ABSENT),
-        ([], ABSENT),
-        ([[], [_index_comment(7)]], FOUND),
-        ([[_index_comment(7), _index_comment(8)], []], COMPETING),
-        ([[], [_index_comment(7), _index_comment(8)]], COMPETING),
+        (rule, clause)
+        for rule, clauses in FORBIDDEN_CLAUSES.items()
+        for clause in clauses
     ],
     ids=[
-        "empty-pages",
-        "no-index-marker",
-        "no-pages",
-        "index-on-a-later-page",
-        "two-indexes-on-one-page",
-        "two-indexes-across-pages",
+        f"{rule}:{index}"
+        for rule, clauses in FORBIDDEN_CLAUSES.items()
+        for index, _ in enumerate(clauses)
     ],
 )
-def test_find_review_index_across_paginated_pages(
-    pages: Sequence[Sequence[Comment]], expected: str
-) -> None:
-    """Zero, one and multiple markers behave the same on any page."""
-    lookup = find_review_index(pages, pr_number=326)
-    assert lookup.state == expected
-    if expected == ABSENT:
-        assert lookup.action == CREATE
-    elif expected == FOUND:
-        assert lookup.action == UPDATE
-    else:
-        assert lookup.action == COORDINATE
-        assert lookup.comment is None
-
-
-def test_index_marker_for_another_pr_is_not_adopted() -> None:
-    """A matching marker cannot be reused when it names a different PR."""
-    lookup = find_review_index([[_index_comment(7, pr_number=999)]], pr_number=326)
-    assert lookup.state == ABSENT
-    assert lookup.action == CREATE
-
-
-def test_agreed_comment_id_resolves_competing_markers() -> None:
-    """The agreed ID selects the maintained index instead of duplicating it."""
-    lookup = find_review_index(
-        [[_index_comment(7), _index_comment(8)]],
-        pr_number=326,
-        agreed_comment_id=8,
+def test_contract_notices_a_contrary_rule(rule: str, clause: str) -> None:
+    """Contrary guidance inside the governing section fails the contract."""
+    citation = RULE_CITATIONS[rule]
+    assert citation.heading is not None
+    documents = _documents()
+    documents[citation.document] = _insert_into_section(
+        documents[citation.document], citation.heading, clause
     )
-    assert lookup.state == FOUND
-    assert lookup.action == UPDATE
-    assert lookup.comment is not None
-    assert lookup.comment.id == 8
+    with pytest.raises(AssertionError, match="contrary"):
+        review_index_contract(
+            documents["index"], documents["comments"], documents["comenq"]
+        )
 
 
-def test_uneditable_index_is_coordinated_not_duplicated() -> None:
-    """An identity that cannot edit the index must not create a rival one."""
-    lookup = find_review_index([[_index_comment(7)]], pr_number=326, can_edit=False)
-    assert lookup.state == FOUND
-    assert lookup.action == COORDINATE
+def test_standalone_templates_open_with_their_sources() -> None:
+    """Each standalone template puts its source before the CodeRabbit mention."""
+    text = _text(COMMENTS)
+    standalone = text.split("## Standalone responses", 1)[1].split(
+        "## Review-banner findings", 1
+    )[0]
+    banner = text.split("## Review-banner findings", 1)[1].split(
+        "## Pre-merge checks", 1
+    )[0]
+    for section_text in (standalone, banner):
+        fences = re.findall(r"^```text\n(.*?)^```", section_text, re.M | re.S)
+        assert fences, "each response section must ship a template"
+        for fence in fences:
+            assert fence.index("In response to:") < fence.index("@coderabbitai")
 
 
-def test_lost_ledger_rebuild_preserves_unknown_findings_and_pending_drafts() -> None:
-    """Recovery keeps unresolved findings, pending drafts and revision evidence."""
-    head = "a" * 40
-    findings = [
-        Finding(source="https://example.test/pull/1#discussion_r1"),
-        Finding(
-            source="https://example.test/pull/1#issuecomment-2",
-            disposition="fixed",
-            evidence="commit abc123",
-            confirmation="https://example.test/pull/1#issuecomment-3",
-            confirmed_head=head,
-        ),
-    ]
-    drafts = [
-        Draft("unposted acknowledgement"),
-        Draft("published reply", published_url="https://example.test/pull/1#issuecomment-4"),
-    ]
-    evidence = [
-        LocalEvidence(revision=head, summary="gates passed"),
-        LocalEvidence(revision="b" * 40, summary="spelling failed"),
-    ]
-    ledger = rebuild_ledger(findings, drafts, evidence)
-    assert [finding.disposition for finding in ledger.findings] == [
-        UNKNOWN_DISPOSITION,
-        "fixed",
-    ]
-    assert [draft.body for draft in ledger.pending_drafts] == [
-        "unposted acknowledgement"
-    ]
-    assert [item.revision for item in ledger.evidence] == [head, "b" * 40]
-    retained = " ".join(item.summary for item in ledger.evidence)
-    assert "unposted acknowledgement" not in retained
-    assert "published reply" not in retained
+def test_pre_merge_template_links_source_index_and_candidate() -> None:
+    """A copied pre-merge reconciliation carries its source, index and head."""
+    template = fenced_request(_text(COMMENTS), "Pre-merge checks")
+    for field in (
+        "In response to: <pre-merge summary or review permalink>",
+        "Published review index: <issue comment permalink>.",
+        "In your reply, link each source and the reviewed base/head",
+        "identify anything you could not reassess",
+    ):
+        assert field in template
 
 
-def test_confirmation_is_bound_to_the_candidate_it_covered() -> None:
-    """An approval for one head never transfers to a later candidate."""
-    confirmed_head = "a" * 40
-    finding = Finding(
-        source="https://example.test/pull/1#pullrequestreview-1",
-        disposition="fixed",
-        confirmation="https://example.test/pull/1#issuecomment-2",
-        confirmed_head=confirmed_head,
-    )
-    assert confirmation_state(finding, confirmed_head) == CONFIRMED
-    assert confirmation_state(finding, "b" * 40) == STALE
-    assert confirmation_state(Finding("source"), "b" * 40) == UNAVAILABLE
-    assert confirmation_state(Finding("source", confirmation=PENDING), "b" * 40) == PENDING
+def test_final_approval_template_names_index_and_open_items() -> None:
+    """The readiness template links the index and states every open item."""
+    template = fenced_request(_text(COMMENTS), "Final approval request")
+    for field in (
+        "Published review index: <issue comment permalink>.",
+        "Coverage gaps, approved deferrals and pending confirmations:",
+        "Published head: <full SHA>; base: <full SHA>.",
+    ):
+        assert field in template
 
 
 @pytest.mark.parametrize(
-    ("url", "kind"),
+    ("heading", "fields"),
     [
-        ("https://github.com/o/r/issues/1#issuecomment-2", "issue-comment"),
-        ("https://github.com/o/r/pull/1#pullrequestreview-2", "review"),
-        ("https://github.com/o/r/pull/1#discussion_r2", "inline-comment"),
-        ("https://github.com/o/r/pull/1", "other"),
+        (
+            "Review recovery handoff",
+            (
+                "In response to: <source permalink>",
+                "link the source and the reviewed base/head",
+                "confirm or reject the disposition above",
+            ),
+        ),
+        (
+            "Pre-merge checks reconciliation",
+            (
+                "In response to: <pre-merge summary or review permalink>",
+                "link each source and the reviewed base/head",
+                "state each row's disposition",
+            ),
+        ),
     ],
 )
-def test_permalink_kind_matches_the_github_object(url: str, kind: str) -> None:
-    """A response keeps the exact URL type of the object it answers."""
-    assert permalink_kind(url) == kind
-
-
-def test_standalone_header_omits_a_source_for_a_new_question() -> None:
-    """New questions carry no invented antecedent."""
-    assert source_header([]) == ()
-    assert source_header(
-        [
-            "https://github.com/o/r/issues/1#issuecomment-2",
-            "https://github.com/o/r/pull/1#pullrequestreview-3",
-        ]
-    ) == (
-        "In response to: https://github.com/o/r/issues/1#issuecomment-2",
-        "In response to: https://github.com/o/r/pull/1#pullrequestreview-3",
-    )
-
-
-def test_readiness_record_links_index_and_states_open_items() -> None:
-    """The closeout record navigates from the index to every outstanding item."""
-    record = build_readiness_record(
-        index_url="https://github.com/o/r/pull/1#issuecomment-9",
-        head="c" * 40,
-        coverage_gaps=("docs review pending",),
-        deferrals=("follow-up #9",),
-        pending_confirmations=("https://github.com/o/r/pull/1#issuecomment-8",),
-    )
-    summary = readiness_summary(record)
-    assert record.index_url in summary
-    assert record.head in summary
-    assert "docs review pending" in summary
-    assert "follow-up #9" in summary
-    assert "#issuecomment-8" in summary
+def test_comenq_templates_request_reciprocal_traceability(
+    heading: str, fields: tuple[str, ...]
+) -> None:
+    """The CodeRabbit skill's copied templates identify their source in turn."""
+    template = fenced_request(_text(COMENQ), heading)
+    for field in fields:
+        assert field in template
 
 
 def test_users_guide_documents_the_published_index() -> None:
     """Operators can find the index, ledger and response rules in the guide."""
-    guide = _prose(Path(__file__).resolve().parents[1] / "docs/users-guide.md")
-    section = guide.split("### Review index and scratch ledger", 1)[1].split(
+    guide = " ".join(_text(GUIDE).split())
+    section_text = guide.split("### Review index and scratch ledger", 1)[1].split(
         "### Conflicted or outdated PRs", 1
     )[0]
     for fragment in (
@@ -280,31 +224,13 @@ def test_users_guide_documents_the_published_index() -> None:
         "In response to:",
         "coverage gaps",
         "pending confirmations",
-        "v0-3-0-migration-guide.md#review-index-and-source-linked-responses",
+        "scripts/review_index.py",
     ):
-        assert fragment in section
+        assert fragment in section_text
 
 
-def test_review_references_state_every_modelled_rule() -> None:
-    """The model cannot enforce a rule the shipped references no longer state."""
-    review_index_contract(
-        INDEX.read_text(encoding="utf-8"),
-        COMMENTS.read_text(encoding="utf-8"),
-    )
-
-
-@pytest.mark.parametrize(
-    ("rule", "sentence"),
-    RULE_CITATIONS.items(),
-    ids=list(RULE_CITATIONS),
-)
-def test_contract_notices_a_removed_rule(rule: str, sentence: str) -> None:
-    """Deleting any cited sentence makes the contract fail with its rule name."""
-    index_text = INDEX.read_text(encoding="utf-8")
-    comments_text = COMMENTS.read_text(encoding="utf-8")
-    if sentence in " ".join(index_text.split()):
-        index_text = mutate_one_clause(index_text, sentence, "")
-    else:
-        comments_text = mutate_one_clause(comments_text, sentence, "")
-    with pytest.raises(AssertionError, match=rule):
-        review_index_contract(index_text, comments_text)
+def test_migration_guide_heading_supplies_the_linked_anchor() -> None:
+    """The users' guide anchor resolves to a real migration-guide heading."""
+    heading = "Review index and source-linked responses"
+    assert f"### {heading}" in _text(MIGRATION)
+    assert f"#{_slug(heading)}" in _text(GUIDE)

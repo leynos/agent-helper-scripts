@@ -82,6 +82,13 @@ The [scratch layout contract](../skills/scratch/references/layout.md) is
 authoritative for category placement, `scratch.toml` metadata, provenance,
 retention and cleanup decisions.
 
+The `pr-babysitting` review workflow uses the same sidecar for its delivery
+ledger and retained evidence: `active/pr-<number>-review/` holds coordination
+state, ownership and unposted drafts, and `evidence/pr-<number>-review/` holds
+retained logs and captures. See the
+[review index reference](../skills/pr-babysitting/references/review-index.md#find-or-recover-the-ledger-and-index)
+for recovery and retention rules.
+
 ## Bootstrap flags
 
 The supported user-facing flags are documented in
@@ -978,6 +985,24 @@ existing fix PR is reused only as a base branch, because a PR belongs to one
 stack; only a newly created fix PR becomes a stack layer. Its contract test
 keeps every decision and constraint cited by the shipped skill, and proves each
 input changes the result.
+
+The review-index workflow has an executable half.
+`skills/pr-babysitting/scripts/review_index.py` locates one published index
+across paginated issue-comment pages, reports create/update/coordinate,
+rebuilds a lost ledger without promoting drafts, and binds confirmations to a
+base/head pair. Its `find` and `rebuild` commands read the JSON shapes
+`gh api --paginate --slurp` prints and never write to GitHub.
+`tests/review_index_test_support.py` loads the shipped file by path.
+`tests/test_review_index_helper.py` covers lookup, recovery and confirmation;
+`tests/test_review_index_properties.py` checks page-partition,
+candidate-binding and draft invariants;
+`tests/test_review_index_gh_boundary.py` drives a recorded `gh` stand-in and
+feeds its paginated output to the helper.
+`tests/pr_review_index_contract_support.py` holds the section-local rule table
+and forbidden-clause map that `tests/test_pr_review_index_contract.py` applies
+to `review-index.md`, `comments.md` and the CodeRabbit evidence reference. Each
+rule must appear in its governing section, and contrary guidance in that
+section fails. The same test pins the users' guide and migration-guide headings.
 
 ### PR-readiness behavioural specification
 

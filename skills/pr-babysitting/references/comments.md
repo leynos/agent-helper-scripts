@@ -252,6 +252,8 @@ Copy the live failed/warning heading and relevant table rows. Preserve the
 check names and severities rather than substituting a remembered summary.
 
 ```text
+In response to: <pre-merge summary or review permalink>
+
 @coderabbitai Have the following pre-merge findings now been resolved for
 <published head SHA>, based on <base SHA>?
 
@@ -263,8 +265,12 @@ Dispositions and evidence:
 Documentation scope: <what changed for users, what changed for developers,
 and the appropriate documentation or evidence of inapplicability>.
 
+Published review index: <issue comment permalink>.
+
 Do not treat warnings as optional or aspirational. Please confirm the resolved
 rows and provide an AI coding agent prompt for any valid remaining work.
+In your reply, link each source and the reviewed base/head, identify anything
+you could not reassess, and state each row's disposition.
 Please keep separately planned follow-up actions outside this PR's scope.
 ```
 

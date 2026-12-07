@@ -225,7 +225,9 @@ the skills with `install-skills` to pick up the changes.
   `<!-- pr-review-index -->` with finding, disposition, evidence, and
   confirmation columns. Agents find an existing index by that marker or an
   agreed comment ID and update it in place instead of posting competing
-  summaries. See the
+  summaries. The skill ships `scripts/review_index.py` to perform the lookup
+  and recovery mechanically from saved `gh api --paginate --slurp` output. See
+  the
   [review index reference](../skills/pr-babysitting/references/review-index.md).
 - **Scratch ledger.** The local delivery ledger remains a scratch sidecar
   outside the tracked diff. It records coordination, retained evidence, and

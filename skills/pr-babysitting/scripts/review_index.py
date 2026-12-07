@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Find, recover and reconcile the published pull-request review index.
+
+The `pr-babysitting` skill keeps one maintained issue comment as the published
+review index and a local scratch ledger for coordination. This helper performs
+the mechanical part an agent would otherwise re-derive: locate the one index
+comment across paginated GitHub comment pages, decide whether to create,
+update or coordinate, rebuild a lost ledger from the index table, and report
+whether a confirmation still covers the candidate under assessment.
+
+Input uses the JSON shapes GitHub's issue-comment API returns, so this adds no
+new serialization. The helper never posts or edits anything. Feed it the
+output of ``gh api --paginate --slurp .../issues/<n>/comments`` and apply the
+result through the documented comment routes.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+import sys
+
+
+INDEX_MARKER = "<!-- pr-review-index -->"
+
+ABSENT = "absent"
+FOUND = "found"
+COMPETING = "competing"
+
+CREATE = "create"
+UPDATE = "update"
+COORDINATE = "coordinate"
+
+CONFIRMED = "confirmed"
+PENDING = "pending"
+STALE = "stale"
+UNAVAILABLE = "unavailable"
+UNKNOWN = "unknown"
+
+TABLE_HEADER = ("finding", "disposition", "evidence or follow-up", "confirmation")
+_SEPARATOR = re.compile(r":?-{3,}:?")
+_PR_LINE = re.compile(r"(?m)^[ \t]*PR:[ \t]*#([0-9]+)[ \t]*$")
+_PULL_URL = re.compile(r"/pull/([0-9]+)(?![0-9])")
+_CONFIRMED_FOR = re.compile(
+    r"(?P<url>https?://\S+)\s+for\s+"
+    r"(?P<base>[0-9a-f]{7,40})\.\.(?P<head>[0-9a-f]{7,40})",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, order=True)
+class Candidate:
+    """A review candidate identified by its base and head commits."""
+
+    base: str
+    head: str
+
+
+@dataclass(frozen=True)
+class Comment:
+    """One issue comment from a GitHub discussion listing."""
+
+    id: int
+    body: str
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One published finding and its separately tracked confirmation."""
+
+    source: str
+    disposition: str = UNKNOWN
+    evidence: str = ""
+    confirmation: str = UNAVAILABLE
+    confirmed_candidate: Candidate | None = None
+
+
+@dataclass(frozen=True)
+class Draft:
+    """A local draft with its published permalink, when one exists."""
+
+    body: str
+    published_url: str | None = None
+
+
+@dataclass(frozen=True)
+class LocalEvidence:
+    """A local execution record tied to the revision it covers."""
+
+    revision: str
+    summary: str
+
+
+@dataclass(frozen=True)
+class IndexLookup:
+    """The index the coordinator found and the action it should take."""
+
+    state: str
+    action: str
+    comment: Comment | None
+    matches: tuple[Comment, ...]
+
+
+@dataclass(frozen=True)
+class RecoveredLedger:
+    """The findings, pending drafts and retained evidence after recovery."""
+
+    findings: tuple[Finding, ...]
+    pending_drafts: tuple[Draft, ...]
+    evidence: tuple[LocalEvidence, ...]
+
+
+def names_pull_request(body: str, pr_number: int) -> bool:
+    """Return whether an index body names exactly this pull request.
+
+    Parameters
+    ----------
+    body : str
+        Candidate index comment body.
+    pr_number : int
+        Pull request number the lookup is for.
+
+    Returns
+    -------
+    bool
+        True when a ``PR: #<number>`` line or a ``/pull/<number>`` URL names
+        the same number. Matching captures complete digit runs, so ``#326``
+        does not adopt an index for ``#3260``.
+    """
+    return any(
+        int(match.group(1)) == pr_number for match in _PR_LINE.finditer(body)
+    ) or any(int(match.group(1)) == pr_number for match in _PULL_URL.finditer(body))
+
+
+def find_index(
+    pages: Sequence[Sequence[Comment]],
+    pr_number: int,
+    *,
+    agreed_comment_id: int | None = None,
+    can_edit: bool = True,
+) -> IndexLookup:
+    """Select the maintained index across paginated comments, or say why not.
+
+    Parameters
+    ----------
+    pages : Sequence[Sequence[Comment]]
+        Issue-comment pages in API order.
+    pr_number : int
+        Pull request number the index must name.
+    agreed_comment_id : int | None, optional
+        Comment ID agreed with the current index owner. Defaults to None.
+    can_edit : bool, optional
+        Whether the current identity may edit the selected comment. Defaults
+        to true.
+
+    Returns
+    -------
+    IndexLookup
+        The selected index and the action to take. Competing or uneditable
+        indexes return ``coordinate`` rather than allowing a duplicate.
+    """
+    comments = [comment for page in pages for comment in page]
+    indexes = [
+        comment
+        for comment in comments
+        if INDEX_MARKER in comment.body
+        and names_pull_request(comment.body, pr_number)
+    ]
+    if agreed_comment_id is not None:
+        agreed = [comment for comment in indexes if comment.id == agreed_comment_id]
+        if len(agreed) == 1:
+            return IndexLookup(
+                FOUND,
+                UPDATE if can_edit else COORDINATE,
+                agreed[0],
+                tuple(indexes),
+            )
+    if not indexes:
+        return IndexLookup(ABSENT, CREATE, None, ())
+    if len(indexes) > 1:
+        return IndexLookup(COMPETING, COORDINATE, None, tuple(indexes))
+    return IndexLookup(
+        FOUND,
+        UPDATE if can_edit else COORDINATE,
+        indexes[0],
+        tuple(indexes),
+    )
+
+
+def _cells(line: str) -> list[str] | None:
+    """Return the cells of one Markdown table row, or None for other lines."""
+    stripped = line.strip()
+    if not (stripped.startswith("|") and stripped.endswith("|")):
+        return None
+    return [cell.strip() for cell in stripped[1:-1].split("|")]
+
+
+def _is_separator(cells: Sequence[str]) -> bool:
+    """Return whether a row is the table's header/body separator."""
+    return bool(cells) and all(
+        _SEPARATOR.fullmatch(cell.replace(" ", "")) is not None for cell in cells
+    )
+
+
+def _parse_confirmation(cell: str) -> tuple[str, Candidate | None]:
+    """Read a confirmation cell into its text and the candidate it covered."""
+    text = cell.strip()
+    match = _CONFIRMED_FOR.search(text)
+    if match:
+        return (
+            match.group("url"),
+            Candidate(match.group("base"), match.group("head")),
+        )
+    lowered = text.lower()
+    if lowered.startswith(PENDING):
+        return PENDING, None
+    if not text or lowered in {"-", UNAVAILABLE}:
+        return UNAVAILABLE, None
+    return text, None
+
+
+def parse_index_table(body: str) -> tuple[Finding, ...]:
+    """Read the published index table from an index comment body.
+
+    Parameters
+    ----------
+    body : str
+        Issue comment body carrying the maintained index.
+
+    Returns
+    -------
+    tuple[Finding, ...]
+        One finding per table row, in published order. Rows without a source
+        permalink are ignored, and an empty disposition stays ``unknown``.
+    """
+    findings: list[Finding] = []
+    seen_header = False
+    for line in body.splitlines():
+        cells = _cells(line)
+        if cells is None:
+            if seen_header and findings:
+                break
+            continue
+        if tuple(cell.lower() for cell in cells[:4]) == TABLE_HEADER:
+            seen_header = True
+            continue
+        if not seen_header or _is_separator(cells) or len(cells) < 4:
+            continue
+        source, disposition, evidence, confirmation = cells[:4]
+        if not source.startswith("http"):
+            continue
+        confirmation_text, candidate = _parse_confirmation(confirmation)
+        findings.append(
+            Finding(
+                source=source,
+                disposition=disposition or UNKNOWN,
+                evidence=evidence,
+                confirmation=confirmation_text,
+                confirmed_candidate=candidate,
+            )
+        )
+    return tuple(findings)
+
+
+def rebuild_ledger(
+    index: Comment | None,
+    drafts: Iterable[Draft],
+    local_evidence: Iterable[LocalEvidence],
+) -> RecoveredLedger:
+    """Rebuild the local ledger from the index comment and retained records.
+
+    Published findings keep their disposition, including an unknown one.
+    Drafts without a published permalink remain pending and never become
+    evidence; local records retain the revision they cover.
+
+    Parameters
+    ----------
+    index : Comment | None
+        The selected index comment, or None when no index is published.
+    drafts : Iterable[Draft]
+        Local drafts, each carrying its published permalink when it has one.
+    local_evidence : Iterable[LocalEvidence]
+        Retained local execution records and the revision each covers.
+
+    Returns
+    -------
+    RecoveredLedger
+        The rebuilt findings, pending drafts and retained evidence.
+    """
+    return RecoveredLedger(
+        findings=parse_index_table(index.body) if index is not None else (),
+        pending_drafts=tuple(
+            draft for draft in drafts if draft.published_url is None
+        ),
+        evidence=tuple(local_evidence),
+    )
+
+
+def confirmation_state(finding: Finding, candidate: Candidate) -> str:
+    """Return the confirmation state for the candidate being assessed.
+
+    Parameters
+    ----------
+    finding : Finding
+        The finding whose confirmation is being read.
+    candidate : Candidate
+        Base and head under assessment. A retarget changes the base and
+        therefore invalidates a confirmation that covered the older pair.
+
+    Returns
+    -------
+    str
+        ``confirmed`` only for the candidate pair the confirmation covered;
+        ``stale`` when it covered another pair; otherwise the recorded
+        ``pending`` or ``unavailable`` state.
+    """
+    if finding.confirmed_candidate is None:
+        return PENDING if finding.confirmation == PENDING else UNAVAILABLE
+    if finding.confirmed_candidate == candidate:
+        return CONFIRMED
+    return STALE
+
+
+def source_header(sources: Sequence[str]) -> tuple[str, ...]:
+    """Render one source line per permalink, or none for a new question.
+
+    Parameters
+    ----------
+    sources : Sequence[str]
+        Exact permalinks of the objects the response answers.
+
+    Returns
+    -------
+    tuple[str, ...]
+        One ``In response to:`` line per source, in the given order.
+    """
+    return tuple(f"In response to: {source}" for source in sources)
+
+
+def permalink_kind(url: str) -> str:
+    """Classify a GitHub permalink by the exact object it addresses.
+
+    Parameters
+    ----------
+    url : str
+        Candidate permalink.
+
+    Returns
+    -------
+    str
+        ``issue-comment``, ``review``, ``inline-comment``, or ``other``.
+    """
+    for fragment, kind in (
+        ("#issuecomment-", "issue-comment"),
+        ("#pullrequestreview-", "review"),
+        ("#discussion_r", "inline-comment"),
+    ):
+        if fragment in url:
+            return kind
+    return "other"
+
+
+def _read_json(source: str) -> object:
+    """Read one JSON document from a path, or from standard input for ``-``."""
+    if source == "-":
+        return json.load(sys.stdin)
+    return json.loads(Path(source).read_text(encoding="utf-8"))
+
+
+def _comment_pages(payload: object) -> tuple[tuple[Comment, ...], ...]:
+    """Convert a slurped paginated listing or a flat listing into pages."""
+    if not isinstance(payload, list):
+        raise SystemExit("review_index: expected a JSON list of comments")
+    if all(isinstance(page, list) for page in payload):
+        pages = payload
+    elif all(isinstance(item, dict) for item in payload):
+        pages = [payload]
+    else:
+        raise SystemExit(
+            "review_index: expected comment pages or a flat comment list"
+        )
+    return tuple(
+        tuple(
+            Comment(id=int(item["id"]), body=str(item.get("body", "")))
+            for item in page
+        )
+        for page in pages
+    )
+
+
+def _drafts(payload: object) -> tuple[Draft, ...]:
+    """Convert a JSON list of draft records into drafts."""
+    if not isinstance(payload, list):
+        raise SystemExit("review_index: expected a JSON list of drafts")
+    return tuple(
+        Draft(
+            body=str(item.get("body", "")),
+            published_url=item.get("published_url"),
+        )
+        for item in payload
+        if isinstance(item, dict)
+    )
+
+
+def _evidence(payload: object) -> tuple[LocalEvidence, ...]:
+    """Convert a JSON list of evidence records into local evidence."""
+    if not isinstance(payload, list):
+        raise SystemExit("review_index: expected a JSON list of evidence records")
+    return tuple(
+        LocalEvidence(
+            revision=str(item.get("revision", "")),
+            summary=str(item.get("summary", "")),
+        )
+        for item in payload
+        if isinstance(item, dict)
+    )
+
+
+def _lookup_payload(lookup: IndexLookup) -> dict[str, object]:
+    """Render one lookup as the JSON result the command prints."""
+    return {
+        "state": lookup.state,
+        "action": lookup.action,
+        "comment_id": lookup.comment.id if lookup.comment is not None else None,
+        "matches": [comment.id for comment in lookup.matches],
+    }
+
+
+def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
+    """Render one recovered ledger as the JSON result the command prints."""
+    return {
+        "findings": [
+            {
+                "source": finding.source,
+                "disposition": finding.disposition,
+                "evidence": finding.evidence,
+                "confirmation": finding.confirmation,
+                "confirmed_candidate": (
+                    None
+                    if finding.confirmed_candidate is None
+                    else {
+                        "base": finding.confirmed_candidate.base,
+                        "head": finding.confirmed_candidate.head,
+                    }
+                ),
+            }
+            for finding in ledger.findings
+        ],
+        "pending_drafts": [
+            {"body": draft.body} for draft in ledger.pending_drafts
+        ],
+        "evidence": [
+            {"revision": item.revision, "summary": item.summary}
+            for item in ledger.evidence
+        ],
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run one lookup or recovery command and print its JSON result."""
+    parser = argparse.ArgumentParser(
+        prog="review_index.py",
+        description="Locate or recover the published PR review index.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    find = commands.add_parser("find", help="Locate the maintained index.")
+    find.add_argument("--pr", type=int, required=True)
+    find.add_argument("--agreed-id", type=int)
+    find.add_argument("--no-edit", action="store_true")
+    find.add_argument("pages", nargs="?", default="-")
+
+    rebuild = commands.add_parser("rebuild", help="Rebuild a lost local ledger.")
+    rebuild.add_argument("--pr", type=int, required=True)
+    rebuild.add_argument("--drafts")
+    rebuild.add_argument("--evidence")
+    rebuild.add_argument("pages", nargs="?", default="-")
+
+    arguments = parser.parse_args(argv)
+    pages = _comment_pages(_read_json(arguments.pages))
+    if arguments.command == "find":
+        lookup = find_index(
+            pages,
+            arguments.pr,
+            agreed_comment_id=arguments.agreed_id,
+            can_edit=not arguments.no_edit,
+        )
+        print(json.dumps(_lookup_payload(lookup), indent=2, sort_keys=True))
+        return 0
+
+    lookup = find_index(pages, arguments.pr)
+    index = lookup.comment if lookup.state == FOUND else None
+    drafts = _drafts(_read_json(arguments.drafts)) if arguments.drafts else ()
+    evidence = (
+        _evidence(_read_json(arguments.evidence)) if arguments.evidence else ()
+    )
+    ledger = rebuild_ledger(index, drafts, evidence)
+    print(json.dumps(_ledger_payload(ledger), indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

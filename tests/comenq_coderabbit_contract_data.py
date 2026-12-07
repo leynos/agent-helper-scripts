@@ -155,11 +155,17 @@ REHEARSAL_SCENARIO_COUNT = 17
 
 #: The two reconciliation templates are supplied text; preserve them verbatim.
 SUPPLIED_TEMPLATES = (
-    """@coderabbitai Have the following failed checks now been resolved?
+    """In response to: <pre-merge summary or review permalink>
+
+@coderabbitai Have the following failed checks now been resolved for <published head SHA>, based on <base SHA>?
 
 If further work is required, please provide an AI agent prompt for the remaining work to be done to address these failures.
 
+In your reply, link each source and the reviewed base/head, identify anything you could not reassess, and state each row's disposition.
+
 Do not treat warnings as optional or aspirational. Where a change is out of scope for this PR, propose a GitHub issue unless one exists already. (Treat o11y, code safety, documentation and validation coverage as in scope).
+
+Published review index: <issue comment permalink>.
 
 <table rows here, with heading>""",
     """@coderabbitai Has this now been resolved in the latest commit?

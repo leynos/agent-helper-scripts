@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Recorded `gh` stand-in for the review-index boundary tests.
+
+The fixture serves one paginated issue-comment listing from `comments.json`
+beside this file and records every invocation in `trace.jsonl`. Its answer is
+shaped like `gh api --paginate --slurp`: a JSON array whose elements are the
+pages. Any other route fails, so a test cannot mistake an unsupported call for
+data. The stand-in derives its data from its own location, so copying it beside
+a scenario file selects that scenario.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import sys
+
+
+RUN = Path(__file__).resolve().parent
+DATA = RUN / "comments.json"
+TRACE = RUN / "trace.jsonl"
+ROUTE = re.compile(r"repos/[^/]+/[^/]+/issues/[0-9]+/comments")
+MUTATION_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
+
+
+def main(argv: list[str]) -> int:
+    """Answer one supported invocation and record it."""
+    with TRACE.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(argv) + "\n")
+    route = next(
+        (part.lstrip("/") for part in argv if ROUTE.fullmatch(part.lstrip("/"))),
+        "",
+    )
+    if not route:
+        print("gh: unsupported route for the review-index fixture", file=sys.stderr)
+        return 2
+    if any(
+        part in MUTATION_FLAGS or part.startswith(("-f=", "-F=")) for part in argv
+    ):
+        print("gh: this fixture serves reads only", file=sys.stderr)
+        return 2
+    pages = json.loads(DATA.read_text(encoding="utf-8"))
+    if "--paginate" in argv and "--slurp" in argv:
+        print(json.dumps(pages))
+        return 0
+    if "--paginate" in argv:
+        for page in pages:
+            print(json.dumps(page))
+        return 0
+    print(json.dumps(pages[0] if pages else []))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
