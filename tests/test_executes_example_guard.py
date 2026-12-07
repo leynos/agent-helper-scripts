@@ -154,7 +154,7 @@ def test_the_contract_test_runs_when_selected_alone(
 ) -> None:
     """A selective contract run skips the collection comparison."""
     result = pytester.runpytest_subprocess(str(CONTRACT_PATH))
-    result.assert_outcomes(passed=4, skipped=1)
+    result.assert_outcomes(passed=6, skipped=1)
 
 
 def test_a_partial_selection_from_both_runtime_modules_skips_the_comparison(
@@ -168,7 +168,7 @@ def test_a_partial_selection_from_both_runtime_modules_skips_the_comparison(
         f"{CYCLOPTS_EXAMPLES_PATH}::"
         "test_scripts_declare_their_standalone_runtime[cyclopts-cli]",
     )
-    result.assert_outcomes(passed=6, skipped=1)
+    result.assert_outcomes(passed=8, skipped=1)
 
 
 def test_a_skipped_marker_with_an_unmarked_execution_still_fails(
