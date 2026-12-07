@@ -49,7 +49,10 @@ _CONFIRMED_FOR = re.compile(
     r"(?P<base>[0-9a-f]{7,40})\.\.(?P<head>[0-9a-f]{7,40})",
     re.IGNORECASE,
 )
-_SOURCE_LINK = re.compile(r"^\[[^\]]*\]\((?P<url>https?://[^)\s]+)\)$")
+_SOURCE_LINK = re.compile(
+    r"^\[(?P<text>[^\]]*)\]\((?P<url>https?://[^)\s]+)\)\s*(?P<label>.*)$"
+)
+_REQUEST_URL = re.compile(r"https?://[^)\s]+")
 
 
 @dataclass(frozen=True)
@@ -209,9 +212,9 @@ def _cells(line: str) -> list[str] | None:
     prose without shifting the remaining columns.
     """
     stripped = line.strip()
-    if not stripped.startswith("|"):
+    if "|" not in stripped:
         return None
-    body = stripped[1:]
+    body = stripped[1:] if stripped.startswith("|") else stripped
     if body.endswith("|"):
         body = body[:-1]
     cells: list[str] = []
@@ -251,8 +254,8 @@ def _source_identity(cell: str) -> tuple[str, str] | None:
     text = cell.strip()
     link = _SOURCE_LINK.fullmatch(text)
     if link:
-        label = re.match(r"^\[([^\]]*)\]", text)
-        return link.group("url"), label.group(1) if label else ""
+        label = link.group("label").strip() or link.group("text")
+        return link.group("url"), label
     if text.startswith("http"):
         parts = text.split(None, 1)
         return parts[0], parts[1].strip() if len(parts) > 1 else ""
@@ -272,10 +275,8 @@ def _parse_confirmation(
     text = cell.strip()
     lowered = text.casefold()
     if lowered.startswith(PENDING):
-        request = next(
-            (token for token in text.split() if token.startswith("http")), None
-        )
-        return PENDING, None, request
+        request_match = _REQUEST_URL.search(text)
+        return PENDING, None, request_match.group(0) if request_match else None
     if not text or lowered in {"-", UNAVAILABLE}:
         return UNAVAILABLE, None, None
     match = _CONFIRMED_FOR.fullmatch(text)
@@ -689,6 +690,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             states = [
                 {
                     "source": finding.source,
+                    "label": finding.label,
                     "state": confirmation_state(finding, candidate),
                 }
                 for finding in _findings(_read_json(arguments.findings))

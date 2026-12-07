@@ -208,6 +208,39 @@ def test_parse_index_table_accepts_rows_without_a_trailing_pipe() -> None:
     assert [finding.disposition for finding in findings] == ["fixed", "rejected"]
 
 
+def test_parse_index_table_accepts_a_table_without_leading_pipes() -> None:
+    """A Markdown table may omit the leading pipe on every row."""
+    body = (
+        "<!-- pr-review-index -->\nPR: #326\n\n"
+        "Finding | Disposition | Evidence or follow-up | Confirmation\n"
+        "--- | --- | --- | ---\n"
+        f"{SOURCE} (first) | fixed | one | pending\n"
+        f"{SOURCE} (second) | rejected | two | unavailable\n"
+    )
+    findings = review_index.parse_index_table(body)
+    assert [finding.label for finding in findings] == ["(first)", "(second)"]
+    assert [finding.disposition for finding in findings] == ["fixed", "rejected"]
+
+
+def test_parse_index_table_accepts_a_labelled_markdown_link() -> None:
+    """A Markdown source link may carry a label after the closing bracket."""
+    finding = review_index.parse_index_table(
+        _index(7, rows=(f"| [Finding]({SOURCE}) (Check) | fixed | e | pending |",)).body
+    )[0]
+    assert finding.source == SOURCE
+    assert finding.label == "(Check)"
+
+
+def test_markdown_linked_pending_request_is_preserved() -> None:
+    """A pending cell keeps a Markdown-linked request URL."""
+    cell = f"pending: [request]({CONFIRMATION}) for {BASE}..{HEAD}"
+    finding = review_index.parse_index_table(
+        _index(7, rows=(_row(confirmation=cell),)).body
+    )[0]
+    assert finding.confirmation == review_index.PENDING
+    assert finding.request == CONFIRMATION
+
+
 def test_parse_index_table_preserves_escaped_pipes() -> None:
     """An escaped pipe stays in its cell rather than shifting the columns."""
     body = _index(
@@ -529,6 +562,37 @@ def test_cli_confirmation_reports_each_state(tmp_path: Path) -> None:
         "confirmation", "--base", OTHER_BASE, "--head", HEAD, stdin=rebuilt.stdout
     )
     assert json.loads(retargeted.stdout)[0]["state"] == review_index.STALE
+
+
+def test_cli_confirmation_outputs_the_label(tmp_path: Path) -> None:
+    """Findings sharing a source remain distinguishable in the CLI output."""
+    rows = (
+        _row(label="(alpha)", confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),
+        _row(label="(beta)", confirmation="pending"),
+    )
+    pages_path = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(7, rows=rows).body}]],
+    )
+    rebuilt = _run_helper("rebuild", "--pr", "326", str(pages_path))
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    confirmed = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, stdin=rebuilt.stdout
+    )
+    assert confirmed.returncode == 0, confirmed.stderr
+    assert json.loads(confirmed.stdout) == [
+        {
+            "source": SOURCE,
+            "label": "(alpha)",
+            "state": review_index.CONFIRMED,
+        },
+        {
+            "source": SOURCE,
+            "label": "(beta)",
+            "state": review_index.PENDING,
+        },
+    ]
 
 
 @pytest.mark.parametrize(
