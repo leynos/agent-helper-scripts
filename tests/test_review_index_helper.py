@@ -347,18 +347,59 @@ def test_other_fence_forms_are_ignored(fenced_body: str) -> None:
 
 def test_fence_removal_preserves_the_table_boundary() -> None:
     """A removed fence separates the index table from a later table."""
-    body = _index(7, rows=(_row(),)).body + (
-        "```text\n"
-        f"| {SOURCE}-fenced | fixed | e | pending |\n"
-        "```\n"
-        "\n"
+    for separator in ("", "\n"):
+        body = _index(7, rows=(_row(),)).body + (
+            "```text\n"
+            f"| {SOURCE}-fenced | fixed | e | pending |\n"
+            "```\n"
+            f"{separator}"
+            "| alpha | beta |\n"
+            "| --- | --- |\n"
+            "| one | two |\n"
+        )
+        findings = review_index.parse_index_table(body)
+        assert len(findings) == 1
+        assert findings[0].source == SOURCE
+
+
+def test_empty_index_boundary_returns_an_empty_index() -> None:
+    """An empty index followed by a fence and another table stays empty."""
+    body = _index(7).body + (
+        "```text\n| x | y |\n```\n"
         "| alpha | beta |\n"
         "| --- | --- |\n"
         "| one | two |\n"
     )
-    findings = review_index.parse_index_table(body)
-    assert len(findings) == 1
-    assert findings[0].source == SOURCE
+    assert review_index.parse_index_table(body) == ()
+
+
+def test_confirmation_note_preserves_literal_pipes() -> None:
+    """A literal pipe in a note is not a note separator."""
+    index = _index(7, rows=(_row(confirmation="one \\| one"),))
+    finding = review_index.parse_index_table(index.body)[0]
+    assert finding.confirmation_note == "one | one"
+    github = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=review_index.UNAVAILABLE,
+            confirmation_note="handoff note",
+        ),
+    )
+    first = review_index.rebuild_ledger(_found(index), (), (), github)
+    note = first.findings[0].confirmation_note
+    assert "one | one" in note
+    assert "handoff note" in note
+    second = review_index.rebuild_ledger(
+        _found(index),
+        (),
+        (),
+        (review_index.Finding(
+            SOURCE,
+            confirmation=review_index.UNAVAILABLE,
+            confirmation_note=note,
+        ),),
+    )
+    assert second.findings[0].confirmation_note == note
 
 
 def test_fence_content_after_an_inner_delimiter_is_ignored() -> None:

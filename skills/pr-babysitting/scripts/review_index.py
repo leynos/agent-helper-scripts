@@ -45,6 +45,7 @@ UNKNOWN = "unknown"
 
 TABLE_HEADER = ("finding", "disposition", "evidence or follow-up", "confirmation")
 _SEPARATOR = re.compile(r":?-{3,}:?")
+_NOTE_SEPARATOR = " || "
 _PR_LINE = re.compile(r"(?m)^[ \t]*PR:[ \t]*#([0-9]+)[ \t]*$")
 _CONFIRMED_FOR = re.compile(
     r"(?P<url>https?://\S+)\s+for\s+"
@@ -372,7 +373,7 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
     for line in _outside_fences(body).splitlines():
         cells = _cells(line)
         if cells is None:
-            if seen_header and findings:
+            if seen_header:
                 break
             continue
         if tuple(cell.casefold() for cell in cells[:4]) == TABLE_HEADER:
@@ -555,16 +556,16 @@ def merge_findings(
             conflicted = True
         row_notes = [
             part.strip()
-            for part in row.confirmation_note.split(" | ")
+            for part in row.confirmation_note.split(_NOTE_SEPARATOR)
             if part.strip()
         ]
         new_notes = [
             part.strip()
-            for part in finding.confirmation_note.split(" | ")
+            for part in finding.confirmation_note.split(_NOTE_SEPARATOR)
             if part.strip()
         ]
         notes = list(dict.fromkeys([*row_notes, *new_notes]))
-        confirmation_note = " | ".join(notes)
+        confirmation_note = _NOTE_SEPARATOR.join(notes)
         if row_notes and new_notes and not set(row_notes).issubset(new_notes):
             conflicts.append(
                 f"{finding.source} {finding.label}: differing confirmation"
