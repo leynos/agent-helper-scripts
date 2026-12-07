@@ -601,3 +601,14 @@ def test_bounded_calls_preserve_evidence(tmp_path: Path) -> None:
     for call in calls:
         assert (call / "event-stream.stderr").read_text()
         assert (call / "event-stream.exit").read_text().split()[1] == "8"
+
+def test_canonical_observer_persists_rate_limit_state() -> None:
+    """The canonical observer records the same shared rate-limit state."""
+    operations = (
+        Path(__file__).resolve().parent.parent
+        / "skills/pr-babysitting/references/operations.md"
+    )
+    text = operations.read_text(encoding="utf-8")
+
+    assert 'record_rate_limit "$call_dir/reconcile-$checkpoint.stderr"' in text
+    assert 'record_rate_limit "$checks_stderr_file"' in text

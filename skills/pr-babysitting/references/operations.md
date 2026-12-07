@@ -124,6 +124,37 @@ cp "$expected_checks_file" "$call_expected_checks" 2>/dev/null \
   || : > "$call_expected_checks"
 checkpoint=0
 reconcile_failed=0
+record_rate_limit() {
+  rate_stderr=$1
+  status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+  rate_retry_after=$(sed -n \
+    's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
+    "$rate_stderr" 2>/dev/null | head -n 1)
+  rate_reset_at=$(sed -n \
+    's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
+    "$rate_stderr" 2>/dev/null | head -n 1)
+  now=$(date +%s)
+  rate_backoff=0
+  if [ -n "$rate_reset_at" ] && [ "$rate_reset_at" -gt "$now" ]; then
+    rate_backoff=$rate_reset_at
+  fi
+  if [ -n "$rate_retry_after" ]; then
+    rate_retry_until=$(( now + rate_retry_after ))
+    if [ "$rate_retry_until" -gt "$rate_backoff" ]; then
+      rate_backoff=$rate_retry_until
+    fi
+  fi
+  if [ "$rate_backoff" -gt "$now" ]; then
+    printf '%s\n' "$rate_backoff" \
+      > "$status_state_dir/status-check.backoff"
+    printf 'backoff until %s\n' "$rate_backoff" \
+      > "$status_state_dir/status-check.deferred"
+  else
+    : > "$status_state_dir/status-check.blocked"
+    printf 'blocked: status read needs a reset\n' \
+      > "$status_state_dir/status-check.deferred"
+  fi
+}
 reconcile() {
   reconcile_failed=0
   now=$(date +%s)
@@ -155,6 +186,7 @@ reconcile() {
   if [ "$view_status" -ne 0 ] \
     && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
       "$call_dir/reconcile-$checkpoint.stderr" 2>/dev/null; then
+    record_rate_limit "$call_dir/reconcile-$checkpoint.stderr"
     checks_status=125
     : > "$call_dir/reconcile-$checkpoint.tsv"
     printf 'rate limited on pr view\n' \
@@ -173,6 +205,11 @@ reconcile() {
     > "$call_dir/reconcile-$checkpoint.status"
   checks_stderr_file="$call_dir/reconcile-$checkpoint-checks.stderr"
   checkpoint=$(( checkpoint + 1 ))
+  if [ "$checks_status" -ne 125 ] \
+    && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+      "$checks_stderr_file" 2>/dev/null; then
+    record_rate_limit "$checks_stderr_file"
+  fi
   if [ "$view_status" -ne 0 ] \
     || { [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 1 ] \
       && [ "$checks_status" -ne 8 ] && [ "$checks_status" -ne 124 ]; } \
@@ -316,10 +353,11 @@ must appear before the set can be terminal. Each read is bounded by
 timed-out `gh pr view` records `observation-error`, as does a `gh pr checks`
 exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
 standard error. A `124` is the bounded read itself, not a transport failure. A
-rate-limited `gh pr view` skips the `gh pr checks` request for that checkpoint.
-A `gh pr checks` exit `8` keeps the wait open until the next complete rollup
-read, because a rerun can start between the two reads. A changed head or base
-records `superseded`, never `terminal`.
+rate-limited `gh pr view` skips the `gh pr checks` request for that checkpoint
+and records the shared backoff or block; a rate-limited `gh pr checks` records
+the same. A `gh pr checks` exit `8` keeps the wait open until the next complete
+rollup read, because a rerun can start between the two reads. A changed head or
+base records `superseded`, never `terminal`.
 
 The observer polls only local log files between GitHub reads; the independent
 status checkpoint is the only periodic API read. Each call writes its own

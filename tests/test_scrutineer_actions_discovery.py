@@ -465,3 +465,28 @@ def test_resolution_and_verification_defer_during_backoff(
         assert context["completed"].returncode == 0, context["completed"].stderr
         assert context["double"].calls("run", "view") == []
     assert (tmp_path / "verification.deferred").is_file()
+
+
+def test_resolution_records_a_first_rate_limit(tmp_path: Path) -> None:
+    """A rate-limited view records shared state and skips the checks read."""
+    context: dict[str, typ.Any] = {
+        "bundle_dir": tmp_path,
+        "assignment": Assignment(),
+        "double_assignment": None,
+        "options": {},
+    }
+    reset_at = int(time.time()) + 600
+    context["options"] = {
+        "pr_view_exit": 1,
+        "pr_view_stderr": (
+            "HTTP 403: API rate limit exceeded.\n"
+            f"x-ratelimit-reset: {reset_at}\n"
+        ),
+    }
+
+    _execute(context, snippet_containing(PR_RESOLUTION))
+
+    assert context["completed"].returncode == 0, context["completed"].stderr
+    assert context["double"].calls("pr", "checks") == []
+    assert int((tmp_path / "status-check.backoff").read_text()) == reset_at
+    assert (tmp_path / "pr-checks.tsv").read_text() == ""

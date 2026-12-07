@@ -473,3 +473,39 @@ def test_status_only_refresh_records_a_bounded_call(tmp_path: Path) -> None:
     )
 
     assert (bundle / "status-only.stop").read_text().strip() == "bounded-call"
+
+
+def test_status_only_link_refresh_failure_is_incomplete(tmp_path: Path) -> None:
+    """A failed run-link refresh does not become a terminal observation."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "pr_checks_output": "",
+            "pr_checks_exit": 2,
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "observation-error"
+
+
+def test_status_only_pending_row_keeps_the_wait_open(tmp_path: Path) -> None:
+    """A pending row in the later table continues the status-only wait."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "pr_checks_sequence": [
+                "legacy-status\tpending\t0\t\t\n",
+                "legacy-status\tpass\t1s\t\t\n",
+            ],
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert len(double.calls("pr", "checks")) == 2
+    assert (bundle / "status-only.stop").read_text().strip() == "terminal"

@@ -134,6 +134,7 @@ class GhDoubleOptions:
     pr_view_head_sequence: list[str] | None = None
     pr_view_exit: int = 0
     pr_view_stderr: str = ""
+    pr_view_delay: float = 0.0
     run_list: Sequence[dict[str, object]] | None = None
     candidate: dict[str, object] | None = None
     latest_attempt: str | None = None
@@ -229,6 +230,7 @@ class GhDouble:
         self.pr_view_head_sequence = settings.pr_view_head_sequence
         self.pr_view_exit = settings.pr_view_exit
         self.pr_view_stderr = settings.pr_view_stderr
+        self.pr_view_delay = settings.pr_view_delay
         self.run_list = settings.run_list
         self.candidate = settings.candidate
         self.latest_attempt = settings.latest_attempt or assignment.attempt
@@ -373,6 +375,8 @@ class GhDouble:
                 return (f"{self._pr_url()}\n", "", 0)
             if self.pr_view_exit != 0:
                 return ("", self.pr_view_stderr, self.pr_view_exit)
+            if self.pr_view_delay:
+                time.sleep(self.pr_view_delay)
             payload = {
                 "number": int(self.assignment.pr_number),
                 "headRefOid": self._next_view_head(),
