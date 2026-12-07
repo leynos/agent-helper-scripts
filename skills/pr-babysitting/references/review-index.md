@@ -77,6 +77,9 @@ the table short.
   overwriting the disposition.
 - Reject duplicate supplied finding identities and report competing request
   links rather than producing a lossy ledger.
+- Report a supplied disposition or candidate that differs from the published
+  record, and retain an unbound response URL as evidence without treating it as
+  confirmation.
 - Link evidence for a rejection. For a deferral, link the maintainer's
   authorization and the follow-up issue, and ensure that issue links the
   original finding. Apply the existing readiness and merge rules.

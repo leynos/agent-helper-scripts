@@ -164,6 +164,13 @@ RULE_CITATIONS = {
         "Reject duplicate supplied finding identities and report competing"
         " request links rather than producing a lossy ledger.",
     ),
+    "supplied-difference": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "Report a supplied disposition or candidate that differs from the"
+        " published record, and retain an unbound response URL as evidence"
+        " without treating it as confirmation.",
+    ),
     "pending-request-link": RuleCitation(
         "index",
         "Maintain the published index",

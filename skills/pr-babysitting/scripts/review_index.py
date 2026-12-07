@@ -439,6 +439,33 @@ def merge_findings(
         ):
             supplied_confirmation = finding.confirmation
             supplied_candidate = finding.confirmed_candidate
+        elif (
+            not adopted
+            and not _bound(finding)
+            and finding.confirmation.startswith("http")
+        ):
+            supplied_confirmation = finding.confirmation
+        if _bound(row) and _bound(finding) and (
+            row.confirmation != finding.confirmation
+            or row.confirmed_candidate != finding.confirmed_candidate
+        ):
+            conflicts.append(
+                f"{finding.source} {finding.label}: supplied confirmation"
+                f" {finding.confirmation}"
+                f" {_candidate_text(finding.confirmed_candidate)} differs from"
+                f" published {row.confirmation}"
+                f" {_candidate_text(row.confirmed_candidate)}"
+            )
+        if (
+            row.disposition != UNKNOWN
+            and finding.disposition != UNKNOWN
+            and row.disposition != finding.disposition
+        ):
+            conflicts.append(
+                f"{finding.source} {finding.label}: supplied disposition"
+                f" {finding.disposition} differs from published"
+                f" {row.disposition}"
+            )
         supplied_evidence = ""
         if finding.evidence and finding.evidence != row.evidence:
             supplied_evidence = finding.evidence

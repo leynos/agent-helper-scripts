@@ -980,6 +980,63 @@ def test_cli_rejects_duplicate_supplied_identities(tmp_path: Path) -> None:
     assert "duplicate supplied finding identity" in done.stderr
 
 
+def test_merge_reports_a_differing_supplied_disposition() -> None:
+    """A supplied disposition that differs from the index is reported."""
+    index = _index(7, rows=(_row(disposition="fixed"),))
+    github = (review_index.Finding(SOURCE, disposition="rejected"),)
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    assert ledger.findings[0].disposition == "fixed"
+    conflict = next(
+        conflict
+        for conflict in ledger.conflicts
+        if "supplied disposition" in conflict
+    )
+    assert "rejected" in conflict
+    assert "fixed" in conflict
+
+
+def test_merge_reports_an_edited_response_candidate() -> None:
+    """An edited response candidate is reported against the published pair."""
+    index = _index(
+        7, rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),)
+    )
+    github = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=CONFIRMATION,
+            confirmed_candidate=review_index.Candidate(OTHER_BASE, HEAD),
+        ),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    assert ledger.findings[0].confirmed_candidate == (
+        review_index.Candidate(BASE, HEAD)
+    )
+    conflict = next(
+        conflict
+        for conflict in ledger.conflicts
+        if "supplied confirmation" in conflict
+    )
+    assert BASE in conflict
+    assert OTHER_BASE in conflict
+
+
+def test_merge_retains_an_unbound_response() -> None:
+    """A response URL without a candidate is retained but stays unconfirmed."""
+    index = _index(7, rows=(_row(confirmation="pending"),))
+    github = (review_index.Finding(SOURCE, confirmation=CONFIRMATION),)
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    finding = ledger.findings[0]
+    assert finding.confirmation == review_index.PENDING
+    assert finding.github_confirmation == CONFIRMATION
+    assert finding.github_confirmed_candidate is None
+    assert (
+        review_index.confirmation_state(
+            finding, review_index.Candidate(BASE, HEAD)
+        )
+        == review_index.PENDING
+    )
+
+
 def test_merge_reports_competing_request_links() -> None:
     """Distinct index and supplied requests are both reported."""
     index = _index(7, rows=(_row(confirmation=f"pending: {REQUEST}"),))
@@ -1023,6 +1080,45 @@ def test_handoff_preserves_competing_request_conflicts(tmp_path: Path) -> None:
         "competing request links" in conflict
         for conflict in result["conflicts"]
     )
+    handoff_path = _write(tmp_path, "handoff.json", result)
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff_path),
+        str(pages_path),
+    )
+    assert second.returncode == 0, second.stderr
+    assert json.loads(second.stdout) == result
+
+
+def test_handoff_retains_an_unbound_response(tmp_path: Path) -> None:
+    """An unbound response URL survives a handoff without confirming."""
+    pages_path = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(7, rows=(_row(confirmation="pending"),)).body}]],
+    )
+    findings_path = _write(
+        tmp_path,
+        "findings.json",
+        [{"source": SOURCE, "confirmation": CONFIRMATION}],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(pages_path),
+    )
+    assert first.returncode == 0, first.stderr
+    result = json.loads(first.stdout)
+    finding = result["findings"][0]
+    assert finding["confirmation"] == review_index.PENDING
+    assert finding["github_confirmation"] == CONFIRMATION
+    assert finding["github_confirmed_candidate"] is None
     handoff_path = _write(tmp_path, "handoff.json", result)
     second = _run_helper(
         "rebuild",
