@@ -473,3 +473,65 @@ user-wide. The deployment also leaves `merge.default` unset and configures no
   either bypass. Neither setting is present on a reconciled host.
 - Do not run `weave setup --global`. Managed provisioning owns user-wide
   enrolment, and the command writes outside the managed block.
+
+## Weave v0.7.1 baseline and gated merges
+
+The `weave-git-merge` skill now assumes Weave `v0.7.1`, replacing the `v0.5.1`
+baseline, and makes a full commit gate and a resolved-diff review mandatory for
+every Weave-resolved merge, rebase, or cherry-pick. The baseline depends on the
+matching `dev-env-rocky` deployment in
+[dev-env-rocky#469](https://github.com/leynos/dev-env-rocky/pull/469); the two
+changes take effect together. The procedures live in the
+[skill](../skills/weave-git-merge/SKILL.md), and the operator summary in the
+[users' guide](users-guide.md#entity-aware-git-merges).
+
+### Previous model
+
+- Weave `v0.5.1` was the expected installed version.
+- A clean Weave result could be committed, continued, or pushed once a parser
+  or structural check passed, and a multi-commit rebase guarded each replay
+  with a bare `git rebase --exec` check on the real branch.
+- `weave check` output that verified nothing was not treated specially.
+- The skill named `weave unsetup` to remove repository configuration.
+
+### New model
+
+- Both binaries must report `0.7.1`, from the versions resolved on `PATH`.
+- Every Weave-resolved result passes the repository's full commit gate, and
+  its author reviews the resolved diff, with particular scrutiny for non-code
+  content and for constants and literals, before it is committed, continued, or
+  pushed.
+- Merges and cherry-picks run with `--no-commit`. The gate runs over exactly
+  the staged result, in a throwaway linked worktree checked out from a
+  temporary commit of the index, and a gate that rewrites a tracked file fails.
+- A rebase replays on a detached `HEAD` with
+  `--onto "$TARGET" "$BRANCH_BASE"`, `--no-update-refs`, and an `--exec` step
+  that runs the gate and then stops for a line-numbered review of every replay.
+  The branch moves only through a compare-and-swap `git update-ref`, after a
+  ledger shows every replayed commit passed the gate and reached its review
+  stop.
+- The `weave check` wrapper takes its operation-state fingerprint before any
+  scope decision, rejects a stale `REBASE_HEAD`, discards a verdict when the
+  operation changes during the check, and records `NOTHING WAS CHECKED` or
+  `NOTHING WAS VERIFIED` as unchecked rather than clean, even though Weave exits
+  `0` for them.
+- `weave setup --off` removes repository configuration; the hidden
+  `weave unsetup` still answers.
+
+### Migrating
+
+- Deploy [dev-env-rocky#469](https://github.com/leynos/dev-env-rocky/pull/469)
+  before relying on the skill, and confirm `weave --version` and
+  `weave-driver --version` both report `0.7.1`.
+- Treat work produced under the previous procedure that has not yet been
+  pushed as unreviewed: run the full commit gate over it and review its
+  resolved diff as the skill's "Scrutinize non-code content and constants"
+  section describes before pushing.
+- For a branch rebased under the previous procedure, compare the branch's own
+  change with what landed on the target, using the skill's `changed_lines`
+  comparison and `git range-diff`, and gate each replayed commit before
+  publishing it.
+- Re-run `weave check` through the documented wrapper for any operation whose
+  earlier verdict read `NOTHING WAS VERIFIED`, and record that verdict as
+  unchecked.
+- Replace `weave unsetup` with `weave setup --off` in local notes and scripts.

@@ -1451,23 +1451,28 @@ gate and reached its review stop (the skill's "Gate a rebase before the branch
 moves" procedure, executed by `tests/test_weave_gated_rebase.py`), and
 executable gate steps for untrusted changes run in an isolated, credential-free
 checkout. The review helper `changed_lines` is extracted from `SKILL.md` and
-executed by `tests/test_weave_review_commands.py`; both test modules share
-`tests/weave_review_support.py`. The staged-content gate runs in a throwaway
-linked worktree on a temporary commit of the index, and
-`tests/test_weave_review_commands.py` checks that it sees the clean-filtered
-staged bytes while leaving unstaged edits and the index untouched, and that a
-gate which rewrites a tracked file fails with its change kept as a patch. Every
-replay stops, not only one whose `changed_lines` output differs from its source
-commit, because a match cannot place an edit inside a long run of identical
-lines; the stop prints the replay's hunks with their line numbers for that
-read, and every rebase example in the skill carries the same review step with
-`--no-reschedule-failed-exec`, so a configured rescheduling cannot rerun a stop
-forever, and `--no-update-refs`, so `rebase.updateRefs` cannot move the branch
-before the compare-and-swap finish. Each rebase replays exactly
-`BRANCH_BASE..OLD_HEAD` with `--onto`, the review step takes each replay's
-source from the last `pick` in Git's done list rather than from a position, so
-a skipped or dropped commit cannot shift the pairing, and the step quotes the
-review script's path with `printf %q`.
+executed by `tests/test_weave_review_commands.py`; the scrutiny section's
+completed-rebase comparison, staged-merge `--cached` comparison, and non-code
+and literal enumeration are executed by
+`tests/test_weave_scrutiny_commands.py`; all three test modules share
+`tests/weave_review_support.py`. Hypothesis properties in the review and
+gated-rebase modules cover the `changed_lines` shift, order, and file-identity
+invariants and the branch-move invariant over generated replay chains. The
+staged-content gate runs in a throwaway linked worktree on a temporary commit
+of the index, and `tests/test_weave_review_commands.py` checks that it sees the
+clean-filtered staged bytes while leaving unstaged edits and the index
+untouched, and that a gate which rewrites a tracked file fails with its change
+kept as a patch. Every replay stops, not only one whose `changed_lines` output
+differs from its source commit, because a match cannot place an edit inside a
+long run of identical lines; the stop prints the replay's hunks with their line
+numbers for that read, and every rebase example in the skill carries the same
+review step with `--no-reschedule-failed-exec`, so a configured rescheduling
+cannot rerun a stop forever, and `--no-update-refs`, so `rebase.updateRefs`
+cannot move the branch before the compare-and-swap finish. Each rebase replays
+exactly `BRANCH_BASE..OLD_HEAD` with `--onto`, the review step takes each
+replay's source from the last `pick` in Git's done list rather than from a
+position, so a skipped or dropped commit cannot shift the pairing, and the step
+quotes the review script's path with `printf %q`.
 `test_every_rebase_example_runs_the_gated_procedure` scans every Bash block in
 the skill, its references, and this guide, and fails on any `git rebase` that
 lacks the review step, `--no-update-refs`, or the
