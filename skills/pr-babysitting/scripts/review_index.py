@@ -37,6 +37,7 @@ UPDATE = "update"
 COORDINATE = "coordinate"
 
 CONFIRMED = "confirmed"
+CONFLICTED = "conflicted"
 PENDING = "pending"
 STALE = "stale"
 UNAVAILABLE = "unavailable"
@@ -491,6 +492,15 @@ def merge_findings(
                 if value
             )
         )
+        if supplied_confirmation:
+            aux_confirmation = supplied_confirmation
+            aux_candidate = supplied_candidate
+        elif finding.github_confirmation:
+            aux_confirmation = finding.github_confirmation
+            aux_candidate = finding.github_confirmed_candidate
+        else:
+            aux_confirmation = ""
+            aux_candidate = None
         if (
             row.request
             and finding.request
@@ -515,12 +525,8 @@ def merge_findings(
                 ),
                 request=row.request or finding.request,
                 github_evidence=github_evidence,
-                github_confirmation=(
-                    supplied_confirmation or finding.github_confirmation
-                ),
-                github_confirmed_candidate=(
-                    supplied_candidate or finding.github_confirmed_candidate
-                ),
+                github_confirmation=aux_confirmation,
+                github_confirmed_candidate=aux_candidate,
             )
         )
     merged.extend(rows.values())
@@ -611,6 +617,13 @@ def confirmation_state(finding: Finding, candidate: Candidate) -> str:
     state = _confirmation_state_text(finding.confirmation)
     if state is not None:
         return state
+    if (
+        finding.github_confirmation or finding.github_confirmed_candidate
+    ) and (
+        finding.github_confirmation != finding.confirmation
+        or finding.github_confirmed_candidate != finding.confirmed_candidate
+    ):
+        return CONFLICTED
     if _RESPONSE_URL.fullmatch(finding.confirmation) is None:
         return UNAVAILABLE
     if finding.confirmed_candidate is None:

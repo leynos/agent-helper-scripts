@@ -80,6 +80,8 @@ the table short.
 - Report a supplied disposition or candidate that differs from the published
   record, and retain an unbound response URL as evidence without treating it as
   confirmation.
+- Report a confirmation conflict when a supplied response or candidate differs
+  from the published pair, including a bound response edited to an unbound one.
 - Link evidence for a rejection. For a deferral, link the maintainer's
   authorization and the follow-up issue, and ensure that issue links the
   original finding. Apply the existing readiness and merge rules.

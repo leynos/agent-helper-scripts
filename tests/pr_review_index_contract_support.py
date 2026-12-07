@@ -171,6 +171,13 @@ RULE_CITATIONS = {
         " published record, and retain an unbound response URL as evidence"
         " without treating it as confirmation.",
     ),
+    "confirmation-conflict": RuleCitation(
+        "index",
+        "Maintain the published index",
+        "Report a confirmation conflict when a supplied response or candidate"
+        " differs from the published pair, including a bound response edited"
+        " to an unbound one.",
+    ),
     "pending-request-link": RuleCitation(
         "index",
         "Maintain the published index",

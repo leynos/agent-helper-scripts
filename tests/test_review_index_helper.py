@@ -725,6 +725,36 @@ def test_cli_confirmation_reports_each_state(tmp_path: Path) -> None:
     assert json.loads(retargeted.stdout)[0]["state"] == review_index.STALE
 
 
+def test_cli_confirmation_reports_a_conflict(tmp_path: Path) -> None:
+    """The confirmation command surfaces a differing auxiliary pair."""
+    findings_path = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+                "github_confirmation": CONFIRMATION,
+                "github_confirmed_candidate": {
+                    "base": OTHER_BASE,
+                    "head": HEAD,
+                },
+            }
+        ],
+    )
+    done = _run_helper(
+        "confirmation",
+        "--base",
+        BASE,
+        "--head",
+        HEAD,
+        str(findings_path),
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)[0]["state"] == review_index.CONFLICTED
+
+
 def test_cli_confirmation_outputs_the_label(tmp_path: Path) -> None:
     """Findings sharing a source remain distinguishable in the CLI output."""
     rows = (
@@ -978,6 +1008,57 @@ def test_cli_rejects_duplicate_supplied_identities(tmp_path: Path) -> None:
     )
     assert done.returncode == 2
     assert "duplicate supplied finding identity" in done.stderr
+
+
+def test_confirmation_state_reports_a_conflict() -> None:
+    """A differing auxiliary pair reports conflicted, never confirmed."""
+    published = review_index.Candidate(BASE, HEAD)
+    for supplied, supplied_candidate in (
+        (CONFIRMATION, review_index.Candidate(OTHER_BASE, HEAD)),
+        (CONFIRMATION, None),
+    ):
+        finding = review_index.Finding(
+            SOURCE,
+            confirmation=CONFIRMATION,
+            confirmed_candidate=published,
+            github_confirmation=supplied,
+            github_confirmed_candidate=supplied_candidate,
+        )
+        assert (
+            review_index.confirmation_state(finding, published)
+            == review_index.CONFLICTED
+        )
+    plain = review_index.Finding(
+        SOURCE, confirmation=CONFIRMATION, confirmed_candidate=published
+    )
+    assert (
+        review_index.confirmation_state(plain, published)
+        == review_index.CONFIRMED
+    )
+
+
+def test_merge_keeps_an_unbound_response_unpaired() -> None:
+    """An unbound primary response does not acquire an auxiliary candidate."""
+    index = _index(7, rows=(_row(confirmation="pending"),))
+    github = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=f"{CONFIRMATION}-primary",
+            github_confirmation=CONFIRMATION,
+            github_confirmed_candidate=review_index.Candidate(BASE, HEAD),
+        ),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), github)
+    finding = ledger.findings[0]
+    assert finding.github_confirmation == f"{CONFIRMATION}-primary"
+    assert finding.github_confirmed_candidate is None
+    conflict = next(
+        conflict
+        for conflict in ledger.conflicts
+        if "competing supplied confirmations" in conflict
+    )
+    assert CONFIRMATION in conflict
+    assert BASE in conflict
 
 
 def test_merge_reports_a_differing_supplied_disposition() -> None:
