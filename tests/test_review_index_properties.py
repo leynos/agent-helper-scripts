@@ -3,7 +3,7 @@
 The helper's decisions must not depend on how GitHub splits comments into
 pages, a confirmation must bind exactly to its base/head pair, and recovery
 must keep exactly the drafts that have no published permalink. The example
-tables in `test_review_index_helper.py` pin the named cases; these properties
+tables in `test_review_index_parsing.py` pin the named cases; these properties
 check the same invariants across generated partitions and records.
 """
 

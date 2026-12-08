@@ -4,7 +4,7 @@ The review-index reference and its companion templates are prose. These tests
 require each rule in the section that governs it, forbid contrary guidance in
 that section, and pin the response templates and documentation anchors. The
 executable lookup and recovery logic is tested at its shipped helper boundary
-in `test_review_index_helper.py` and `test_review_index_gh_boundary.py`.
+in the `test_review_index_*` modules and `test_review_index_gh_boundary.py`.
 """
 
 from __future__ import annotations
