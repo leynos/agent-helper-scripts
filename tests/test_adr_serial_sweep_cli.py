@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import Callable
 from pathlib import Path
 import sys
 
@@ -14,82 +14,66 @@ if str(_SCRIPTS_DIRECTORY) not in sys.path:
 
 import adr_serial_sweep
 import adr_serial_sweep_cli
-from adr_serial_sweep_model import (
-    AdrPath,
-    Collision,
-    PathEvidence,
-    RefInventory,
-    SweepReport,
-    TieBreak,
+from adr_serial_sweep_fake_support import commit_info, make_fake_reader
+
+COMMIT = "3" * 40
+INTRO = commit_info(COMMIT, "2026-11-20T00:00:00+00:00")
+PATHS = (
+    "docs/adrs/adr-0084-alpha.md",
+    "docs/adrs/adr-0084-beta.md",
 )
 
-INVENTORY = RefInventory(
-    tips=(),
-    detached_head=None,
-    local_count=0,
-    remote_count=0,
-    remote_names=(),
-)
 
-CLEAN = SweepReport(
-    repository=Path("."),
-    inventory=INVENTORY,
-    serials=(),
-    collisions=(),
-    warnings=(),
-    errors=(),
-    shallow=False,
-)
+def _clean_reader(tmp_path: Path) -> object:
+    """Return a reader with an empty namespace."""
+    return make_fake_reader(tmp_path, refs={}, trees={})
 
-ADR = AdrPath(
-    serial=84,
-    path="docs/adrs/adr-0084-alpha.md",
-    slug="alpha",
-)
-COLLISION_REPORT = replace(
-    CLEAN,
-    collisions=(
-        Collision(
-            serial=84,
-            paths=(
-                PathEvidence(
-                    adr=ADR,
-                    refs=(),
-                    introductions=(),
-                    title="Alpha",
-                ),
-            ),
-            tie_break=TieBreak(
-                retain=None,
-                renumber=(ADR.path,),
-                reasons=("test collision",),
-                ambiguous=True,
-            ),
-        ),
-    ),
-)
-ERROR_REPORT = replace(CLEAN, errors=("git log failed",))
+
+def _collision_reader(tmp_path: Path) -> object:
+    """Return a reader whose two paths collide on one serial."""
+    return make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": COMMIT},
+        trees={COMMIT: PATHS},
+        introductions={(COMMIT, path): (INTRO,) for path in PATHS},
+        files={
+            (COMMIT, PATHS[0]): "# ADR 0084: Alpha\n",
+            (COMMIT, PATHS[1]): "# ADR 0084: Beta\n",
+        },
+    )
+
+
+def _error_reader(tmp_path: Path) -> object:
+    """Return a reader whose collision evidence cannot be retrieved."""
+    return make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": COMMIT},
+        trees={COMMIT: PATHS},
+        introductions={(COMMIT, PATHS[0]): (INTRO,)},
+        files={(COMMIT, PATHS[0]): "# ADR 0084: Alpha\n"},
+        fail_introductions_for=PATHS[1],
+    )
 
 
 @pytest.mark.parametrize(
-    ("report", "expected"),
+    ("reader_factory", "expected"),
     (
-        (CLEAN, adr_serial_sweep.EXIT_CLEAN),
-        (COLLISION_REPORT, adr_serial_sweep.EXIT_COLLISION),
-        (ERROR_REPORT, adr_serial_sweep.EXIT_ERROR),
+        (_clean_reader, adr_serial_sweep.EXIT_CLEAN),
+        (_collision_reader, adr_serial_sweep.EXIT_COLLISION),
+        (_error_reader, adr_serial_sweep.EXIT_ERROR),
     ),
     ids=("clean", "collision", "error"),
 )
 def test_execute_returns_the_report_status(
-    monkeypatch: pytest.MonkeyPatch,
-    report: SweepReport,
+    tmp_path: Path,
+    reader_factory: Callable[[Path], object],
     expected: int,
 ) -> None:
     """A fake reader drives the documented 0, 1 and 2 status mapping."""
-    monkeypatch.setattr(adr_serial_sweep, "sweep", lambda reader: report)
+    reader = reader_factory(tmp_path)
 
     status = adr_serial_sweep_cli.execute(
-        Path("."), reader_factory=lambda repository: object()
+        Path("."), reader_factory=lambda repository: reader
     )
 
     assert status == expected

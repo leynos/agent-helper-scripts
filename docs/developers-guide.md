@@ -2613,12 +2613,13 @@ The tests are:
   refresh stops the sweep. `tests/tested_example_test_support.py` provides the
   focused `load_marked_example` loader for a document not yet under the
   whole-document marker contract.
-- `tests/test_bootstrap_common.py` covers the sparse-checkout paths, the
-  restore after the installer helpers, the missing-CLI diagnostic, the
-  relative-path symlink under `CDPATH=.`, the environment warm-up, and the
-  direct invocation failure paths. Its integrated sequence test runs
-  `get-python-tooling`, `install-skills`, and `install-hooks` against a local
-  checkout and proves the launcher still answers `--help` afterwards.
+- `tests/test_bootstrap_common.py` covers the shared bootstrap primitives,
+  including the sparse-checkout path list.
+- `tests/test_bootstrap_adr_sequence.py` covers the managed launcher
+  installation, the restore after the installer helpers, the missing-CLI
+  diagnostic, the relative-path symlink under `CDPATH=.`, the environment
+  warm-up, and the integrated `get-python-tooling` → `install-skills` →
+  `install-hooks` sequence with real Git for cone and non-cone selection.
 
 Do not add mandatory CI enforcement for the sweep. An ordinary CI checkout
 cannot establish estate-wide visibility of open branches and forks.

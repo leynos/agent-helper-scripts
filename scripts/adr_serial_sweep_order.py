@@ -195,7 +195,7 @@ def _indeterminate_reasons(
         if evidence.determinate:
             continue
         if evidence.error is not None:
-            reasons.append(f"{evidence.adr.path}: {evidence.error}")
+            reasons.append(evidence.error)
         elif not evidence.introductions:
             reasons.append(
                 f"{evidence.adr.path}: no introduction commit is visible"

@@ -48,6 +48,10 @@ _MARKDOWN_CLOSING_HASHES = re.compile(r"(?:^|\s+)#+\s*$")
 #: Leading Markdown emphasis and code markers on a heading or title.
 _MARKDOWN_LEADING_EMPHASIS = re.compile(r"^(?:\*\*|__|\*|_|`)+")
 
+#: Leading Markdown emphasis markers only, used to expose a code-formatted
+#: ADR prefix without consuming the backtick that opens its code span.
+_MARKDOWN_LEADING_EMPHASIS_ONLY = re.compile(r"^(?:\*\*|__|\*|_)+")
+
 #: Trailing Markdown emphasis and code markers on a heading or title.
 _MARKDOWN_TRAILING_EMPHASIS = re.compile(r"(?:\*\*|__|\*|_|`)+$")
 
@@ -338,17 +342,23 @@ def extract_adr_title_or_none(text: str) -> str | None:
         if not stripped.startswith("# "):
             return None
         raw_heading = stripped[2:].strip()
-        leading_span = _LEADING_CODE_SPAN_PATTERN.match(raw_heading)
-        if (
-            leading_span is not None
-            and _ADR_PREFIX_ONLY_PATTERN.fullmatch(
-                leading_span.group("inner").strip()
-            )
-        ):
-            title = _strip_markdown_title_decoration(
-                leading_span.group("rest").strip()
-            )
-            return title or None
+        prefix_candidate = _MARKDOWN_LEADING_EMPHASIS_ONLY.sub(
+            "", raw_heading
+        ).strip()
+        leading_span = _LEADING_CODE_SPAN_PATTERN.match(prefix_candidate)
+        if leading_span is not None:
+            inner = leading_span.group("inner").strip()
+            rest = leading_span.group("rest").strip()
+            if _ADR_PREFIX_ONLY_PATTERN.fullmatch(inner):
+                title = _strip_markdown_title_decoration(rest)
+                return title or None
+            if not rest:
+                complete = _ADR_TITLE_PREFIX_PATTERN.match(inner)
+                if complete is not None:
+                    title = _strip_markdown_title_decoration(
+                        complete.group("title")
+                    )
+                    return title or None
         stashed, code_spans = _stash_code_spans(raw_heading)
         heading = _normalize_markdown_decoration(stashed)
         prefix_heading = _MARKDOWN_LEADING_EMPHASIS.sub("", heading).strip()

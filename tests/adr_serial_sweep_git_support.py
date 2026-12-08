@@ -18,12 +18,29 @@ from adr_serial_sweep_test_support import git, pytest_git_isolation
 
 @pytest.fixture(autouse=True)
 def isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Isolate the pytest process from ambient Git configuration."""
+    """Isolate the pytest process from ambient Git configuration.
+
+    Parameters
+    ----------
+    monkeypatch
+        Pytest fixture used to remove ambient Git environment variables.
+    """
     pytest_git_isolation(monkeypatch)
 
 
 def set_remote_head(repository: Path, remote: str = "origin") -> None:
-    """Point the remote's symbolic HEAD at its main branch."""
+    """Point ``refs/remotes/<remote>/HEAD`` at ``refs/remotes/<remote>/main``.
+
+    Callers fetch ``main`` before using this helper, so the symbolic target
+    exists and the sweep can exclude it from the inventory.
+
+    Parameters
+    ----------
+    repository
+        Git repository whose remote-tracking HEAD is rewritten.
+    remote
+        Remote name whose symbolic HEAD is set. Defaults to ``origin``.
+    """
     git(
         repository,
         "symbolic-ref",

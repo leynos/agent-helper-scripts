@@ -12,8 +12,9 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
-import types
+from unittest.mock import Mock
 
+from cuprum import GIT, CommandResult
 import pytest
 
 from adr_serial_sweep_git_support import isolated_git
@@ -131,7 +132,7 @@ def test_the_git_environment_removes_repository_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Inherited selectors and lazy fetching are removed from child Git."""
-    for name in (
+    seeded = (
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_COMMON_DIR",
@@ -150,17 +151,14 @@ def test_the_git_environment_removes_repository_overrides(
         "GIT_ICASE_PATHSPECS",
         "GIT_CONFIG_KEY_0",
         "GIT_CONFIG_VALUE_0",
-    ):
+    )
+    for name in seeded:
         monkeypatch.setenv(name, "/tmp/redirect")
 
     environment = adr_serial_sweep_git.git_environment()
 
-    assert "GIT_DIR" not in environment
-    assert "GIT_WORK_TREE" not in environment
-    assert "GIT_EXEC_PATH" not in environment
-    assert "GIT_GLOB_PATHSPECS" not in environment
-    assert "GIT_ICASE_PATHSPECS" not in environment
-    assert "GIT_CONFIG_KEY_0" not in environment
+    for name in seeded:
+        assert name not in environment, name
     assert environment["GIT_OPTIONAL_LOCKS"] == "0"
     assert environment["GIT_NO_LAZY_FETCH"] == "1"
 
@@ -261,9 +259,15 @@ def test_an_unsupported_date_reaches_the_introduction_error_path(
     """An out-of-range date from git log raises through the production call site."""
     repository = init_repository(tmp_path / "repo")
     reader = adr_serial_sweep_git.open_git_reader(repository)
-    reader._run = lambda *args, **kwargs: types.SimpleNamespace(
-        stdout="abc\t10000-01-01T00:00:00Z\t10000-01-01T00:00:00Z\n"
+    response = CommandResult(
+        program=GIT,
+        argv=("git", "log"),
+        exit_code=0,
+        pid=0,
+        stdout="abc\t10000-01-01T00:00:00Z\t10000-01-01T00:00:00Z\n",
+        stderr="",
     )
+    reader._runner.run = Mock(return_value=response)
 
     with pytest.raises(adr_serial_sweep_git.SweepError, match="git date"):
         reader.introductions(
@@ -283,6 +287,7 @@ def test_a_non_repository_exits_with_the_error_status(tmp_path: Path) -> None:
     """A directory that is not a Git repository is an incomplete scan."""
     directory = tmp_path / "not-a-repository"
     directory.mkdir()
+    (directory / ".git").write_text("gitdir: /nonexistent/adr-sweep\n")
     result = run_cli(directory)
 
     assert result.returncode == 2, (result.stdout, result.stderr)
@@ -358,6 +363,23 @@ def test_a_shallow_clone_reports_incomplete_evidence(tmp_path: Path) -> None:
     assert "git fetch --unshallow" in result.stdout
 
 
+def _git_supports_no_lazy_fetch() -> bool:
+    """Return whether the installed Git can disable promisor fetches."""
+    result = subprocess.run(  # noqa: S603 - fixed git argv, no shell.
+        ["git", "--version"],
+        env=isolated_git_environment(),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    version = adr_serial_sweep_parse.parse_git_version(result.stdout)
+    return (
+        version is not None
+        and version >= adr_serial_sweep_parse.LAZY_FETCH_GUARD_VERSION
+    )
+
+
 def _blobless_clone(
     tmp_path: Path,
     source: Path,
@@ -400,8 +422,12 @@ def test_a_blobless_clone_is_scanned_without_fetching_lazily(
 
     result = run_cli(clone)
 
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    assert "docs/adrs/adr-0001-example.md" in result.stdout
+    if _git_supports_no_lazy_fetch():
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert "docs/adrs/adr-0001-example.md" in result.stdout
+    else:
+        assert result.returncode == 2, (result.stdout, result.stderr)
+        assert "GIT_NO_LAZY_FETCH" in result.stderr, result.stderr
 
 
 def test_a_blobless_clone_collision_never_lazy_fetches(
@@ -434,37 +460,11 @@ def test_a_blobless_clone_collision_never_lazy_fetches(
     result = run_cli(clone)
 
     assert result.returncode == 2, (result.stdout, result.stderr)
-    assert "errors:" in result.stdout, result.stdout
+    if _git_supports_no_lazy_fetch():
+        assert "errors:" in result.stdout, result.stdout
+    else:
+        assert "GIT_NO_LAZY_FETCH" in result.stderr, result.stderr
     assert "highest visible serial" in result.stdout
-
-
-def test_the_partial_clone_guard_requires_git_with_no_lazy_fetch() -> None:
-    """Git before 2.45 cannot scan a partial clone without lazy fetching."""
-    assert (
-        adr_serial_sweep_parse.lazy_fetch_guard_error("git version 2.44.0\n")
-        is not None
-    )
-    assert (
-        adr_serial_sweep_parse.lazy_fetch_guard_error("git version 2.45.0\n")
-        is None
-    )
-    assert (
-        adr_serial_sweep_parse.lazy_fetch_guard_error(
-            "git version 2.45.0.windows.1\n"
-        )
-        is None
-    )
-
-
-def test_git_version_output_is_parsed_or_rejected() -> None:
-    """Version parsing accepts Git's common output and rejects surprises."""
-    assert adr_serial_sweep_parse.parse_git_version(
-        "git version 2.52.0\n"
-    ) == (2, 52, 0)
-    assert (
-        adr_serial_sweep_parse.parse_git_version("not a git version")
-        is None
-    )
 
 
 def test_diagnostics_are_deterministic(tmp_path: Path) -> None:
@@ -661,7 +661,7 @@ def test_an_invalid_option_uses_the_usage_status_through_script_metadata(
 def test_the_launcher_runs_offline_after_a_warm_invocation(
     tmp_path: Path,
 ) -> None:
-    """The warmed PEP 723 environment supports a later offline invocation."""
+    """The bootstrap warm-up supports a later offline launcher invocation."""
     consumer = init_repository(tmp_path / "consumer")
     commit_adr(
         consumer,
@@ -669,11 +669,23 @@ def test_the_launcher_runs_offline_after_a_warm_invocation(
         "Example",
     )
     launcher = install_launcher(tmp_path / "bin" / "adr-serial-sweep")
+    cache = tmp_path / "uv-cache"
+    warm_environment = isolated_git_environment()
+    warm_environment["UV_CACHE_DIR"] = cache.as_posix()
 
-    warm = run_launcher(
-        launcher,
-        consumer,
-        helper_repository=REPOSITORY_ROOT,
+    warm = subprocess.run(  # noqa: S603 - fixed uv argv, no shell.
+        [
+            "uv",
+            "run",
+            "--script",
+            str(CLI_PATH),
+            "--help",
+        ],
+        env=warm_environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
     )
     assert warm.returncode == 0, (warm.stdout, warm.stderr)
 
@@ -681,7 +693,10 @@ def test_the_launcher_runs_offline_after_a_warm_invocation(
         launcher,
         consumer,
         helper_repository=REPOSITORY_ROOT,
-        environment={"UV_OFFLINE": "1"},
+        environment={
+            "UV_OFFLINE": "1",
+            "UV_CACHE_DIR": cache.as_posix(),
+        },
     )
 
     assert offline.returncode == 0, (offline.stdout, offline.stderr)

@@ -618,7 +618,7 @@ Name ADR files using the pattern `adrs/adr-nnnn-title-slug.md`, relative to the
   [ADR serial namespace sweep](#checking-the-adr-serial-namespace-before-publication)
   reports the committed-ref evidence for the first two criteria and the facts
   used by the remaining criteria where Git can determine them; apply the full
-  rule below when that evidence is incomplete.
+  rule above when that evidence is incomplete.
 
 ### Checking the ADR serial namespace before publication
 
@@ -705,7 +705,7 @@ ancestry evidence in a shallow clone, and investigate a path whose history
 shows more than one addition. A path first added in a merge resolution may be
 reported as having no determinable introduction; inspect the merge before
 applying the precedence rule. The document that takes precedence keeps the
-serial; the other moves to the next serial, records the existing
+serial; the other moves to the next free serial, records the existing
 `Renumbered from NNNN on YYYY-MM-DD (duplicate number)` annotation, and updates
 every inbound link, including number-only references. An unpublished earlier
 claimant may yield voluntarily, but the historical record must say that the

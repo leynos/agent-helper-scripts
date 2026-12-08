@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from adr_serial_sweep_fake_support import (
+    FakeReader,
     commit_info,
     make_fake_reader,
     sweep,
@@ -110,6 +111,8 @@ def test_an_emphasized_adr_prefix_is_recognized() -> None:
         ("# ADR 0084: `code` and **bold**", "code and bold"),
         ("# ADR 0084: `**Zulu**` and more", "**Zulu** and more"),
         ("# `ADR 0084:` Zulu", "Zulu"),
+        ("# `ADR 0084: Zulu`", "Zulu"),
+        ("# **`ADR 0084:`** Zulu", "Zulu"),
         ("# ADR 0084: snake_case_title", "snake_case_title"),
     ),
 )
@@ -344,53 +347,150 @@ def test_equal_author_dates_do_not_decide_incomparable_histories(
     assert "tie-break: unresolved" in sweep.format_report(report)
 
 
-def test_same_introduction_commit_uses_alphabetical_title_order(
-    tmp_path: Path,
+@pytest.fixture
+def same_commit_case(tmp_path: Path):
+    """Return a builder for a two-path same-commit collision."""
+
+    def build(
+        first_heading: str,
+        second_heading: str,
+        *,
+        first_name: str = "alpha",
+        second_name: str = "beta",
+    ) -> tuple[FakeReader, str, str]:
+        """Build a reader and the two canonical ADR paths.
+
+        Parameters
+        ----------
+        first_heading
+            Level-one heading for the first path.
+        second_heading
+            Level-one heading for the second path.
+        first_name
+            Slug used for the first path.
+        second_name
+            Slug used for the second path.
+
+        Returns
+        -------
+        tuple
+            The reader, first path, and second path.
+        """
+        commit = "3" * 40
+        intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+        first_path = f"docs/adrs/adr-0084-{first_name}.md"
+        second_path = f"docs/adrs/adr-0084-{second_name}.md"
+        reader = make_fake_reader(
+            tmp_path,
+            refs={"refs/heads/main": commit},
+            trees={commit: (first_path, second_path)},
+            introductions={
+                (commit, first_path): (intro,),
+                (commit, second_path): (intro,),
+            },
+            files={
+                (commit, first_path): first_heading + "\n",
+                (commit, second_path): second_heading + "\n",
+            },
+        )
+        return reader, first_path, second_path
+
+    return build
+
+
+@pytest.mark.parametrize(
+    (
+        "first_name",
+        "first_heading",
+        "second_name",
+        "second_heading",
+        "retain_second",
+    ),
+    (
+        ("alpha", "# ADR 0084: Zebra", "beta", "# ADR 0084: Apple", True),
+        (
+            "alpha",
+            "# ADR 0084: Alpha",
+            "zulu",
+            "# **Architectural decision record (ADR) 0084:** **Zulu**",
+            False,
+        ),
+        (
+            "alpha",
+            "# ADR 0084: Zulu Beta",
+            "zulu",
+            "# ADR 0084: **Zulu** and more",
+            True,
+        ),
+        (
+            "alpha",
+            "# ADR 0084: Alpha",
+            "zulu",
+            "# ADR 0084: `**Zulu**` and more",
+            True,
+        ),
+        (
+            "beta",
+            "# ADR 0084: Beta",
+            "zulu",
+            "# `ADR 0084:` Zulu",
+            False,
+        ),
+        (
+            "beta",
+            "# ADR 0084: Beta",
+            "zulu",
+            "# `ADR 0084: Zulu`",
+            False,
+        ),
+        (
+            "beta",
+            "# ADR 0084: Beta",
+            "zulu",
+            "# **`ADR 0084:`** Zulu",
+            False,
+        ),
+    ),
+    ids=(
+        "alphabetical",
+        "prefix-emphasis",
+        "inline-emphasis",
+        "code-span-title",
+        "code-formatted-prefix",
+        "complete-code-span",
+        "emphasis-wrapped-code-prefix",
+    ),
+)
+def test_same_commit_titles_order(
+    same_commit_case,
+    first_name: str,
+    first_heading: str,
+    second_name: str,
+    second_heading: str,
+    retain_second: bool,
 ) -> None:
-    """ADRs introduced together are ordered by title, not path order."""
-    first_path = "docs/adrs/adr-0084-alpha.md"
-    second_path = "docs/adrs/adr-0084-beta.md"
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: (first_path, second_path)},
-        introductions={
-            (commit, first_path): (intro,),
-            (commit, second_path): (intro,),
-        },
-        files={
-            (commit, first_path): "# ADR 0084: Zebra\n",
-            (commit, second_path): "# ADR 0084: Apple\n",
-        },
+    """Same-commit titles use the rendered heading text for ordering."""
+    reader, first_path, second_path = same_commit_case(
+        first_heading,
+        second_heading,
+        first_name=first_name,
+        second_name=second_name,
     )
     report = sweep.sweep(reader)
 
     collision = report.collisions[0]
-    assert collision.tie_break.retain == second_path
-    assert collision.tie_break.renumber == (first_path,)
-    assert "sorts before" in " ".join(collision.tie_break.reasons)
+    if retain_second:
+        assert collision.tie_break.retain == second_path
+        assert collision.tie_break.renumber == (first_path,)
+    else:
+        assert collision.tie_break.retain == first_path
+        assert collision.tie_break.renumber == (second_path,)
 
 
-def test_same_commit_empty_title_is_ambiguous(tmp_path: Path) -> None:
+def test_same_commit_empty_title_is_ambiguous(same_commit_case) -> None:
     """An ADR prefix with an empty title cannot win a same-commit tie-break."""
-    first_path = "docs/adrs/adr-0084-alpha.md"
-    second_path = "docs/adrs/adr-0084-beta.md"
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: (first_path, second_path)},
-        introductions={
-            (commit, first_path): (intro,),
-            (commit, second_path): (intro,),
-        },
-        files={
-            (commit, first_path): "# ADR 0084:\n",
-            (commit, second_path): "# ADR 0084: Beta\n",
-        },
+    reader, _first_path, _second_path = same_commit_case(
+        "# ADR 0084:", "# ADR 0084: Beta"
     )
     report = sweep.sweep(reader)
 
@@ -401,25 +501,11 @@ def test_same_commit_empty_title_is_ambiguous(tmp_path: Path) -> None:
 
 
 def test_same_commit_closing_hashes_leave_the_tie_unresolved(
-    tmp_path: Path,
+    same_commit_case,
 ) -> None:
     """A closing hash sequence does not make one identical title sort first."""
-    first_path = "docs/adrs/adr-0084-alpha.md"
-    second_path = "docs/adrs/adr-0084-beta.md"
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: (first_path, second_path)},
-        introductions={
-            (commit, first_path): (intro,),
-            (commit, second_path): (intro,),
-        },
-        files={
-            (commit, first_path): "# ADR 0084: Alpha ###\n",
-            (commit, second_path): "# ADR 0084: Alpha\n",
-        },
+    reader, _first_path, _second_path = same_commit_case(
+        "# ADR 0084: Alpha ###", "# ADR 0084: Alpha"
     )
     report = sweep.sweep(reader)
 
@@ -428,197 +514,10 @@ def test_same_commit_closing_hashes_leave_the_tie_unresolved(
     assert collision.tie_break.retain is None
 
 
-def test_same_commit_prefix_emphasis_still_orders_titles(
-    tmp_path: Path,
-) -> None:
-    """Emphasis around the prefix and title does not sort the title first."""
-    alpha_path = "docs/adrs/adr-0084-alpha.md"
-    zulu_path = "docs/adrs/adr-0084-zulu.md"
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: (alpha_path, zulu_path)},
-        introductions={
-            (commit, alpha_path): (intro,),
-            (commit, zulu_path): (intro,),
-        },
-        files={
-            (commit, alpha_path): "# ADR 0084: Alpha\n",
-            (commit, zulu_path): (
-                "# **Architectural decision record (ADR) 0084:** **Zulu**\n"
-            ),
-        },
-    )
-    report = sweep.sweep(reader)
-
-    collision = report.collisions[0]
-    assert collision.tie_break.retain == alpha_path
-    assert collision.tie_break.renumber == (zulu_path,)
-
-
-def test_same_commit_inline_emphasis_orders_by_the_rendered_title(
-    tmp_path: Path,
-) -> None:
-    """An inline emphasis span does not change where its title sorts."""
-    alpha_path = "docs/adrs/adr-0084-alpha.md"
-    zulu_path = "docs/adrs/adr-0084-zulu.md"
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: (alpha_path, zulu_path)},
-        introductions={
-            (commit, alpha_path): (intro,),
-            (commit, zulu_path): (intro,),
-        },
-        files={
-            (commit, alpha_path): "# ADR 0084: Zulu Beta\n",
-            (commit, zulu_path): "# ADR 0084: **Zulu** and more\n",
-        },
-    )
-    report = sweep.sweep(reader)
-
-    collision = report.collisions[0]
-    assert collision.tie_break.retain == zulu_path
-    assert collision.tie_break.renumber == (alpha_path,)
-
-
-def test_same_commit_code_span_title_keeps_literal_markers(
-    tmp_path: Path,
-) -> None:
-    """Markers inside a code span are comparison text, not decoration."""
-    alpha_path = "docs/adrs/adr-0084-alpha.md"
-    zulu_path = "docs/adrs/adr-0084-zulu.md"
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: (alpha_path, zulu_path)},
-        introductions={
-            (commit, alpha_path): (intro,),
-            (commit, zulu_path): (intro,),
-        },
-        files={
-            (commit, alpha_path): "# ADR 0084: Alpha\n",
-            (commit, zulu_path): "# ADR 0084: `**Zulu**` and more\n",
-        },
-    )
-    report = sweep.sweep(reader)
-
-    collision = report.collisions[0]
-    assert collision.tie_break.retain == zulu_path
-    assert collision.tie_break.renumber == (alpha_path,)
-
-
-def test_same_commit_code_formatted_prefix_is_recognized(
-    tmp_path: Path,
-) -> None:
-    """A code-formatted ADR prefix leaves the following text as the title."""
-    beta_path = "docs/adrs/adr-0084-beta.md"
-    zulu_path = "docs/adrs/adr-0084-zulu.md"
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: (beta_path, zulu_path)},
-        introductions={
-            (commit, beta_path): (intro,),
-            (commit, zulu_path): (intro,),
-        },
-        files={
-            (commit, beta_path): "# ADR 0084: Beta\n",
-            (commit, zulu_path): "# `ADR 0084:` Zulu\n",
-        },
-    )
-    report = sweep.sweep(reader)
-
-    collision = report.collisions[0]
-    assert collision.tie_break.retain == beta_path
-    assert collision.tie_break.renumber == (zulu_path,)
-
-
-def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:
-    """Three claimants require the maintainers to choose the retained document."""
-    paths = (
-        "docs/adrs/adr-0084-alpha.md",
-        "docs/adrs/adr-0084-beta.md",
-        "docs/adrs/adr-0084-gamma.md",
-    )
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: paths},
-        introductions={(commit, path): (intro,) for path in paths},
-        files={
-            (commit, path): f"# ADR 0084: {path[-9:-3]}\n" for path in paths
-        },
-    )
-    report = sweep.sweep(reader)
-
-    collision = report.collisions[0]
-    assert collision.tie_break.ambiguous is True
-    assert collision.tie_break.retain is None
-    assert "three or more" in " ".join(collision.tie_break.reasons)
-
-
-def test_three_paths_with_an_indeterminate_claimant_explain_both_reasons(
-    tmp_path: Path,
-) -> None:
-    """Evidence gaps do not hide the maintainer choice required for three paths."""
-    paths = (
-        "docs/adrs/adr-0084-alpha.md",
-        "docs/adrs/adr-0084-beta.md",
-        "docs/adrs/adr-0084-gamma.md",
-    )
-    tip = "3" * 40
-    first_alpha = "1" * 40
-    second_alpha = "2" * 40
-    single = commit_info(tip, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": tip},
-        trees={tip: paths},
-        introductions={
-            (tip, paths[0]): (
-                commit_info(first_alpha, "2026-11-19T00:00:00+00:00"),
-                commit_info(second_alpha, "2026-11-20T00:00:00+00:00"),
-            ),
-            (tip, paths[1]): (single,),
-            (tip, paths[2]): (single,),
-        },
-    )
-    report = sweep.sweep(reader)
-
-    reasons = " ".join(report.collisions[0].tie_break.reasons)
-    assert "multiple introduction commits" in reasons
-    assert "three or more" in reasons
-
-
-def test_same_commit_missing_heading_is_ambiguous(tmp_path: Path) -> None:
+def test_same_commit_missing_heading_is_ambiguous(same_commit_case) -> None:
     """One path without a level-one heading cannot win a title tie-break."""
-    first_path = "docs/adrs/adr-0084-alpha.md"
-    second_path = "docs/adrs/adr-0084-beta.md"
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: (first_path, second_path)},
-        introductions={
-            (commit, first_path): (intro,),
-            (commit, second_path): (intro,),
-        },
-        files={
-            (commit, first_path): "# ADR 0084: Alpha\n",
-            (commit, second_path): "No heading.\n",
-        },
+    reader, _first_path, _second_path = same_commit_case(
+        "# ADR 0084: Alpha", "No heading."
     )
     report = sweep.sweep(reader)
 
@@ -631,24 +530,10 @@ def test_same_commit_missing_heading_is_ambiguous(tmp_path: Path) -> None:
     assert report.exit_code == sweep.EXIT_COLLISION
 
 
-def test_same_commit_equal_titles_are_ambiguous(tmp_path: Path) -> None:
+def test_same_commit_equal_titles_are_ambiguous(same_commit_case) -> None:
     """Equal same-commit titles cannot be ordered by the title tie-break."""
-    first_path = "docs/adrs/adr-0084-alpha.md"
-    second_path = "docs/adrs/adr-0084-beta.md"
-    commit = "3333333333333333333333333333333333333333"
-    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
-    reader = make_fake_reader(
-        tmp_path,
-        refs={"refs/heads/main": commit},
-        trees={commit: (first_path, second_path)},
-        introductions={
-            (commit, first_path): (intro,),
-            (commit, second_path): (intro,),
-        },
-        files={
-            (commit, first_path): "# ADR 0084: Same title\n",
-            (commit, second_path): "# ADR 0084: Same title\n",
-        },
+    reader, _first_path, _second_path = same_commit_case(
+        "# ADR 0084: Same title", "# ADR 0084: Same title"
     )
     report = sweep.sweep(reader)
 

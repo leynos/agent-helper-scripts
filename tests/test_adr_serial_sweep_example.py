@@ -101,7 +101,8 @@ def test_the_published_example_stops_when_the_refresh_fails(
 
     result = _run_example(body, consumer, bin_directory, errexit=False)
 
-    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert result.returncode == 128, (result.stdout, result.stderr)
+    assert "nonexistent" in result.stderr, result.stderr
     assert "ADR serial namespace sweep" not in result.stdout
 
 

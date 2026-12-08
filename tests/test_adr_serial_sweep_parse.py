@@ -29,6 +29,7 @@ def test_for_each_ref_skips_symbolic_refs_and_counts_remotes() -> None:
         "refs/remotes/origin/HEAD\tdeadbeef\trefs/remotes/origin/main\n"
         "refs/heads/topic\t1111111111111111111111111111111111111111\t\n"
         "refs/remotes/origin/main\t2222222222222222222222222222222222222222\t\n"
+        "refs/remotes/origin/topic\t4444444444444444444444444444444444444444\t\n"
         "refs/remotes/upstream/main\t3333333333333333333333333333333333333333\t\n"
     )
 
@@ -42,12 +43,16 @@ def test_for_each_ref_skips_symbolic_refs_and_counts_remotes() -> None:
             commit="2222222222222222222222222222222222222222",
         ),
         RefTip(
+            ref="refs/remotes/origin/topic",
+            commit="4444444444444444444444444444444444444444",
+        ),
+        RefTip(
             ref="refs/remotes/upstream/main",
             commit="3333333333333333333333333333333333333333",
         ),
     )
     assert listing.local_count == 1
-    assert listing.remote_count == 2
+    assert listing.remote_count == 3
     assert listing.remote_names == ("origin", "upstream")
 
 

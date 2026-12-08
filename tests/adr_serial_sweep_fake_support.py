@@ -43,7 +43,33 @@ class FakeReader:
         detached_head: str | None = None,
         fail_introductions_for: str | None = None,
     ) -> None:
-        """Store the fake repository's refs, trees, and evidence."""
+        """Store the fake repository's refs, trees, and evidence.
+
+        Parameters
+        ----------
+        root
+            Root path reported by the ``root`` property.
+        tips
+            ``(ref, commit)`` pairs returned by `inventory`.
+        trees
+            Mapping of commit to the ADR paths in that tree.
+        introductions
+            Mapping of ``(revision, path)`` to introduction records.
+            An absent key returns an empty tuple; a path named by
+            ``fail_introductions_for`` raises `sweep.SweepError` instead.
+        ancestry
+            ``(ancestor, descendant)`` pairs returned by `is_ancestor`.
+        shallow
+            Value returned by `is_shallow`.
+        files
+            Mapping of ``(revision, path)`` to committed file contents.
+            An absent key raises `sweep.SweepError`.
+        detached_head
+            Commit reported as a detached ``HEAD``, or ``None``.
+        fail_introductions_for
+            Path whose `introductions` lookup raises an injected
+            `sweep.SweepError`, distinct from an unconfigured lookup.
+        """
         self._root = root
         self._tips = tuple(
             sweep.RefTip(ref=ref, commit=commit) for ref, commit in tips
@@ -63,11 +89,23 @@ class FakeReader:
 
     @property
     def root(self) -> Path:
-        """Return the fake repository's root path."""
+        """Return the fake repository's root path.
+
+        Returns
+        -------
+        pathlib.Path
+            The root supplied to the constructor.
+        """
         return self._root
 
     def inventory(self) -> sweep.RefInventory:
-        """Return the configured refs and counts."""
+        """Return the configured refs and counts.
+
+        Returns
+        -------
+        sweep.RefInventory
+            Tips, detached HEAD, local and remote counts, and remote names.
+        """
         local_count = sum(
             1 for tip in self._tips if tip.ref.startswith("refs/heads/")
         )
@@ -91,13 +129,42 @@ class FakeReader:
         )
 
     def adr_paths_at(self, commit: str) -> tuple[str, ...]:
-        """Return the configured tree for ``commit``."""
+        """Return the configured tree for ``commit``.
+
+        Parameters
+        ----------
+        commit
+            Commit whose tree is requested.
+
+        Returns
+        -------
+        tuple of str
+            Configured paths, or an empty tuple when none are configured.
+        """
         return self._trees.get(commit, ())
 
     def introductions(
         self, revision: str, path: str
     ) -> tuple[sweep.CommitInfo, ...]:
-        """Return the configured introduction commits for a revision and path."""
+        """Return the configured introduction commits for a revision and path.
+
+        Parameters
+        ----------
+        revision
+            Revision passed to the production port.
+        path
+            ADR path being resolved.
+
+        Returns
+        -------
+        tuple of sweep.CommitInfo
+            Configured introductions, or an empty tuple.
+
+        Raises
+        ------
+        sweep.SweepError
+            When ``path`` was named by ``fail_introductions_for``.
+        """
         if self._fail_introductions_for == path:
             raise sweep.SweepError(
                 f"git log {revision} -- {path} failed with status 128"
@@ -105,15 +172,52 @@ class FakeReader:
         return self._introductions.get((revision, path), ())
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
-        """Return whether the configured ancestry contains this pair."""
+        """Return whether the configured ancestry contains this pair.
+
+        Parameters
+        ----------
+        ancestor
+            Candidate ancestor commit.
+        descendant
+            Candidate descendant commit.
+
+        Returns
+        -------
+        bool
+            ``True`` when the pair was configured as ancestry.
+        """
         return (ancestor, descendant) in self._ancestry
 
     def is_shallow(self) -> bool:
-        """Return the configured shallow flag."""
+        """Return the configured shallow flag.
+
+        Returns
+        -------
+        bool
+            The value supplied to the constructor.
+        """
         return self._shallow
 
     def file_text(self, revision: str, path: str) -> str:
-        """Return the configured file contents for a revision and path."""
+        """Return the configured file contents for a revision and path.
+
+        Parameters
+        ----------
+        revision
+            Revision passed to the production port.
+        path
+            ADR path being read.
+
+        Returns
+        -------
+        str
+            The configured committed contents.
+
+        Raises
+        ------
+        sweep.SweepError
+            When the ``(revision, path)`` pair is not configured.
+        """
         key = (revision, path)
         if key not in self._files:
             raise sweep.SweepError(
@@ -127,7 +231,22 @@ def commit_info(
     author_date: str,
     committer_date: str | None = None,
 ) -> sweep.CommitInfo:
-    """Build a `CommitInfo` from ISO-8601 date strings."""
+    """Build a `CommitInfo` from ISO-8601 date strings.
+
+    Parameters
+    ----------
+    commit
+        Commit object ID.
+    author_date
+        ISO-8601 author date.
+    committer_date
+        ISO-8601 committer date. When omitted, the author date is used.
+
+    Returns
+    -------
+    sweep.CommitInfo
+        The parsed commit record.
+    """
     return sweep.CommitInfo(
         commit=commit,
         author_datetime=datetime.fromisoformat(author_date),
@@ -150,7 +269,34 @@ def make_fake_reader(
     detached_head: str | None = None,
     fail_introductions_for: str | None = None,
 ) -> FakeReader:
-    """Build a `FakeReader` from simple mappings."""
+    """Build a `FakeReader` from simple mappings.
+
+    Parameters
+    ----------
+    root
+        Root path reported by the reader.
+    refs
+        Mapping of ref name to commit.
+    trees
+        Mapping of commit to ADR paths.
+    introductions
+        Mapping of ``(revision, path)`` to introduction records.
+    ancestry
+        ``(ancestor, descendant)`` pairs.
+    shallow
+        Shallow-history flag.
+    files
+        Mapping of ``(revision, path)`` to committed contents.
+    detached_head
+        Detached ``HEAD`` commit, or ``None``.
+    fail_introductions_for
+        Path whose introduction lookup raises an injected error.
+
+    Returns
+    -------
+    FakeReader
+        A reader backed by the supplied mappings.
+    """
     return FakeReader(
         root,
         tips=tuple(refs.items()),

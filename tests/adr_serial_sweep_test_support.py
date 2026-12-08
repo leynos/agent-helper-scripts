@@ -36,6 +36,11 @@ def isolated_git_environment() -> dict[str, str]:
     ``uv`` executables remain available, but removes every ambient ``GIT_*``
     setting and disables system and global configuration. Repository-local
     configuration remains visible.
+
+    Returns
+    -------
+    dict of str to str
+        A fresh environment mapping for child Git processes.
     """
     environment = {
         key: value
@@ -97,12 +102,38 @@ def git(
 
 
 def oid(repository: Path, revision: str = "HEAD") -> str:
-    """Return the full object ID of ``revision`` in ``repository``."""
+    """Return the full object ID of ``revision`` in ``repository``.
+
+    Parameters
+    ----------
+    repository
+        Git repository to query.
+    revision
+        Revision to resolve. Defaults to ``HEAD``.
+
+    Returns
+    -------
+    str
+        The full object ID.
+    """
     return git(repository, "rev-parse", revision).stdout.strip()
 
 
 def init_repository(path: Path, branch: str = "main") -> Path:
-    """Create a Git repository with one base commit and return its path."""
+    """Create a Git repository with one base commit.
+
+    Parameters
+    ----------
+    path
+        Directory to create. It must not already exist.
+    branch
+        Initial branch name. Defaults to ``main``.
+
+    Returns
+    -------
+    pathlib.Path
+        The repository path.
+    """
     path.mkdir(parents=True, exist_ok=False)
     git(path, "init", "--quiet", "--initial-branch", branch)
     (path / "README.md").write_text("# Example\n")
@@ -112,7 +143,23 @@ def init_repository(path: Path, branch: str = "main") -> Path:
 
 
 def adr_document(path: str, title: str, serial: int | None = None) -> str:
-    """Return canonical ADR contents for the serial encoded in ``path``."""
+    """Return canonical ADR contents for the serial encoded in ``path``.
+
+    Parameters
+    ----------
+    path
+        Canonical ADR path whose leading serial is used when ``serial`` is
+        omitted.
+    title
+        Heading title.
+    serial
+        Four-digit serial. When omitted, it is read from ``path``.
+
+    Returns
+    -------
+    str
+        A complete ADR document.
+    """
     if serial is None:
         serial = int(Path(path).name.removeprefix("adr-")[:4])
     return (
@@ -139,7 +186,19 @@ def write_adr(
     *,
     serial: int | None = None,
 ) -> None:
-    """Write a canonical ADR file inside ``repository`` without committing it."""
+    """Write a canonical ADR file inside ``repository`` without committing it.
+
+    Parameters
+    ----------
+    repository
+        Repository to mutate.
+    relative_path
+        Canonical ADR path relative to ``repository``.
+    title
+        Heading title.
+    serial
+        Four-digit serial. When omitted, it is read from ``relative_path``.
+    """
     destination = repository / relative_path
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(adr_document(relative_path, title, serial))
@@ -152,7 +211,24 @@ def commit_all(
     author_date: str | None = None,
     committer_date: str | None = None,
 ) -> str:
-    """Stage every change, commit it, and return the new commit's object ID."""
+    """Stage every change and create one commit.
+
+    Parameters
+    ----------
+    repository
+        Repository to mutate.
+    message
+        Commit message.
+    author_date
+        Optional ISO-8601 author date.
+    committer_date
+        Optional ISO-8601 committer date.
+
+    Returns
+    -------
+    str
+        The new commit's object ID.
+    """
     git(repository, "add", "--all")
     extra_env: dict[str, str] = {}
     if author_date is not None:
@@ -180,7 +256,28 @@ def commit_adr(
     author_date: str | None = None,
     committer_date: str | None = None,
 ) -> str:
-    """Write and commit one canonical ADR, returning the commit's object ID."""
+    """Write and commit one canonical ADR.
+
+    Parameters
+    ----------
+    repository
+        Repository to mutate.
+    relative_path
+        Canonical ADR path relative to ``repository``.
+    title
+        Heading title.
+    message
+        Optional commit message.
+    author_date
+        Optional ISO-8601 author date.
+    committer_date
+        Optional ISO-8601 committer date.
+
+    Returns
+    -------
+    str
+        The new commit's object ID.
+    """
     write_adr(repository, relative_path, title)
     return commit_all(
         repository,
@@ -191,7 +288,17 @@ def commit_adr(
 
 
 def switch(repository: Path, branch: str, *, create: bool = False) -> None:
-    """Switch to ``branch``, creating it first when ``create`` is true."""
+    """Switch to ``branch``.
+
+    Parameters
+    ----------
+    repository
+        Repository to mutate.
+    branch
+        Branch to check out.
+    create
+        Create the branch first when true.
+    """
     arguments = ["switch", "--quiet"]
     if create:
         arguments.append("--create")
@@ -199,7 +306,15 @@ def switch(repository: Path, branch: str, *, create: bool = False) -> None:
 
 
 def detach(repository: Path, revision: str) -> None:
-    """Detach HEAD at ``revision`` without changing the working tree."""
+    """Detach HEAD at ``revision``.
+
+    Parameters
+    ----------
+    repository
+        Repository to mutate.
+    revision
+        Revision to detach at.
+    """
     git(repository, "switch", "--quiet", "--detach", revision)
 
 
@@ -210,7 +325,19 @@ def create_bare_remote(
     *,
     branch: str = "main",
 ) -> None:
-    """Create a local bare remote, add it, push ``branch``, and fetch it."""
+    """Create a local bare remote and publish ``branch`` to it.
+
+    Parameters
+    ----------
+    repository
+        Repository that gains the remote.
+    remote_path
+        Directory for the new bare repository.
+    remote_name
+        Remote name to add.
+    branch
+        Branch to push and fetch. Defaults to ``main``.
+    """
     subprocess.run(  # noqa: S603 - fixed git argv, no shell.
         ["git", "init", "--bare", "--quiet", str(remote_path)],
         env=isolated_git_environment(),
@@ -227,12 +354,28 @@ def create_bare_remote(
 def push_branch(
     repository: Path, remote_name: str, branch: str
 ) -> None:
-    """Push ``branch`` to ``remote_name`` without setting an upstream."""
+    """Push ``branch`` to ``remote_name`` without setting an upstream.
+
+    Parameters
+    ----------
+    repository
+        Repository to read.
+    remote_name
+        Remote to push to.
+    branch
+        Branch to push.
+    """
     git(repository, "push", "--quiet", remote_name, f"{branch}:{branch}")
 
 
 def fetch_all(repository: Path) -> None:
-    """Fetch every configured remote and prune deleted branches."""
+    """Fetch every configured remote and prune deleted branches.
+
+    Parameters
+    ----------
+    repository
+        Repository to update.
+    """
     git(repository, "fetch", "--all", "--prune", "--quiet")
 
 
@@ -243,7 +386,18 @@ _READ_ONLY_GIT_ENVIRONMENT = {"GIT_OPTIONAL_LOCKS": "0"}
 
 
 def snapshot(repository: Path) -> tuple[str, str, str, str]:
-    """Return refs, status, diff, and index digest for read-only assertions."""
+    """Capture read-only repository state.
+
+    Parameters
+    ----------
+    repository
+        Repository to inspect. The helper takes no locks and writes nothing.
+
+    Returns
+    -------
+    tuple of str
+        Refs, porcelain status, binary diff, and the index SHA-256 digest.
+    """
     read_only = _READ_ONLY_GIT_ENVIRONMENT
     refs = git(repository, "for-each-ref", extra_env=read_only).stdout
     status = git(
@@ -277,7 +431,23 @@ def run_cli(
     *extra_args: str,
     environment: Mapping[str, str] | None = None,
 ) -> GitResult:
-    """Run the published CLI with the current interpreter and captured output."""
+    """Run the published CLI with the current interpreter.
+
+    Parameters
+    ----------
+    repository
+        Repository passed to ``--repository``.
+    *extra_args
+        Additional CLI arguments.
+    environment
+        Optional environment overrides applied after isolation.
+
+    Returns
+    -------
+    subprocess.CompletedProcess[str]
+        Captured output and exit status. A non-zero status is returned, not
+        raised.
+    """
     process_env = isolated_git_environment()
     if environment:
         process_env.update(environment)
@@ -298,7 +468,18 @@ def run_cli(
 
 
 def install_launcher(destination: Path) -> Path:
-    """Copy the published launcher into ``destination`` and make it executable."""
+    """Copy the published launcher into ``destination``.
+
+    Parameters
+    ----------
+    destination
+        File path for the copied launcher.
+
+    Returns
+    -------
+    pathlib.Path
+        The executable destination.
+    """
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(LAUNCHER_PATH, destination)
     destination.chmod(0o755)
@@ -312,7 +493,24 @@ def run_launcher(
     helper_repository: Path,
     environment: Mapping[str, str] | None = None,
 ) -> GitResult:
-    """Run an installed launcher from an unrelated consumer checkout."""
+    """Run an installed launcher from an unrelated consumer checkout.
+
+    Parameters
+    ----------
+    launcher
+        Installed launcher path.
+    consumer
+        Consumer repository used as the working directory.
+    helper_repository
+        Managed helper checkout supplied through the environment.
+    environment
+        Optional environment overrides applied after isolation.
+
+    Returns
+    -------
+    subprocess.CompletedProcess[str]
+        Captured output and exit status.
+    """
     process_env = isolated_git_environment()
     process_env["HELPER_TOOLS_REPO_DIR"] = str(helper_repository)
     if environment:
@@ -329,7 +527,23 @@ def run_launcher(
 
 
 def find_adr_example_body(identifier: str) -> str:
-    """Return one marked, executable example body from the style guide."""
+    """Return one marked, executable example body from the style guide.
+
+    Parameters
+    ----------
+    identifier
+        Stable tested-example identifier.
+
+    Returns
+    -------
+    str
+        The fenced example body.
+
+    Raises
+    ------
+    AssertionError
+        When the style guide has no example with ``identifier``.
+    """
     from tested_example_test_support import load_tested_examples
 
     path = (
@@ -350,7 +564,13 @@ if typ.TYPE_CHECKING:
 
 
 def pytest_git_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Apply isolated Git configuration to the current test process."""
+    """Apply isolated Git configuration to the current test process.
+
+    Parameters
+    ----------
+    monkeypatch
+        Pytest fixture used to remove and set environment variables.
+    """
     for name in tuple(os.environ):
         if name.startswith("GIT_"):
             monkeypatch.delenv(name, raising=False)
