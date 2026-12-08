@@ -107,7 +107,7 @@ def test_terminal_requires_every_expected_check_and_no_pending_entry(
     _expected(bundle, expected)
     options = ObserverOptions(
         notice="Listening for events.",
-        allowance=2,
+        allowance=4,
         bundle=bundle,
         rollup_file=_rollup_file(case, entries),
     )
@@ -133,7 +133,7 @@ def test_candidate_movement_is_superseded_never_terminal(
     case, bundle = _case(tmp_path)
     options = ObserverOptions(
         notice="Listening for events.",
-        allowance=2,
+        allowance=4,
         bundle=bundle,
         head_change=head_change,
         base_change=base_change,

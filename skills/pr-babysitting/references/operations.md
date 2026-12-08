@@ -53,8 +53,12 @@ local logs, and stop the listener during the call. Use the
 [bounded polling fallback](#bounded-ci-polling-fallback) for standalone Actions
 runs, exact-commit or post-merge jobs, older CLIs, non-github.com hosts,
 accounts without preview access, runtimes that cannot run the joined observer
-loop, and required commit statuses, which the stream does not carry. Check
-`gh --version` before selecting the stream; an older CLI uses the fallback.
+loop, and waits whose only coverage is required commit statuses, which the
+stream does not carry. For an eligible PR with Actions checks and an uncovered
+required status, keep the stream for the Actions checks and poll only the
+uncovered status; reserve full polling for a wait with no eligible stream
+coverage. Check `gh --version` before selecting the stream; an older CLI uses
+the fallback.
 
 ### Prefer the event stream
 

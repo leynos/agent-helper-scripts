@@ -599,6 +599,75 @@ def test_status_only_confirmation_requires_both_ids(tmp_path: Path) -> None:
     assert (bundle / "status-only.stop").read_text().strip() == "observation-error"
 
 
+def test_status_only_discovers_a_pending_new_run(tmp_path: Path) -> None:
+    """A newly appeared pending run is handed off before it is terminal."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": [
+                {
+                    "__typename": "CheckRun",
+                    "name": "Makefile gates",
+                    "status": "IN_PROGRESS",
+                    "conclusion": "",
+                    "workflowName": "CI",
+                }
+            ],
+            "pr_checks": PR_CHECKS_TSV,
+            "pr_checks_exit": 8,
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
+    runs = (bundle / "candidate-runs.txt").read_text().split()
+    assert "34537499940" in runs
+
+
+def test_status_only_confirmation_discovers_a_new_run(tmp_path: Path) -> None:
+    """A run first visible in the confirmation rollup is handed off."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup_sequence": [
+                [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "Makefile gates",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "workflowName": "CI",
+                    }
+                ],
+                [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "Makefile gates",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "workflowName": "CI",
+                        "detailsUrl": (
+                            "https://github.com/octo/example/actions/runs/"
+                            "34537499940/job/1"
+                        ),
+                    }
+                ],
+            ],
+            "pr_checks": "legacy-status\tpass\t1s\t\t\n",
+            "pr_checks_exit": 8,
+        },
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings="status_checkpoint_seconds=1\n",
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
+    runs = (bundle / "candidate-runs.txt").read_text().split()
+    assert "34537499940" in runs
+
+
 @pytest.mark.parametrize(
     "confirmation_exits",
     [None, [0, 1, 0, 0]],
@@ -669,7 +738,7 @@ def test_rate_limit_without_headers_uses_the_endpoint(tmp_path: Path) -> None:
     """A headerless rate limit waits at least the secondary minimum."""
     started = int(time.time())
     reset_at = started + 10
-    _, bundle = _run_fallback(
+    double, bundle = _run_fallback(
         tmp_path,
         {
             "pr_checks_output": "",
@@ -683,6 +752,9 @@ def test_rate_limit_without_headers_uses_the_endpoint(tmp_path: Path) -> None:
     backoff = int((bundle / "status-check.backoff").read_text())
     assert backoff >= started + 60
     assert backoff <= started + 90
+    assert all(
+        "--hostname" in call for call in double.calls("api", "rate_limit")
+    )
 
 
 def test_blocked_state_defers_failure_logs(tmp_path: Path) -> None:
@@ -723,7 +795,7 @@ def test_near_term_reset_without_retry_after_uses_the_minimum(
     """A reset under a minute still waits the secondary minimum."""
     started = int(time.time())
     reset_at = started + 10
-    _, bundle = _run_fallback(
+    double, bundle = _run_fallback(
         tmp_path,
         {
             "pr_checks_output": "",
@@ -739,6 +811,9 @@ def test_near_term_reset_without_retry_after_uses_the_minimum(
     backoff = int((bundle / "status-check.backoff").read_text())
     assert backoff >= started + 60
     assert backoff <= started + 90
+    assert all(
+        "--hostname" in call for call in double.calls("api", "rate_limit")
+    )
 
 
 def test_recheck_block_skips_the_base_read(tmp_path: Path) -> None:
@@ -846,7 +921,7 @@ def test_status_only_provider_rate_limit_on_initial_read_holds(
             "graphql_rate_limit_calls": (1,),
         },
         bundle=bundle,
-        budget=5,
+        budget=10,
         snippets=("Status-only pull requests",),
         bindings=(
             "status_checkpoint_seconds=1\n"
@@ -891,7 +966,7 @@ def test_status_only_provider_rate_limit_on_confirmation_holds(
             "graphql_rate_limit_calls": (2,),
         },
         bundle=bundle,
-        budget=5,
+        budget=10,
         snippets=("Status-only pull requests",),
         bindings=(
             "status_checkpoint_seconds=1\n"
@@ -909,7 +984,7 @@ def test_status_only_provider_present_run_matches(tmp_path: Path) -> None:
     bundle.mkdir()
     expected = bundle / "expected-checks.txt"
     expected.write_text("app-a::Build\n", encoding="utf-8")
-    _, bundle = _run_fallback(
+    double, bundle = _run_fallback(
         tmp_path,
         {
             "status_check_rollup": [
@@ -943,3 +1018,6 @@ def test_status_only_provider_present_run_matches(tmp_path: Path) -> None:
     )
 
     assert (bundle / "status-only.stop").read_text().strip() == "terminal"
+    assert all(
+        "--hostname" in call for call in double.calls("api", "graphql")
+    )

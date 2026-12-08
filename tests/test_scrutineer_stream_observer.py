@@ -173,6 +173,10 @@ case "$1 $2" in
       printf 'HTTP 500: server error\\n' >&2
       exit 1
     fi
+    if [ "${FAKE_CHECKS_FAILURE:-0}" = 1 ]; then
+      printf 'Makefile gates\\tfail\\t1s\\t\\t\\n'
+      exit 8
+    fi
     if [ "${FAKE_CHECKS_PARTIAL:-0}" = 1 ] && [ "$count" -eq 1 ]; then
       printf 'Makefile gates\\tpass\\t1s\\t\\t\\n'
       exit 1
@@ -217,6 +221,9 @@ case "$1 $2" in
     sleeper=''
     trap 'kill "${sleeper:-}" 2>/dev/null || true; printf terminated > "$FAKE_DIR/listener-terminated"; exit 143' TERM
     printf '%s\\n' "${FAKE_NOTICE:-}" >&2
+    if [ "${FAKE_LISTEN_RATE_LIMIT:-0}" = 1 ]; then
+      printf 'HTTP 429: API rate limit exceeded. Retry-After: 600\\n' >&2
+    fi
     sleep 30 &
     sleeper=$!
     wait "$sleeper"
@@ -247,7 +254,7 @@ case "$1 $2" in
 "pageInfo":{"hasNextPage":true,"endCursor":"cursor-1"},"nodes":[\
 {"__typename":"CheckRun","name":"Lint","status":"COMPLETED",\
 "conclusion":"SUCCESS",\
-"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}}\\n'
+"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
     elif [ "${FAKE_PROVIDER_PAGINATED:-0}" = 1 ]; then
       if printf '%s\\n' "$*" | grep -q 'after=cursor-1'; then
         printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
@@ -322,6 +329,7 @@ class ObserverOptions:
     checks_stall: bool = False
     checks_stall_first: bool = False
     checks_empty_fail: bool = False
+    checks_failure: bool = False
     checks_partial: bool = False
     confirm_pending_once: bool = False
     url_stall: bool = False
@@ -329,6 +337,7 @@ class ObserverOptions:
     url_rate_limit: bool = False
     confirm_rate_limit: bool = False
     preview_denied: bool = False
+    listen_rate_limit: bool = False
     external_providers: bool = False
     provider_pending: bool = False
     provider_historical: bool = False
@@ -404,6 +413,7 @@ def _environment(
             "FAKE_CHECKS_EMPTY_FAIL": (
                 "1" if options.checks_empty_fail else "0"
             ),
+            "FAKE_CHECKS_FAILURE": "1" if options.checks_failure else "0",
             "FAKE_CHECKS_PARTIAL": "1" if options.checks_partial else "0",
             "FAKE_CONFIRM_PENDING_ONCE": (
                 "1" if options.confirm_pending_once else "0"
@@ -415,6 +425,9 @@ def _environment(
                 "1" if options.confirm_rate_limit else "0"
             ),
             "FAKE_PREVIEW_DENIED": "1" if options.preview_denied else "0",
+            "FAKE_LISTEN_RATE_LIMIT": (
+                "1" if options.listen_rate_limit else "0"
+            ),
             "FAKE_EXTERNAL_PROVIDERS": (
                 "1" if options.external_providers else "0"
             ),
@@ -934,6 +947,24 @@ def test_partial_checks_table_cannot_terminal_on_a_pending_rollup(
     assert "COMPLETED" in (call / "confirm-1.json").read_text()
 
 
+def test_listener_rate_limit_gates_reconciliation(tmp_path: Path) -> None:
+    """A listener rate limit is recorded before any status read."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            listen_rate_limit=True,
+            allowance=3,
+        ),
+    )
+
+    assert outcome.completed.returncode == 0, outcome.completed.stderr
+    assert (outcome.bundle / "status-check.backoff").is_file()
+    call = _latest_call(outcome.bundle)
+    assert not list(call.glob("reconcile-*.json"))
+    assert (call / "event-stream.exit").read_text().split()[0] != "terminal"
+
+
 def test_preview_denial_does_not_create_a_rate_limit_block(tmp_path: Path) -> None:
     """A 403 naming pinned-CLI preview denial is not a rate limit."""
     outcome = _run_observer(tmp_path, ObserverOptions(preview_denied=True))
@@ -960,6 +991,55 @@ def test_expected_provider_distinguishes_duplicate_names(
     assert (tmp_path / "graphql-count").is_file(), (
         "the provider mismatch must be inspected before termination"
     )
+
+
+def test_completed_failure_with_checks_exit_eight_is_terminal(
+    tmp_path: Path,
+) -> None:
+    """A completed failing check is terminal even when `gh pr checks` exits 8."""
+    case = tmp_path
+    (case / "rollup.json").write_text(
+        '[{"__typename":"CheckRun","name":"Makefile gates",'
+        '"status":"COMPLETED","conclusion":"FAILURE","workflowName":"CI"}]',
+        encoding="utf-8",
+    )
+    outcome = _run_observer(
+        case,
+        ObserverOptions(
+            notice="Listening for events.",
+            expected_checks="Makefile gates",
+            checks_failure=True,
+            allowance=10,
+            rollup_file=case / "rollup.json",
+        ),
+    )
+
+    call = Path((outcome.bundle / "stream-latest").read_text().strip())
+    assert outcome.completed.returncode == 0, outcome.completed.stderr
+    assert (call / "event-stream.exit").read_text().split()[0] == "terminal"
+
+
+def test_qualified_entry_requires_the_exact_check_name(tmp_path: Path) -> None:
+    """A workflow sibling cannot satisfy both halves of `Build::Build`."""
+    case = tmp_path
+    (case / "rollup.json").write_text(
+        '[{"__typename":"CheckRun","name":"Lint","status":"COMPLETED",'
+        '"conclusion":"SUCCESS","workflowName":"Build"}]',
+        encoding="utf-8",
+    )
+    outcome = _run_observer(
+        case,
+        ObserverOptions(
+            notice="Listening for events.",
+            expected_checks="Build::Build",
+            allowance=2,
+            rollup_file=case / "rollup.json",
+        ),
+    )
+
+    call = Path((outcome.bundle / "stream-latest").read_text().strip())
+    assert outcome.completed.returncode == 0, outcome.completed.stderr
+    assert (call / "event-stream.exit").read_text().split()[0] != "terminal"
 
 
 def test_external_app_provider_is_distinguished(tmp_path: Path) -> None:
@@ -1167,6 +1247,7 @@ def test_provider_second_page_is_bounded_by_the_call_deadline(
     pages = (call / "provider-pages.jsonl").read_text().splitlines()
     assert len(pages) == 1
     assert not (call / "provider.json").exists()
+    assert "after=cursor-1" in (tmp_path / "invocations.log").read_text()
 
 
 def test_provider_rate_limit_on_initial_read_stops_with_backoff(

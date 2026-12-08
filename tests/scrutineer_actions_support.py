@@ -175,6 +175,7 @@ class Assignment:
     attempt: str = "2"
     expected_sha: str = "9769ee4b0f51ca8a96531357920cedff54dcc6ee"
     base_ref: str = "main"
+    base_oid: str = "b47e6a1c9d2f3e4a5b6c7d8e9f0a1b2c3d4e5f60"
 
 
 def scrutineer_snippets() -> list[str]:
@@ -454,7 +455,7 @@ class GhDouble:
                 "number": int(self.assignment.pr_number),
                 "headRefOid": self._next_view_head(),
                 "baseRefName": self.assignment.base_ref,
-                "baseRefOid": self.pr_view_base or self.assignment.base_ref,
+                "baseRefOid": self.pr_view_base or self.assignment.base_oid,
                 "url": self._pr_url(),
                 "statusCheckRollup": rollup,
             }
@@ -700,7 +701,7 @@ def preamble(assignment: Assignment, *, deadline_offset: int = 300) -> str:
         attempt="{assignment.attempt}"
         expected_sha="{assignment.expected_sha}"
         expected_head="{assignment.expected_sha}"
-        expected_base="{assignment.base_ref}"
+        expected_base="{assignment.base_oid}"
         bundle_dir="$BUNDLE_DIR"
         deadline_epoch=$(( $(date +%s) + ({deadline_offset}) ))
         """
