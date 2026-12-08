@@ -88,15 +88,15 @@ class FakeReader:
         self._fail_introductions_for = fail_introductions_for
 
     @property
-    def root(self) -> Path:
-        """Return the fake repository's root path.
+    def root(self) -> str:
+        """Return the fake repository's root label.
 
         Returns
         -------
-        pathlib.Path
-            The root supplied to the constructor.
+        str
+            The root supplied to the constructor, as a display label.
         """
-        return self._root
+        return str(self._root)
 
     def inventory(self) -> sweep.RefInventory:
         """Return the configured refs and counts.

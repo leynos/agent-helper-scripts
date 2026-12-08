@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from enum import StrEnum
 import re
 from typing import Protocol
 
@@ -68,14 +68,17 @@ _MARKDOWN_EMPHASIS_SPANS = (
 #: closing-hash markers inside it must not be treated as decoration.
 _MARKDOWN_CODE_SPAN = re.compile(r"`(?P<inner>[^`\n]+)`")
 
-#: Status for a complete scan with no collisions.
-EXIT_CLEAN = 0
+class SweepStatus(StrEnum):
+    """Domain outcome of one visible-namespace scan."""
 
-#: Status for a complete scan that found at least one collision.
-EXIT_COLLISION = 1
+    #: The visible namespace is clean.
+    CLEAN = "clean"
 
-#: Status for an incomplete scan or a failed Git command.
-EXIT_ERROR = 2
+    #: At least two distinct paths share a serial.
+    COLLISION = "collision"
+
+    #: The scan could not complete, so the namespace is unknown.
+    INCOMPLETE = "incomplete"
 
 
 class SweepError(RuntimeError):
@@ -123,8 +126,8 @@ class GitReader(Protocol):
     """Read-only Git operations the sweep needs from a repository."""
 
     @property
-    def root(self) -> Path:
-        """Return the repository root the reader operates in."""
+    def root(self) -> str:
+        """Return the adapter-supplied repository label."""
 
     def inventory(self) -> RefInventory:
         """Return every non-symbolic branch and remote-tracking ref."""
@@ -222,7 +225,7 @@ class Collision:
 class SweepReport:
     """The complete result of one visible-namespace scan."""
 
-    repository: Path
+    repository: str
     inventory: RefInventory
     serials: tuple[SerialEntry, ...]
     collisions: tuple[Collision, ...]
@@ -245,13 +248,13 @@ class SweepReport:
         )
 
     @property
-    def exit_code(self) -> int:
-        """Return the documented exit status for this report."""
+    def status(self) -> SweepStatus:
+        """Return the domain outcome for this report."""
         if self.errors:
-            return EXIT_ERROR
+            return SweepStatus.INCOMPLETE
         if self.collisions:
-            return EXIT_COLLISION
-        return EXIT_CLEAN
+            return SweepStatus.COLLISION
+        return SweepStatus.CLEAN
 
 
 def parse_adr_path(path: str) -> AdrPath | None:

@@ -168,7 +168,7 @@ def test_empty_repository_has_an_explicit_empty_namespace(
     assert report.serials == ()
     assert report.collisions == ()
     assert report.highest_serial is None
-    assert report.exit_code == sweep.EXIT_CLEAN
+    assert report.status is sweep.SweepStatus.CLEAN
     rendered = sweep.format_report(report)
     assert "serials:\n  (empty namespace)" in rendered
     assert "highest visible serial: none (empty namespace)" in rendered
@@ -199,7 +199,7 @@ def test_one_adr_inherited_across_many_refs_is_not_a_collision(
         "refs/remotes/origin/main",
     )
     assert report.collisions == ()
-    assert report.exit_code == sweep.EXIT_CLEAN
+    assert report.status is sweep.SweepStatus.CLEAN
 
 
 def test_serials_are_reported_in_numeric_order(tmp_path: Path) -> None:
@@ -292,7 +292,7 @@ def test_distinct_paths_sharing_a_serial_are_a_collision(
     assert collision.tie_break.renumber == (
         "docs/adrs/adr-0084-beta.md",
     )
-    assert report.exit_code == sweep.EXIT_COLLISION
+    assert report.status is sweep.SweepStatus.COLLISION
 
 
 def test_ancestor_order_overrides_author_dates(tmp_path: Path) -> None:
@@ -343,7 +343,7 @@ def test_equal_author_dates_do_not_decide_incomparable_histories(
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
     assert "incomparable" in " ".join(collision.tie_break.reasons)
-    assert report.exit_code == sweep.EXIT_COLLISION
+    assert report.status is sweep.SweepStatus.COLLISION
     assert "tie-break: unresolved" in sweep.format_report(report)
 
 
@@ -497,7 +497,7 @@ def test_same_commit_empty_title_is_ambiguous(same_commit_case) -> None:
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
-    assert report.exit_code == sweep.EXIT_COLLISION
+    assert report.status is sweep.SweepStatus.COLLISION
 
 
 def test_same_commit_closing_hashes_leave_the_tie_unresolved(
@@ -527,7 +527,7 @@ def test_same_commit_missing_heading_is_ambiguous(same_commit_case) -> None:
     assert "no level-one title heading" in " ".join(
         collision.tie_break.reasons
     )
-    assert report.exit_code == sweep.EXIT_COLLISION
+    assert report.status is sweep.SweepStatus.COLLISION
 
 
 def test_same_commit_equal_titles_are_ambiguous(same_commit_case) -> None:
@@ -541,7 +541,7 @@ def test_same_commit_equal_titles_are_ambiguous(same_commit_case) -> None:
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
     assert "same title" in " ".join(collision.tie_break.reasons)
-    assert report.exit_code == sweep.EXIT_COLLISION
+    assert report.status is sweep.SweepStatus.COLLISION
 
 
 def test_multiple_introductions_are_ambiguous(tmp_path: Path) -> None:
@@ -573,7 +573,7 @@ def test_multiple_introductions_are_ambiguous(tmp_path: Path) -> None:
     assert "multiple introduction commits" in " ".join(
         collision.tie_break.reasons
     )
-    assert report.exit_code == sweep.EXIT_COLLISION
+    assert report.status is sweep.SweepStatus.COLLISION
 
 
 def test_missing_introduction_is_ambiguous(tmp_path: Path) -> None:
@@ -586,7 +586,7 @@ def test_missing_introduction_is_ambiguous(tmp_path: Path) -> None:
     assert "no introduction commit is visible" in " ".join(
         collision.tie_break.reasons
     )
-    assert report.exit_code == sweep.EXIT_COLLISION
+    assert report.status is sweep.SweepStatus.COLLISION
 
 
 def test_shallow_history_reports_unresolved_tie_break(tmp_path: Path) -> None:
@@ -597,7 +597,7 @@ def test_shallow_history_reports_unresolved_tie_break(tmp_path: Path) -> None:
     assert any("shallow" in warning for warning in report.warnings)
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
-    assert report.exit_code == sweep.EXIT_COLLISION
+    assert report.status is sweep.SweepStatus.COLLISION
     assert "history: shallow" in sweep.format_report(report)
 
 
@@ -627,5 +627,5 @@ def test_evidence_failure_makes_the_report_incomplete(tmp_path: Path) -> None:
     report = sweep.sweep(reader)
 
     assert report.errors
-    assert report.exit_code == sweep.EXIT_ERROR
+    assert report.status is sweep.SweepStatus.INCOMPLETE
     assert "errors:" in sweep.format_report(report)

@@ -226,13 +226,13 @@ class CuprumGitReader:
         self._root: Path | None = None
 
     @property
-    def root(self) -> Path:
-        """Return the resolved repository root or bare Git directory."""
+    def root(self) -> str:
+        """Return the adapter-supplied repository label."""
         if self._root is None:
             raise SweepError(
                 "Git reader is not open; use open_git_reader to resolve it"
             )
-        return self._root
+        return str(self._root)
 
     def _open(self) -> None:
         """Resolve the repository path and apply the partial-clone policy."""
@@ -372,9 +372,12 @@ class CuprumGitReader:
         self, *args: str, allow_failure: bool = False
     ) -> CommandResult:
         """Run a read-only Git command in the resolved repository root."""
-        return self._runner.run(
-            self.root, *args, allow_failure=allow_failure
-        )
+        root = self._root
+        if root is None:
+            raise SweepError(
+                "Git reader is not open; use open_git_reader to resolve it"
+            )
+        return self._runner.run(root, *args, allow_failure=allow_failure)
 
     @staticmethod
     def _failure(args: Iterable[str], result: CommandResult) -> str:

@@ -402,5 +402,9 @@ def test_collisions_join_only_distinct_paths(slugs: list[str]) -> None:
         "refs/heads/b0",
         "refs/heads/inherited",
     )
-    expected = sweep.EXIT_COLLISION if len(paths) > 1 else sweep.EXIT_CLEAN
-    assert report.exit_code == expected
+    expected = (
+        sweep.SweepStatus.COLLISION
+        if len(paths) > 1
+        else sweep.SweepStatus.CLEAN
+    )
+    assert report.status is expected

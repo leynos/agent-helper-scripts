@@ -58,9 +58,9 @@ def _error_reader(tmp_path: Path) -> object:
 @pytest.mark.parametrize(
     ("reader_factory", "expected"),
     (
-        (_clean_reader, adr_serial_sweep.EXIT_CLEAN),
-        (_collision_reader, adr_serial_sweep.EXIT_COLLISION),
-        (_error_reader, adr_serial_sweep.EXIT_ERROR),
+        (_clean_reader, adr_serial_sweep_cli.EXIT_CLEAN),
+        (_collision_reader, adr_serial_sweep_cli.EXIT_COLLISION),
+        (_error_reader, adr_serial_sweep_cli.EXIT_ERROR),
     ),
     ids=("clean", "collision", "error"),
 )
@@ -92,5 +92,5 @@ def test_execute_maps_a_sweep_error_to_status_two(
         Path("."), reader_factory=failing_factory
     )
 
-    assert status == adr_serial_sweep.EXIT_ERROR
+    assert status == adr_serial_sweep_cli.EXIT_ERROR
     assert "cannot open repository" in capsys.readouterr().err

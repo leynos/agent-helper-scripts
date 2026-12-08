@@ -6,23 +6,24 @@ with an in-memory reader. `adr_serial_sweep_git.CuprumGitReader` is the adapter
 that runs read-only Git commands through cuprum. Ordering lives in
 ``adr_serial_sweep_order`` and text rendering in ``adr_serial_sweep_report``.
 
-Exit statuses are part of the command's contract:
+The domain reports a `SweepStatus`:
 
-``EXIT_CLEAN`` (0)
+``SweepStatus.CLEAN``
     The visible namespace has no collision and every Git command succeeded.
-``EXIT_COLLISION`` (1)
+``SweepStatus.COLLISION``
     At least one serial is held by two or more distinct ADR paths.
-``EXIT_ERROR`` (2)
+``SweepStatus.INCOMPLETE``
     The scan was incomplete because a Git command failed, or because a
     collision's ordering evidence could not be retrieved. This status takes
-    precedence over ``EXIT_COLLISION`` so a caller never mistakes an incomplete
-    scan for a complete one.
+    precedence over ``SweepStatus.COLLISION`` so a caller never mistakes an
+    incomplete scan for a complete one. The CLI maps these statuses to its
+    documented process exit codes.
 
 A shallow clone is not a failed scan: committed trees are still complete, so
 the namespace inventory is valid, but introduction commits may be missing or
 may be the shallow boundary. In that case the tie-break is reported as
-unresolved rather than guessed, and the exit status remains
-``EXIT_COLLISION`` when a collision exists.
+unresolved rather than guessed, and the status remains
+``SweepStatus.COLLISION`` when a collision exists.
 """
 
 from __future__ import annotations
@@ -30,9 +31,6 @@ from __future__ import annotations
 from adr_serial_sweep_model import (
     ADR_DIRECTORY,
     ADR_PATH_PATTERN,
-    EXIT_CLEAN,
-    EXIT_COLLISION,
-    EXIT_ERROR,
     AdrHolder,
     AdrPath,
     Collision,
@@ -45,6 +43,7 @@ from adr_serial_sweep_model import (
     SerialEntry,
     SweepError,
     SweepReport,
+    SweepStatus,
     TieBreak,
     extract_adr_title,
     parse_adr_path,
@@ -55,9 +54,6 @@ from adr_serial_sweep_report import format_report
 __all__ = (
     "ADR_DIRECTORY",
     "ADR_PATH_PATTERN",
-    "EXIT_CLEAN",
-    "EXIT_COLLISION",
-    "EXIT_ERROR",
     "AdrHolder",
     "AdrPath",
     "Collision",
@@ -70,6 +66,7 @@ __all__ = (
     "SerialEntry",
     "SweepError",
     "SweepReport",
+    "SweepStatus",
     "TieBreak",
     "extract_adr_title",
     "format_report",

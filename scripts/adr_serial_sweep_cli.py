@@ -48,10 +48,26 @@ if str(_SCRIPT_DIRECTORY) not in sys.path:
 
 import adr_serial_sweep
 from adr_serial_sweep_git import open_git_reader
-from adr_serial_sweep_model import GitReader
+from adr_serial_sweep_model import GitReader, SweepStatus
 
 #: Environment-variable prefix for command parameters.
 ENVIRONMENT_PREFIX = "ADR_SERIAL_SWEEP_"
+
+#: Process exit status for a clean visible namespace.
+EXIT_CLEAN = 0
+
+#: Process exit status for at least one serial collision.
+EXIT_COLLISION = 1
+
+#: Process exit status for an incomplete scan.
+EXIT_ERROR = 2
+
+#: Map the domain outcome onto the documented process exit contract.
+_STATUS_TO_EXIT = {
+    SweepStatus.CLEAN: EXIT_CLEAN,
+    SweepStatus.COLLISION: EXIT_COLLISION,
+    SweepStatus.INCOMPLETE: EXIT_ERROR,
+}
 
 #: A callable that resolves a repository into a `GitReader`.
 ReaderFactory = Callable[[Path], GitReader]
@@ -82,9 +98,9 @@ def execute(
         report = adr_serial_sweep.sweep(reader)
     except adr_serial_sweep.SweepError as error:
         print(f"adr-serial-sweep: error: {error}", file=sys.stderr)
-        return adr_serial_sweep.EXIT_ERROR
+        return EXIT_ERROR
     print(adr_serial_sweep.format_report(report))
-    return report.exit_code
+    return _STATUS_TO_EXIT[report.status]
 
 
 def run_command(

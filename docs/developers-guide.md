@@ -205,6 +205,17 @@ distinction visible when adding new bootstrap behaviour.
   - Installs a repository-owned helper as an absolute symlink into
     `${HOME}/.local/bin`.
   - Resolves a relative `HELPER_TOOLS_REPO_DIR` before creating the link.
+- `apply_helper_sparse_paths <checkout_dir>`
+  - Applies the shared `HELPER_TOOLS_SPARSE_PATHS` selection to an existing
+    checkout.
+  - Uses `git sparse-checkout set --skip-checks` on Git 2.37 or newer and the
+    no-cone initialization path on older Git.
+  - `clone_or_update_helper_tools_repo` applies it through this wrapper.
+- `apply_helper_sparse_paths_with_extra <checkout_dir> [extra_paths...]`
+  - Merges caller paths with the shared selection and applies the same
+    Git-version and cone-mode handling.
+  - `install-skills` and `install-hooks` use it to keep their own paths and the
+    sweep modules together.
 - `fs_symlink` (from `bootstrap-adapters`)
   - The guarded `ln -sfn` adapter used by `install_helper_symlink`.
 - `build_selected_tools`
@@ -243,6 +254,10 @@ distinction visible when adding new bootstrap behaviour.
 - Clones or updates `HELPER_TOOLS_REPO_DIR`.
 - Installs user-level bootstrap tools.
 - Runs the selected home helpers.
+- Reapplies the shared sparse selection after the home helpers run, because
+  `install-skills` and `install-hooks` replace it.
+- Exits with status 1 when `scripts/adr_serial_sweep_cli.py` is absent after
+  the restore, before the Kopia snapshot step.
 - Performs Kopia repository connect, restore, and snapshot work when
   `KOPIA_BUCKET` is set.
 - Must not run package-manager commands, privilege escalation, or mutate
@@ -276,6 +291,10 @@ distinction visible when adding new bootstrap behaviour.
 
 - Reuses the managed helper checkout path when `HELPER_TOOLS_REPO_DIR` is
   exported.
+- Sources `bootstrap-common` when it is present and merges its `hooks` and
+  `bin` paths with the shared selection through
+  `apply_helper_sparse_paths_with_extra`; falls back to a direct
+  `git sparse-checkout set` when the helper is unavailable.
 - Fetches the requested helper branch before copying hook files.
 - Copies repository hook files into `~/.claude/hooks`; it no longer registers
   any hook in Claude Code settings. The post-turn quality stop hook moved to
@@ -283,6 +302,12 @@ distinction visible when adding new bootstrap behaviour.
 
 ### `install-skills`
 
+- Sources `bootstrap-common` when it is present and merges its `skills` and
+  `agents` paths with the shared selection through
+  `apply_helper_sparse_paths_with_extra`; falls back to a direct
+  `git sparse-checkout set skills agents` when the helper is unavailable.
+- Sets `skills` and `agents` together, replacing the previous separate
+  `git sparse-checkout add agents` step.
 - Clones or updates the `rust-skill`, `python-skill`, `rescript-skill` and
   `typescript-skill` catalogues with sparse checkouts and copies their skills.
 - Moves an existing catalogue checkout to the default branch currently
