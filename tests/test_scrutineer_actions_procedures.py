@@ -58,8 +58,8 @@ scenarios("features/scrutineer_actions_capture.feature")
 
 
 def _capture_procedure() -> str:
-    """Compose the published capture procedures in the documented order."""
-    return "\n".join(
+    """Compose the shared block and capture procedures in order."""
+    return shared_rate_limit_snippet() + "\n" + "\n".join(
         (
             snippet_containing(WATCH),
             snippet_containing(SNAPSHOT),
@@ -170,7 +170,7 @@ def _terminal_after_exit(capture: dict[str, typ.Any]) -> None:
         "CI\tpass\t1s\t\t\n",
     ]
     capture["options"]["pr_checks_exit"] = 0
-    capture["options"]["event_delay"] = 3.5
+    capture["options"]["handshake_after_pending"] = True
 
 
 @given(parsers.parse("the stream listener attaches {count:d} times"))
@@ -687,6 +687,10 @@ def _assert_post_exit_reconcile(capture: dict[str, typ.Any]) -> None:
     listener_exit = int((call_dir / "listener-exit.time").read_text())
     assert reconciles[-1].stat().st_mtime_ns >= listener_exit, (
         "the terminal read must follow the listener process exit"
+    )
+    double = typ.cast("GhDouble", capture["double"])
+    assert double.pending_served.is_set(), (
+        "the listener must wait for the pending read before it exits"
     )
 
 

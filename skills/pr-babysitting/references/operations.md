@@ -231,7 +231,9 @@ bundle and identify the next observation or supervisor decision needed.
 Fallback watcher operations:
 
 ```bash
-gh run watch RUN_ID --repo OWNER/REPO --exit-status
+# watch_seconds is the remaining call bound from the scrutineer procedure.
+timeout "${watch_seconds}s" gh run watch RUN_ID --repo OWNER/REPO \
+  --exit-status --interval 30
 gh run view RUN_ID --repo OWNER/REPO --attempt ATTEMPT --log-failed
 ```
 

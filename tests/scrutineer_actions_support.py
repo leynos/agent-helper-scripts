@@ -40,6 +40,7 @@ import re
 import shutil
 import subprocess
 import textwrap
+import threading
 import time
 import typing as typ
 from pathlib import Path
@@ -153,6 +154,7 @@ class GhDoubleOptions:
     logs_exit: int = 0
     event_exit: int = 0
     event_delay: float = 0.0
+    handshake_after_pending: bool = False
     event_notices: Sequence[str] | None = None
     event_events: Sequence[str] | None = None
     watcher_marker: str = "watcher-started.marker"
@@ -268,6 +270,8 @@ class GhDouble:
         self.logs_exit = settings.logs_exit
         self.event_exit = settings.event_exit
         self.event_delay = settings.event_delay
+        self.handshake_after_pending = settings.handshake_after_pending
+        self.pending_served = threading.Event()
         self.event_notices = settings.event_notices
         self.event_events = settings.event_events
         self.bundle_dir = bundle_dir
@@ -439,13 +443,20 @@ class GhDouble:
                     "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
                     1,
                 )
+            rollup = list(self._next_status_rollup())
+            if self.handshake_after_pending and any(
+                entry.get("status") == "IN_PROGRESS"
+                or entry.get("state") in {"PENDING", "EXPECTED"}
+                for entry in rollup
+            ):
+                self.pending_served.set()
             payload = {
                 "number": int(self.assignment.pr_number),
                 "headRefOid": self._next_view_head(),
                 "baseRefName": self.assignment.base_ref,
                 "baseRefOid": self.pr_view_base or self.assignment.base_ref,
                 "url": self._pr_url(),
-                "statusCheckRollup": list(self._next_status_rollup()),
+                "statusCheckRollup": rollup,
             }
             if self.pr_view_omit_base_after is not None \
                 and self.pr_view_count > self.pr_view_omit_base_after:
@@ -582,7 +593,9 @@ class GhDouble:
         )
         if self.bundle_dir is not None:
             (self.bundle_dir / self.event_marker).touch()
-        if self.event_delay:
+        if self.handshake_after_pending:
+            self.pending_served.wait(timeout=10)
+        elif self.event_delay:
             time.sleep(self.event_delay)
         notices = (
             ("Listening for events.\n",)

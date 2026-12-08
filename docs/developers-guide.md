@@ -1364,19 +1364,25 @@ provider part may name a workflow or status context from the rollup, or an app
 slug/name or status creator login resolved from one bounded GraphQL query over
 the commit's `statusCheckRollup.contexts`; this is how duplicate names from
 different providers are kept distinct. A paginated or absent connection is
-incomplete evidence for that checkpoint, not a missing check. A failed read is
-`observation-error`, and a changed head or base is `superseded`, not a check
-verdict. Each call writes to its own `stream-call-*` directory and points
-`stream-latest` at it, so bounded retries preserve earlier evidence. A runtime
-that cannot run the joined observer loop does not qualify for the stream path.
-`gh run watch` is the bounded fallback for standalone Actions runs,
-exact-commit or post-merge jobs, older CLIs, non-github.com hosts, accounts
-without preview access, runtimes without the joined observer loop, and required
-commit statuses, which check-suite events do not cover. `gh run watch` does not
-support fine-grained PAT authentication, and the agent must never broaden
-permissions or change authentication to make watching work. A missing `gh` or
-`jq` is classified `infrastructure-error` rather than reported as a successful
-observation.
+incomplete evidence for that checkpoint, not a missing check. The shared block
+defines `now_epoch`, which reads `SCRUTINEER_NOW` when a test pins the clock
+and otherwise calls `date +%s`, and `status_gate_active`, which both procedures
+use instead of repeating the backoff and block file checks. `record_rate_limit`
+is the only writer of `status-check.backoff` and `status-check.blocked`; the
+other snippets record only scheduling and evidence files such as
+`status-check.due`, `status.refresh`, `run-list.failed`, and
+`verification.incomplete`. A failed read is `observation-error`, and a changed
+head or base is `superseded`, not a check verdict. Each call writes to its own
+`stream-call-*` directory and points `stream-latest` at it, so bounded retries
+preserve earlier evidence. A runtime that cannot run the joined observer loop
+does not qualify for the stream path. `gh run watch` is the bounded fallback
+for standalone Actions runs, exact-commit or post-merge jobs, older CLIs,
+non-github.com hosts, accounts without preview access, runtimes without the
+joined observer loop, and required commit statuses, which check-suite events do
+not cover. `gh run watch` does not support fine-grained PAT authentication, and
+the agent must never broaden permissions or change authentication to make
+watching work. A missing `gh` or `jq` is classified `infrastructure-error`
+rather than reported as a successful observation.
 
 The stream reports that one check suite completed; it does not report that
 every check passed, and GitHub sends no "all checks completed" event. The
@@ -1487,8 +1493,10 @@ for one run still gates the next. The bundle also holds `run.json` and a
 writes `status-only.stop` with its outcome and `status-only.bound` with its
 read count, elapsed time, and end timestamp. Each refreshed commit-status view
 is retained as `status-check-<timestamp>.tsv`, and `recheck.json` covers the
-attempt recheck before hand-off, with `attempt.superseded` written only when
-the latest attempt differs from the one the evidence covers. `failed.log` and
+attempt recheck before hand-off, with `attempt.superseded` written when the
+latest attempt differs from the one the evidence covers, or when a successful
+live base read confirms a different base. A failed base read records
+`verification.incomplete` and leaves supersession unproven. `failed.log` and
 `failed-log.stderr` are conditional: they are captured only for a run that has
 reached `status=completed` with a non-success conclusion. The procedure
 enforces this condition itself, reading `status` and `conclusion` from the

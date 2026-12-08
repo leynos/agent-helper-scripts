@@ -979,6 +979,24 @@ agent_tools_subagents:
         evidence, never inside a read.
 
         ```bash
+        now_epoch() {
+          if [ -n "${SCRUTINEER_NOW:-}" ]; then
+            printf '%s\n' "$SCRUTINEER_NOW"
+          else
+            date +%s
+          fi
+        }
+
+        status_gate_active() {
+          status_gate_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+          if [ -f "$status_gate_dir/status-check.blocked" ]; then
+            return 0
+          fi
+          status_gate_backoff=$(cat \
+            "$status_gate_dir/status-check.backoff" 2>/dev/null || echo 0)
+          [ "$(now_epoch)" -lt "$status_gate_backoff" ]
+        }
+
         record_rate_limit() {
           rate_stderr=$1
           status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
@@ -988,7 +1006,7 @@ agent_tools_subagents:
           rate_reset_at=$(sed -n \
             's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
             "$rate_stderr" 2>/dev/null | head -n 1)
-          now=$(date +%s)
+          now=$(now_epoch)
           rate_backoff=0
           rate_had_reset=0
           if [ -n "$rate_reset_at" ] && [ "$rate_reset_at" -gt "$now" ]; then
@@ -1046,7 +1064,7 @@ agent_tools_subagents:
           : > "$provider_pages_file"
           provider_query='query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion checkSuite{app{slug name}}} ... on StatusContext{context state creator{login} targetUrl}}}}}}}}'
           while :; do
-            provider_seconds=$(( provider_deadline - $(date +%s) ))
+            provider_seconds=$(( provider_deadline - $(now_epoch) ))
             if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
               provider_seconds=$reconcile_timeout_seconds
             fi
@@ -1126,7 +1144,7 @@ agent_tools_subagents:
         points `stream-latest` at it:
 
         ```bash
-        call_start=$(date +%s)
+        call_start=$(now_epoch)
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
         status_checkpoint_seconds=${status_checkpoint_seconds:-60}
         reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
@@ -1142,11 +1160,8 @@ agent_tools_subagents:
         call_deadline=$(( call_start + call_seconds ))
         if [ "$call_seconds" -gt 0 ]; then
           status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-          stream_backoff=$(cat \
-            "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
           stream_paused=0
-          if [ -f "$status_state_dir/status-check.blocked" ] \
-            || [ "$(date +%s)" -lt "$stream_backoff" ]; then
+          if status_gate_active; then
             stream_paused=1
             pr_url=""
           else
@@ -1170,7 +1185,7 @@ agent_tools_subagents:
           stream_paused=0
           pr_url=""
         fi
-        remaining_seconds=$(( call_deadline - $(date +%s) ))
+        remaining_seconds=$(( call_deadline - $(now_epoch) ))
         listen_seconds=$remaining_seconds
         if [ "$listen_seconds" -gt 1800 ]; then listen_seconds=1800; fi
         if [ "$listen_seconds" -lt 1 ]; then listen_seconds=1; fi
@@ -1196,15 +1211,15 @@ agent_tools_subagents:
           fi
         fi
         checkpoint=0
-        reconcile_failed=0
+        reconcile_result=ok
         reconcile() {
-          reconcile_failed=0
+          reconcile_result=ok
           view_rate_limited=0
           checks_rate_limited=0
-          now=$(date +%s)
+          now=$(now_epoch)
           remaining_call=$(( call_deadline - now ))
           if [ "$remaining_call" -le 0 ]; then
-            reconcile_failed=1
+            reconcile_result=deferred
             return
           fi
           view_timeout=$remaining_call
@@ -1217,7 +1232,7 @@ agent_tools_subagents:
               --json state,isDraft,headRefOid,baseRefOid,url,statusCheckRollup \
               > "$call_dir/reconcile-$checkpoint.json" \
               2> "$call_dir/reconcile-$checkpoint.stderr" || view_status=$?
-          now=$(date +%s)
+          now=$(now_epoch)
           remaining_call=$(( call_deadline - now ))
           checks_timeout=0
           if [ "$remaining_call" -gt 0 ]; then
@@ -1256,12 +1271,14 @@ agent_tools_subagents:
             checks_rate_limited=1
             checks_rate_stderr="$checks_stderr_file"
           fi
-          if [ "$view_status" -ne 0 ] \
+          if [ "$view_rate_limited" -eq 1 ] || [ "$checks_rate_limited" -eq 1 ]; then
+            reconcile_result=rate-limited
+          elif [ "$view_status" -ne 0 ] \
             || { [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 1 ] \
               && [ "$checks_status" -ne 8 ] && [ "$checks_status" -ne 124 ]; } \
             || grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$checks_stderr_file" 2>/dev/null; then
-            reconcile_failed=1
+            reconcile_result=failed
           fi
         }
 
@@ -1362,10 +1379,15 @@ agent_tools_subagents:
           fi
           reconcile
           persist_rate_limit_after_read
-          if [ "$reconcile_failed" -ne 0 ]; then
-            stop_reason=observation-error
-            return 1
-          fi
+          case "$reconcile_result" in
+            rate-limited | failed)
+              stop_reason=observation-error
+              return 1
+              ;;
+            deferred)
+              return 0
+              ;;
+          esac
           latest=$(( checkpoint - 1 ))
           live_head=$(jq -r '.headRefOid // ""' \
             "$call_dir/reconcile-$latest.json") || live_head=""
@@ -1402,7 +1424,7 @@ agent_tools_subagents:
             return 0
           fi
           if [ "$terminal_observed" -eq 1 ]; then
-            confirm_seconds=$(( call_deadline - $(date +%s) ))
+            confirm_seconds=$(( call_deadline - $(now_epoch) ))
             if [ "$confirm_seconds" -gt "$reconcile_timeout_seconds" ]; then
               confirm_seconds=$reconcile_timeout_seconds
             fi
@@ -1492,9 +1514,9 @@ agent_tools_subagents:
           listen_pid=$!
           seen_stdout=0
           seen_stderr=0
-          last_status_check=$(date +%s)
+          last_status_check=$(now_epoch)
           while kill -0 "$listen_pid" 2>/dev/null; do
-            if [ "$(date +%s)" -ge "$call_deadline" ]; then
+            if [ "$(now_epoch)" -ge "$call_deadline" ]; then
               stop_reason=deadline
               break
             fi
@@ -1506,7 +1528,7 @@ agent_tools_subagents:
               case "$new_notices" in
                 *"Listening for events"*)
                   if checkpoint_cycle; then :; else break; fi
-                  last_status_check=$(date +%s)
+                  last_status_check=$(now_epoch)
                   ;;
               esac
             fi
@@ -1514,9 +1536,9 @@ agent_tools_subagents:
             if [ "$stdout_lines" -gt "$seen_stdout" ]; then
               seen_stdout=$stdout_lines
               if checkpoint_cycle; then :; else break; fi
-              last_status_check=$(date +%s)
+              last_status_check=$(now_epoch)
             fi
-            now=$(date +%s)
+            now=$(now_epoch)
             if [ $(( now - last_status_check )) -ge "$status_checkpoint_seconds" ]; then
               if checkpoint_cycle; then :; else break; fi
               last_status_check=$now
@@ -1530,7 +1552,7 @@ agent_tools_subagents:
           printf '%s\n' "$(date +%s%N)" > "$call_dir/listener-exit.time"
           if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
             "$stderr_log" 2>/dev/null \
-            && ! grep -qiE 'event streams|preview access|enablement' \
+            && ! grep -qiE 'event streams|preview access|enablement|feature is not enabled' \
               "$stderr_log" 2>/dev/null; then
             record_rate_limit "$stderr_log"
           fi
@@ -1540,7 +1562,7 @@ agent_tools_subagents:
             if checkpoint_cycle; then :; fi
           fi
         fi
-        printf '%s %s %s\n' "$stop_reason" "$stream_status" "$(date +%s)" \
+        printf '%s %s %s\n' "$stop_reason" "$stream_status" "$(now_epoch)" \
           >> "$call_dir/event-stream.exit"
         printf '%s\n' "$call_dir" > "$bundle_dir/stream-latest"
         ```
@@ -1621,10 +1643,7 @@ agent_tools_subagents:
 
         ```bash
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        resolution_backoff=$(cat \
-          "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
-        if [ -f "$status_state_dir/status-check.blocked" ] \
-          || [ "$(date +%s)" -lt "$resolution_backoff" ]; then
+        if status_gate_active; then
           printf 'resolution deferred: backoff or block\n' \
             > "$bundle_dir/resolution.deferred"
         else
@@ -1663,7 +1682,7 @@ agent_tools_subagents:
 
         ```bash
         # Status-only pull requests have no Actions run to watch.
-        status_only_start=$(date +%s)
+        status_only_start=$(now_epoch)
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
         status_checkpoint_seconds=${status_checkpoint_seconds:-60}
         reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
@@ -1733,16 +1752,16 @@ agent_tools_subagents:
         status_only_deadline=$(( status_only_start + status_only_seconds ))
         status_only_reads=0
         last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
-        while [ "$(date +%s)" -lt "$status_only_deadline" ]; do
-          now=$(date +%s)
-          if [ -f "$status_blocked_file" ]; then
-            printf 'blocked: status read needs a reset\n' \
-              > "$status_deferred_file"
-            status_only_stop=blocked
-            break
-          fi
-          backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
-          if [ "$now" -lt "$backoff_until" ]; then
+        while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
+          now=$(now_epoch)
+          if status_gate_active; then
+            if [ -f "$status_blocked_file" ]; then
+              printf 'blocked: status read needs a reset\n' \
+                > "$status_deferred_file"
+              status_only_stop=blocked
+              break
+            fi
+            backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
             printf 'backoff until %s\n' "$backoff_until" \
               > "$status_deferred_file"
             sleep_for=$(( backoff_until - now ))
@@ -1792,7 +1811,7 @@ agent_tools_subagents:
               break
             fi
           else
-            last_status=$(date +%s)
+            last_status=$(now_epoch)
             printf '%s\n' "$last_status" > "$status_last_file"
             rm -f "$status_due_file" "$status_deferred_file"
             live_head=$(jq -r '.headRefOid // ""' "$status_view" 2>/dev/null) \
@@ -1847,7 +1866,7 @@ agent_tools_subagents:
               all_terminal=1
             fi
             if [ "$expected_present" -eq 1 ] && [ "$all_terminal" -eq 1 ]; then
-              runs_seconds=$(( status_only_deadline - $(date +%s) ))
+              runs_seconds=$(( status_only_deadline - $(now_epoch) ))
               if [ "$runs_seconds" -gt "$reconcile_timeout_seconds" ]; then
                 runs_seconds=$reconcile_timeout_seconds
               fi
@@ -1893,7 +1912,7 @@ agent_tools_subagents:
                 fi
               fi
               if [ "$status_only_hold" -eq 0 ]; then
-                confirm_seconds=$(( status_only_deadline - $(date +%s) ))
+                confirm_seconds=$(( status_only_deadline - $(now_epoch) ))
                 if [ "$confirm_seconds" -gt "$reconcile_timeout_seconds" ]; then
                   confirm_seconds=$reconcile_timeout_seconds
                 fi
@@ -1958,9 +1977,6 @@ agent_tools_subagents:
                       [ -n "$expected" ] || continue
                       if ! expected_entry_present "$expected" \
                         "$bundle_dir/status-check-status-only-confirm.json"; then
-                        if [ "$provider_rate_limited" -eq 1 ]; then
-                          record_rate_limit "$provider_rate_stderr"
-                        fi
                         status_only_hold=1
                         break
                       fi
@@ -1991,7 +2007,7 @@ agent_tools_subagents:
               fi
             fi
           fi
-          now=$(date +%s)
+          now=$(now_epoch)
           sleep_for=$(( status_only_deadline - now ))
           if [ "$sleep_for" -gt "$status_checkpoint_seconds" ]; then
             sleep_for=$status_checkpoint_seconds
@@ -2004,7 +2020,7 @@ agent_tools_subagents:
         fi
         printf '%s\n' "$status_only_stop" > "$bundle_dir/status-only.stop"
         printf 'reads=%s elapsed=%s end=%s\n' "$status_only_reads" \
-          "$(( $(date +%s) - status_only_start ))" "$(date +%s)" \
+          "$(( $(now_epoch) - status_only_start ))" "$(now_epoch)" \
           > "$bundle_dir/status-only.bound"
         ```
 
@@ -2041,10 +2057,7 @@ agent_tools_subagents:
 
         ```bash
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        resolution_backoff=$(cat \
-          "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
-        if [ -f "$status_state_dir/status-check.blocked" ] \
-          || [ "$(date +%s)" -lt "$resolution_backoff" ]; then
+        if status_gate_active; then
           printf 'resolution deferred: backoff or block\n' \
             > "$bundle_dir/resolution.deferred"
         else
@@ -2053,11 +2066,20 @@ agent_tools_subagents:
             --json databaseId,workflowName,event,headSha,status,conclusion \
             > "$bundle_dir/run-list.json" 2> "$bundle_dir/run-list.stderr" \
             || list_status=$?
-          jq -r '.[].databaseId' "$bundle_dir/run-list.json" 2>/dev/null \
-            | sort -un > "$bundle_dir/candidate-runs.txt" || true
-          if [ ! -s "$bundle_dir/candidate-runs.txt" ]; then
-            printf 'no runs found for %s\n' "$expected_sha" \
-              > "$bundle_dir/candidates.missing"
+          if [ "$list_status" -ne 0 ]; then
+            printf 'run list failed: exit=%s\n' "$list_status" \
+              > "$bundle_dir/run-list.failed"
+            if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              "$bundle_dir/run-list.stderr" 2>/dev/null; then
+              record_rate_limit "$bundle_dir/run-list.stderr"
+            fi
+          else
+            jq -r '.[].databaseId' "$bundle_dir/run-list.json" 2>/dev/null \
+              | sort -un > "$bundle_dir/candidate-runs.txt" || true
+            if [ ! -s "$bundle_dir/candidate-runs.txt" ]; then
+              printf 'no runs found for %s\n' "$expected_sha" \
+                > "$bundle_dir/candidates.missing"
+            fi
           fi
         fi
         ```
@@ -2074,10 +2096,7 @@ agent_tools_subagents:
 
         ```bash
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        verification_backoff=$(cat \
-          "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
-        if [ -f "$status_state_dir/status-check.blocked" ] \
-          || [ "$(date +%s)" -lt "$verification_backoff" ]; then
+        if status_gate_active; then
           printf 'verification deferred: backoff or block\n' \
             > "$bundle_dir/verification.deferred"
         else
@@ -2089,9 +2108,7 @@ agent_tools_subagents:
           if [ "$verify_status" -ne 0 ] \
             && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$bundle_dir/candidate.stderr" 2>/dev/null; then
-            : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
-            printf 'blocked: evidence read rate limited\n' \
-              > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
+            record_rate_limit "$bundle_dir/candidate.stderr"
           fi
           observed_sha=$(jq -r '.headSha // ""' \
             "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
@@ -2112,7 +2129,11 @@ agent_tools_subagents:
               --json baseRefOid 2>/dev/null) || base_status=$?
             base_oid=$(printf '%s' "$base_json" \
               | jq -r '.baseRefOid // ""' 2>/dev/null) || base_oid=""
-            if [ "$base_status" -ne 0 ] || [ "$base_oid" != "$expected_base" ]; then
+            if [ "$base_status" -ne 0 ] || [ -z "$base_oid" ]; then
+              candidate_state=base-unverified
+              printf 'base read incomplete: exit=%s\n' "$base_status" \
+                > "$bundle_dir/verification.incomplete"
+            elif [ "$base_oid" != "$expected_base" ]; then
               candidate_state=base-mismatch
               printf 'superseded: base %s, expected %s\n' \
                 "$base_oid" "$expected_base" \
@@ -2145,7 +2166,7 @@ agent_tools_subagents:
         streams and preserve the exit status even under shell errexit:
 
         ```bash
-        fallback_start=$(date +%s)
+        fallback_start=$(now_epoch)
         remaining_assignment=$(( deadline_epoch - fallback_start ))
         execution_allowance_seconds=${execution_allowance_seconds:-1800}
         status_checkpoint_seconds=${status_checkpoint_seconds:-60}
@@ -2167,16 +2188,11 @@ agent_tools_subagents:
         status_deferred_file="$status_state_dir/status-check.deferred"
         refresh_status() {
           [ -n "${pr_number:-}" ] || return 0
-          if [ -f "$status_blocked_file" ]; then
+          if status_gate_active; then
             : > "$status_due_file"
             return 1
           fi
-          backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
-          now=$(date +%s)
-          if [ "$now" -lt "$backoff_until" ]; then
-            : > "$status_due_file"
-            return 1
-          fi
+          now=$(now_epoch)
           refresh_seconds=$(( call_deadline - now ))
           if [ "$refresh_seconds" -gt "$reconcile_timeout_seconds" ]; then
             refresh_seconds=$reconcile_timeout_seconds
@@ -2202,71 +2218,42 @@ agent_tools_subagents:
               cat "$status_stderr" 2>/dev/null || true
             } > "$status_error"
             : > "$status_due_file"
-            retry_after=$(sed -n \
-              's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
-              "$status_stderr" 2>/dev/null | head -n 1)
-            reset_at=$(sed -n \
-              's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
-              "$status_stderr" 2>/dev/null | head -n 1)
-            now=$(date +%s)
-            backoff_until=0
-            had_reset=0
-            if [ -n "$reset_at" ] && [ "$reset_at" -gt "$now" ]; then
-              backoff_until=$reset_at
-              had_reset=1
-            fi
-            if [ -n "$retry_after" ]; then
-              retry_until=$(( now + retry_after ))
-              if [ "$retry_until" -gt "$backoff_until" ]; then
-                backoff_until=$retry_until
-              fi
-            fi
-            if [ "$backoff_until" -le "$now" ] && [ -z "$retry_after" ]; then
-              reset_api=$(timeout 5s gh api rate_limit \
-                --jq '.resources.core.reset' 2>/dev/null) || reset_api=""
-              if [ -n "$reset_api" ] && [ "$reset_api" -gt 0 ]; then
-                backoff_until=$reset_api
-                had_reset=1
-                secondary_floor=$(( now + 60 ))
-                if [ "$secondary_floor" -gt "$backoff_until" ]; then
-                  backoff_until=$secondary_floor
-                fi
-              fi
-            fi
-            if [ -z "$retry_after" ] && [ "$had_reset" -eq 1 ]; then
-              secondary_floor=$(( now + 60 ))
-              if [ "$secondary_floor" -gt "$backoff_until" ]; then
-                backoff_until=$secondary_floor
-              fi
-            fi
-            if [ "$backoff_until" -gt "$now" ]; then
-              printf '%s\n' "$backoff_until" > "$status_backoff_file"
-            elif grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$status_stderr" 2>/dev/null; then
-              : > "$status_blocked_file"
-              printf '\nrate limited without a usable reset\n' \
-                >> "$status_error"
+              record_rate_limit "$status_stderr"
+              if [ -f "$status_blocked_file" ]; then
+                printf '\nrate limited without a usable reset\n' \
+                  >> "$status_error"
+              fi
             fi
             return 2
           fi
-          date +%s > "$status_last_file"
+          now_epoch > "$status_last_file"
           rm -f "$status_due_file"
           return 0
         }
-        now=$(date +%s)
+        now=$(now_epoch)
         last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
         if [ -f "$status_due_file" ] \
           || [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
-          refresh_status || true
+          refresh_status_result=0
+          refresh_status || refresh_status_result=$?
+          case "$refresh_status_result" in
+            2) printf 'failed\n' > "$watch_call/status.refresh" ;;
+            1) printf 'deferred\n' > "$watch_call/status.refresh" ;;
+            *) printf 'ok\n' > "$watch_call/status.refresh" ;;
+          esac
         fi
         write_deferral() {
-          backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
-          if [ -f "$status_blocked_file" ]; then
-            printf 'blocked: status read needs a reset\n' \
-              > "$status_deferred_file"
-          elif [ "$(date +%s)" -lt "$backoff_until" ]; then
-            printf 'backoff until %s\n' "$backoff_until" \
-              > "$status_deferred_file"
+          if status_gate_active; then
+            if [ -f "$status_blocked_file" ]; then
+              printf 'blocked: status read needs a reset\n' \
+                > "$status_deferred_file"
+            else
+              backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+              printf 'backoff until %s\n' "$backoff_until" \
+                > "$status_deferred_file"
+            fi
           else
             rm -f "$status_deferred_file"
           fi
@@ -2275,17 +2262,20 @@ agent_tools_subagents:
         watch_seconds=0
         watch_status=0
         if [ "$remaining_assignment" -le 0 ] \
-          || [ "$call_deadline" -le "$(date +%s)" ]; then
+          || [ "$call_deadline" -le "$(now_epoch)" ]; then
           watch_status=124
-        elif [ -f "$status_blocked_file" ]; then
+        elif status_gate_active; then
           watch_status=124
-          printf 'blocked: status read needs a reset\n' \
-            > "$watch_call/blocked"
-        elif [ "$(date +%s)" -lt "$backoff_until" ]; then
-          watch_status=124
-          printf 'backoff until %s\n' "$backoff_until" > "$watch_call/backoff"
+          if [ -f "$status_blocked_file" ]; then
+            printf 'blocked: status read needs a reset\n' \
+              > "$watch_call/blocked"
+          else
+            backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+            printf 'backoff until %s\n' "$backoff_until" \
+              > "$watch_call/backoff"
+          fi
         else
-          watch_seconds=$(( call_deadline - $(date +%s) ))
+          watch_seconds=$(( call_deadline - $(now_epoch) ))
           if [ "$watch_seconds" -gt "$status_checkpoint_seconds" ]; then
             watch_seconds=$status_checkpoint_seconds
           fi
@@ -2302,7 +2292,7 @@ agent_tools_subagents:
           watch_reset_at=$(sed -n \
             's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
             "$watch_call/watch.log" 2>/dev/null | head -n 1)
-          now=$(date +%s)
+          now=$(now_epoch)
           watch_backoff=0
           watch_had_reset=0
           if [ -n "$watch_reset_at" ] && [ "$watch_reset_at" -gt "$now" ]; then
@@ -2340,11 +2330,17 @@ agent_tools_subagents:
             : > "$status_blocked_file"
           fi
         fi
-        now=$(date +%s)
+        now=$(now_epoch)
         last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
         if [ "$watch_status" -ne 124 ] \
           && [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
-          refresh_status || true
+          refresh_status_result=0
+          refresh_status || refresh_status_result=$?
+          case "$refresh_status_result" in
+            2) printf 'failed\n' > "$watch_call/status.refresh" ;;
+            1) printf 'deferred\n' > "$watch_call/status.refresh" ;;
+            *) printf 'ok\n' > "$watch_call/status.refresh" ;;
+          esac
         fi
         write_deferral
         printf '%s %s\n' "$watch_status" "$watch_seconds" \
@@ -2401,13 +2397,11 @@ agent_tools_subagents:
           2>/dev/null || echo 0)
         if [ -f "$deferred_file" ] \
           && [ ! -f "$status_state_dir/status-check.blocked" ] \
-          && [ "$(date +%s)" -ge "$live_backoff" ]; then
+          && [ "$(now_epoch)" -ge "$live_backoff" ]; then
           rm -f "$deferred_file"
         fi
         live_deferred=0
-        if [ -f "$status_state_dir/status-check.blocked" ] \
-          || [ "$(date +%s)" -lt "$(cat "$status_state_dir/status-check.backoff" \
-            2>/dev/null || echo 0)" ]; then
+        if status_gate_active; then
           live_deferred=1
         fi
         if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
@@ -2427,13 +2421,15 @@ agent_tools_subagents:
             --json status,conclusion,headSha,attempt,jobs,url \
             > "$run_json" 2> "$view_stderr" || view_status=$?
           if [ "$view_status" -eq 0 ]; then
-            cp "$run_json" "$bundle_dir/run.json"
-            cp "$view_stderr" "$bundle_dir/view.stderr"
+            if [ "$run_json" != "$bundle_dir/run.json" ]; then
+              cp "$run_json" "$bundle_dir/run.json"
+            fi
+            if [ "$view_stderr" != "$bundle_dir/view.stderr" ]; then
+              cp "$view_stderr" "$bundle_dir/view.stderr"
+            fi
           elif grep -qiE 'rate limit|HTTP 403|HTTP 429' \
             "$view_stderr" 2>/dev/null; then
-            : > "$status_state_dir/status-check.blocked"
-            printf 'blocked: evidence read rate limited\n' \
-              > "$status_state_dir/status-check.deferred"
+            record_rate_limit "$view_stderr"
           fi
         fi
         ```
@@ -2454,13 +2450,11 @@ agent_tools_subagents:
         live_backoff=$(cat "$state_dir/status-check.backoff" 2>/dev/null || echo 0)
         if [ -f "$deferred_file" ] \
           && [ ! -f "$state_dir/status-check.blocked" ] \
-          && [ "$(date +%s)" -ge "$live_backoff" ]; then
+          && [ "$(now_epoch)" -ge "$live_backoff" ]; then
           rm -f "$deferred_file"
         fi
         live_deferred=0
-        if [ -f "$state_dir/status-check.blocked" ] \
-          || [ "$(date +%s)" -lt "$(cat "$state_dir/status-check.backoff" \
-            2>/dev/null || echo 0)" ]; then
+        if status_gate_active; then
           live_deferred=1
         fi
         if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
@@ -2476,9 +2470,7 @@ agent_tools_subagents:
           if [ "$recheck_status" -ne 0 ] \
             && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$bundle_dir/recheck.stderr" 2>/dev/null; then
-            : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
-            printf 'blocked: evidence read rate limited\n' \
-              > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
+            record_rate_limit "$bundle_dir/recheck.stderr"
           fi
           if [ -n "${pr_number:-}" ] \
             && [ ! -f "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked" ]; then
@@ -2490,14 +2482,16 @@ agent_tools_subagents:
             if [ "$recheck_base_status" -ne 0 ] \
               && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
                 "$bundle_dir/recheck-base.stderr" 2>/dev/null; then
-              : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
-              printf 'blocked: evidence read rate limited\n' \
-                > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
+              record_rate_limit "$bundle_dir/recheck-base.stderr"
             fi
             recheck_base=$(printf '%s' "$recheck_base_json" \
               | jq -r '.baseRefOid // ""' 2>/dev/null) || recheck_base=""
             if [ "$recheck_base_status" -ne 0 ] \
-              || [ "$recheck_base" != "$expected_base" ]; then
+              || [ -z "$recheck_base" ]; then
+              printf 'recheck base read incomplete: exit=%s\n' \
+                "$recheck_base_status" \
+                > "$bundle_dir/verification.incomplete"
+            elif [ "$recheck_base" != "$expected_base" ]; then
               printf 'superseded: base %s, expected %s\n' \
                 "$recheck_base" "$expected_base" \
                 > "$bundle_dir/attempt.superseded"
@@ -2551,7 +2545,7 @@ agent_tools_subagents:
         live_backoff=$(cat "$state_dir/status-check.backoff" 2>/dev/null || echo 0)
         if [ -f "$deferred_file" ] \
           && [ ! -f "$state_dir/status-check.blocked" ] \
-          && [ "$(date +%s)" -ge "$live_backoff" ]; then
+          && [ "$(now_epoch)" -ge "$live_backoff" ]; then
           rm -f "$deferred_file"
         fi
         run_status=$(jq -r '.status // "unknown"' "$bundle_dir/run.json" \
@@ -2559,9 +2553,7 @@ agent_tools_subagents:
         run_conclusion=$(jq -r '.conclusion // "unknown"' \
           "$bundle_dir/run.json" 2>/dev/null) || run_conclusion=unknown
         live_deferred=0
-        if [ -f "$state_dir/status-check.blocked" ] \
-          || [ "$(date +%s)" -lt "$(cat "$state_dir/status-check.backoff" \
-            2>/dev/null || echo 0)" ]; then
+        if status_gate_active; then
           live_deferred=1
         fi
         if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
@@ -2577,9 +2569,7 @@ agent_tools_subagents:
           if [ "$logs_status" -ne 0 ] \
             && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$bundle_dir/failed-log.stderr" 2>/dev/null; then
-            : > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.blocked"
-            printf 'blocked: evidence read rate limited\n' \
-              > "${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred"
+            record_rate_limit "$bundle_dir/failed-log.stderr"
           fi
         else
           printf 'no failed-step log: status=%s conclusion=%s\n' \

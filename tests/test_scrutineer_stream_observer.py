@@ -89,6 +89,10 @@ case "$1 $2" in
     if [ "${FAKE_HEAD_CHANGE:-0}" = 1 ]; then
       head="head2"
     fi
+    base="base1"
+    if [ "${FAKE_BASE_CHANGE:-0}" = 1 ]; then
+      base="base2"
+    fi
     pending=0
     if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
       pending=1
@@ -139,9 +143,12 @@ case "$1 $2" in
       rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
 "status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI"}]'
     fi
+    if [ -n "${FAKE_ROLLUP_FILE:-}" ] && [ -f "$FAKE_ROLLUP_FILE" ]; then
+      rollup=$(cat "$FAKE_ROLLUP_FILE")
+    fi
     printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s",\
-"baseRefOid":"base1","url":"https://github.com/octo/example/pull/124",\
-"statusCheckRollup":%s}\\n' "$head" "$rollup"
+"baseRefOid":"%s","url":"https://github.com/octo/example/pull/124",\
+"statusCheckRollup":%s}\\n' "$head" "$base" "$rollup"
     ;;
   "pr checks")
     : > "$FAKE_DIR/checks-called"
@@ -200,7 +207,7 @@ case "$1 $2" in
       exit 1
     fi
     if [ "${FAKE_PREVIEW_DENIED:-0}" = 1 ]; then
-      printf 'HTTP 403: Event Streams preview access required\\n' >&2
+      printf 'HTTP 403: This feature is not enabled for this account\\n' >&2
       exit 1
     fi
     if [ "${FAKE_LISTEN_EXIT:-0}" -ne 0 ]; then
@@ -306,6 +313,8 @@ class ObserverOptions:
     status_context_pending: bool = False
     status_context_expected: bool = False
     head_change: bool = False
+    base_change: bool = False
+    rollup_file: Path | None = None
     view_fail: bool = False
     view_rate_limit: bool = False
     view_stall: bool = False
@@ -384,6 +393,8 @@ def _environment(
                 "1" if options.status_context_expected else "0"
             ),
             "FAKE_HEAD_CHANGE": "1" if options.head_change else "0",
+            "FAKE_BASE_CHANGE": "1" if options.base_change else "0",
+            "FAKE_ROLLUP_FILE": str(options.rollup_file or ""),
             "FAKE_VIEW_FAIL": "1" if options.view_fail else "0",
             "FAKE_VIEW_RATE_LIMIT": "1" if options.view_rate_limit else "0",
             "FAKE_VIEW_STALL": "1" if options.view_stall else "0",
@@ -924,7 +935,7 @@ def test_partial_checks_table_cannot_terminal_on_a_pending_rollup(
 
 
 def test_preview_denial_does_not_create_a_rate_limit_block(tmp_path: Path) -> None:
-    """A 403 naming preview enablement is not a rate limit."""
+    """A 403 naming pinned-CLI preview denial is not a rate limit."""
     outcome = _run_observer(tmp_path, ObserverOptions(preview_denied=True))
 
     _assert_stop(tmp_path, outcome, reason="none", terminated=False)
@@ -941,11 +952,14 @@ def test_expected_provider_distinguishes_duplicate_names(
         ObserverOptions(
             notice="Listening for events.",
             expected_checks="Other::Makefile gates",
-            allowance=3,
+            allowance=5,
         ),
     )
 
     _assert_stop(tmp_path, outcome, reason="deadline")
+    assert (tmp_path / "graphql-count").is_file(), (
+        "the provider mismatch must be inspected before termination"
+    )
 
 
 def test_external_app_provider_is_distinguished(tmp_path: Path) -> None:
@@ -1044,6 +1058,10 @@ def test_status_without_target_url_still_matches(tmp_path: Path) -> None:
     )
 
     _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    provider = (call / "provider.json").read_text()
+    assert '"StatusContext"' in provider
+    assert '"CheckRun"' not in provider
 
 
 def test_provider_rollup_follows_pagination(tmp_path: Path) -> None:

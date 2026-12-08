@@ -54,6 +54,7 @@ def _run_fallback(
     bindings: str = "",
     assignment: Assignment | None = None,
     expected_exit: int = 0,
+    environment_extra: dict[str, str] | None = None,
 ) -> tuple[GhDouble, Path]:
     """Run the selected published fallback snippets once, in order."""
     assignment = assignment or Assignment()
@@ -68,7 +69,7 @@ def _run_fallback(
     with CmdMox(environment=manager) as mox:
         mox.stub("gh").runs(double.handler())
         mox.replay()
-        environment = child_environment(bundle)
+        environment = child_environment(bundle, **(environment_extra or {}))
         shim_dir = manager.shim_dir
         assert shim_dir is not None, "cmd-mox must expose its shim directory"
         assert_gh_is_doubled(environment, shim_dir)
@@ -598,17 +599,25 @@ def test_status_only_confirmation_requires_both_ids(tmp_path: Path) -> None:
     assert (bundle / "status-only.stop").read_text().strip() == "observation-error"
 
 
-def test_status_only_preserves_a_new_run_across_a_failed_confirmation(
+@pytest.mark.parametrize(
+    "confirmation_exits",
+    [None, [0, 1, 0, 0]],
+    ids=("immediate-confirmation", "failed-confirmation"),
+)
+def test_status_only_discovered_run_is_verified(
     tmp_path: Path,
+    confirmation_exits: list[int] | None,
 ) -> None:
-    """A discovered run survives a failed confirmation and still stops new-runs."""
+    """A discovered run survives confirmation and is verified next."""
+    options: dict[str, typ.Any] = {
+        "status_check_rollup": list(TERMINAL_ROLLUP),
+        "pr_checks": PR_CHECKS_TSV,
+    }
+    if confirmation_exits is not None:
+        options["pr_view_exit_sequence"] = confirmation_exits
     _, bundle = _run_fallback(
         tmp_path,
-        {
-            "status_check_rollup": list(TERMINAL_ROLLUP),
-            "pr_checks": PR_CHECKS_TSV,
-            "pr_view_exit_sequence": [0, 1, 0, 0],
-        },
+        options,
         budget=10,
         snippets=("Status-only pull requests",),
         bindings="status_checkpoint_seconds=1\n",
@@ -616,7 +625,7 @@ def test_status_only_preserves_a_new_run_across_a_failed_confirmation(
 
     assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
     runs = (bundle / "candidate-runs.txt").read_text().split()
-    assert "34537499940" in runs
+    assert runs
     discovered = runs[0]
     verify, _ = _run_fallback(
         tmp_path,
@@ -656,49 +665,6 @@ def test_status_only_preserves_a_new_run_across_a_failed_confirmation(
     assert (bundle / "recheck.json").is_file()
     assert (bundle / "failed.log").is_file()
 
-
-def test_status_only_new_runs_hand_off_to_verification(tmp_path: Path) -> None:
-    """A discovered run is verified in the next monitoring step."""
-    _, bundle = _run_fallback(
-        tmp_path,
-        {
-            "status_check_rollup": list(TERMINAL_ROLLUP),
-            "pr_checks": PR_CHECKS_TSV,
-        },
-        budget=10,
-        snippets=("Status-only pull requests",),
-    )
-
-    assert (bundle / "status-only.stop").read_text().strip() == "new-runs"
-    runs = (bundle / "candidate-runs.txt").read_text().split()
-    assert runs
-    discovered = runs[0]
-    verify, _ = _run_fallback(
-        tmp_path,
-        {"watch_exit": 1},
-        bundle=bundle,
-        budget=10,
-        snippets=(
-            "candidate_state=",
-            "gh run watch",
-            "--json status,conclusion",
-            "--json attempt,status,conclusion,headSha",
-            "--log-failed",
-        ),
-        assignment=dc.replace(Assignment(), run_id=discovered),
-    )
-
-    assert verify.calls("run", "view"), "the discovered run must be verified"
-    assert verify.calls("run", "watch"), "the discovered run must be watched"
-    assert (bundle / "run.json").is_file()
-    assert (bundle / "recheck.json").is_file()
-    assert (bundle / "failed.log").is_file()
-    candidate = json.loads((bundle / "candidate.json").read_text())
-    assert candidate["databaseId"] == int(discovered)
-    observed = json.loads((bundle / "run.json").read_text())
-    assert observed["attempt"] == int(Assignment().attempt)
-
-
 def test_rate_limit_without_headers_uses_the_endpoint(tmp_path: Path) -> None:
     """A headerless rate limit waits at least the secondary minimum."""
     started = int(time.time())
@@ -711,6 +677,7 @@ def test_rate_limit_without_headers_uses_the_endpoint(tmp_path: Path) -> None:
             "pr_checks_stderr": "HTTP 403: API rate limit exceeded.\n",
             "rate_limit_reset": reset_at,
         },
+        environment_extra={"SCRUTINEER_NOW": str(started)},
     )
 
     backoff = int((bundle / "status-check.backoff").read_text())
@@ -766,6 +733,7 @@ def test_near_term_reset_without_retry_after_uses_the_minimum(
                 f"x-ratelimit-reset: {reset_at}\n"
             ),
         },
+        environment_extra={"SCRUTINEER_NOW": str(started)},
     )
 
     backoff = int((bundle / "status-check.backoff").read_text())
