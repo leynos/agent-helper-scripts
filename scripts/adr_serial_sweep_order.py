@@ -22,6 +22,7 @@ from adr_serial_sweep_model import (
     SweepError,
     TieBreak,
     TieBreakReason,
+    TieBreakReasonDetail,
     extract_adr_title_or_none,
 )
 
@@ -98,14 +99,6 @@ def gather_evidence(
     return evidence, tuple([*introduction_errors, *title_errors])
 
 
-#: Reason reported whenever maintainers, rather than the tie-break, must
-#: choose which of several documents keeps a shared serial.
-MAINTAINER_CHOICE_REASON = (
-    "three or more ADR paths share this serial; the naming convention "
-    "requires maintainers to choose the retained document"
-)
-
-
 def _pair_key(first: str, second: str) -> tuple[str, str]:
     """Return an orientation-independent key for a pair of ADR paths."""
     return (first, second) if first < second else (second, first)
@@ -128,7 +121,11 @@ def decide_tie_break(
         return (
             _unresolved(
                 paths,
-                (TieBreakReason.SHALLOW_HISTORY,),
+                (
+                    TieBreakReasonDetail(
+                        code=TieBreakReason.SHALLOW_HISTORY
+                    ),
+                ),
             ),
             (),
         )
@@ -137,10 +134,24 @@ def decide_tie_break(
     if indeterminate:
         reasons = list(indeterminate)
         if len(evidences) > 2:
-            reasons.append(MAINTAINER_CHOICE_REASON)
+            reasons.append(
+                TieBreakReasonDetail(
+                    code=TieBreakReason.MAINTAINER_CHOICE
+                )
+            )
         return _unresolved(paths, tuple(reasons)), ()
     if len(evidences) > 2:
-        return _unresolved(paths, (MAINTAINER_CHOICE_REASON,)), ()
+        return (
+            _unresolved(
+                paths,
+                (
+                    TieBreakReasonDetail(
+                        code=TieBreakReason.MAINTAINER_CHOICE
+                    ),
+                ),
+            ),
+            (),
+        )
 
     evidence_by_path = {
         evidence.adr.path: evidence for evidence in evidences
@@ -153,7 +164,14 @@ def decide_tie_break(
     ]
     if ambiguous_pairs:
         reasons = tuple(
-            f"{first} and {second}: {reason}"
+            TieBreakReasonDetail(
+                code=reason.code,
+                paths=(first, second),
+                commits=reason.commits,
+                titles=reason.titles,
+                message=reason.message,
+                pair=True,
+            )
             for first, second, reason in ambiguous_pairs
         )
         return _unresolved(paths, reasons), tuple(errors)
@@ -178,33 +196,47 @@ def decide_tie_break(
     )
 
 
-def _unresolved(paths: tuple[str, ...], reasons: tuple[str, ...]) -> TieBreak:
+def _unresolved(
+    paths: tuple[str, ...],
+    reasons: tuple[TieBreakReasonDetail, ...],
+) -> TieBreak:
     """Return the unresolved result shared by every ambiguous outcome."""
     return TieBreak(retain=None, renumber=paths, reasons=reasons, ambiguous=True)
 
 
 def _indeterminate_reasons(
     evidences: tuple[PathEvidence, ...],
-) -> tuple[str, ...]:
+) -> tuple[TieBreakReasonDetail, ...]:
     """Return reasons for paths without exactly one introduction commit."""
-    reasons: list[str] = []
+    reasons: list[TieBreakReasonDetail] = []
     for evidence in evidences:
         if evidence.determinate:
             continue
         if evidence.error is not None:
-            reasons.append(evidence.error)
+            reasons.append(
+                TieBreakReasonDetail(
+                    code=TieBreakReason.INTRODUCTION_ERROR,
+                    paths=(evidence.adr.path,),
+                    message=evidence.error,
+                )
+            )
         elif not evidence.introductions:
             reasons.append(
-                f"{evidence.adr.path}: no introduction commit is visible"
+                TieBreakReasonDetail(
+                    code=TieBreakReason.NO_INTRODUCTION,
+                    paths=(evidence.adr.path,),
+                )
             )
         else:
-            commits = ", ".join(
-                introduction.commit
-                for introduction in evidence.introductions
-            )
             reasons.append(
-                f"{evidence.adr.path}: multiple introduction commits are "
-                f"visible ({commits})"
+                TieBreakReasonDetail(
+                    code=TieBreakReason.MULTIPLE_INTRODUCTIONS,
+                    paths=(evidence.adr.path,),
+                    commits=tuple(
+                        introduction.commit
+                        for introduction in evidence.introductions
+                    ),
+                )
             )
     return tuple(reasons)
 
@@ -213,9 +245,14 @@ def _pairwise_ordering(
     reader: GitReader,
     paths: tuple[str, ...],
     evidence_by_path: dict[str, PathEvidence],
-) -> tuple[dict[tuple[str, str], tuple[str | None, str]], list[str]]:
+) -> tuple[
+    dict[tuple[str, str], tuple[str | None, TieBreakReasonDetail]],
+    list[str],
+]:
     """Compare every path pair and collect the ordering decisions."""
-    ordering: dict[tuple[str, str], tuple[str | None, str]] = {}
+    ordering: dict[
+        tuple[str, str], tuple[str | None, TieBreakReasonDetail]
+    ] = {}
     errors: list[str] = []
     for index, first in enumerate(paths):
         for second in paths[index + 1 :]:
@@ -232,9 +269,11 @@ def _pairwise_ordering(
 
 def _total_order(
     paths: tuple[str, ...],
-    ordering: dict[tuple[str, str], tuple[str | None, str]],
-) -> tuple[tuple[str, ...] | None, str | None]:
-    """Return a total order, or the reason the pair decisions form a cycle.
+    ordering: dict[
+        tuple[str, str], tuple[str | None, TieBreakReasonDetail]
+    ],
+) -> tuple[tuple[str, ...] | None, TieBreakReasonDetail | None]:
+    """Return a total order, or the structured reason the pairs form a cycle.
 
     The three-or-more guard leaves only two paths here, where a cycle is
     impossible. Keep the total-order check as a defensive invariant for any
@@ -259,8 +298,10 @@ def _total_order(
             if second not in wins[first]:
                 return (
                     None,
-                    f"{first} and {second} are not totally ordered by the "
-                    "available ancestry and title evidence",
+                    TieBreakReasonDetail(
+                        code=TieBreakReason.TOTAL_ORDER_FAILURE,
+                        paths=(first, second),
+                    ),
                 )
     return tuple(order), None
 
@@ -269,12 +310,12 @@ def _compare_pair(
     reader: GitReader,
     first: PathEvidence,
     second: PathEvidence,
-) -> tuple[str | None, str, str | None]:
+) -> tuple[str | None, TieBreakReasonDetail, str | None]:
     """Compare two ADR paths with ancestry, then same-commit title order.
 
-    Author dates are evidence only. Returns the earlier path, a
-    human-readable reason, and an optional Git error. A ``None`` earlier path
-    means the pair is genuinely ambiguous or the commits are incomparable.
+    Author dates are evidence only. Returns the earlier path, a structured
+    reason, and an optional Git error. A ``None`` earlier path means the pair
+    is genuinely ambiguous or the commits are incomparable.
     """
     first_introduction = first.introductions[0]
     second_introduction = second.introductions[0]
@@ -291,25 +332,34 @@ def _compare_same_commit(
     first: PathEvidence,
     second: PathEvidence,
     commit: str,
-) -> tuple[str | None, str, str | None]:
+) -> tuple[str | None, TieBreakReasonDetail, str | None]:
     """Order two ADRs introduced in the same commit by their titles."""
     if first.title_error is not None:
         return (
             None,
-            f"cannot read the title of {first.adr.path}: {first.title_error}",
+            TieBreakReasonDetail(
+                code=TieBreakReason.SAME_COMMIT_TITLE_ERROR,
+                paths=(first.adr.path,),
+                message=first.title_error,
+            ),
             first.title_error,
         )
     if second.title_error is not None:
         return (
             None,
-            f"cannot read the title of {second.adr.path}: {second.title_error}",
+            TieBreakReasonDetail(
+                code=TieBreakReason.SAME_COMMIT_TITLE_ERROR,
+                paths=(second.adr.path,),
+                message=second.title_error,
+            ),
             second.title_error,
         )
     if not first.title_from_heading or not second.title_from_heading:
         return (
             None,
-            "one or both paths have no level-one title heading; the title "
-            "tie-break cannot order them",
+            TieBreakReasonDetail(
+                code=TieBreakReason.SAME_COMMIT_TITLE_MISSING
+            ),
             None,
         )
     first_key = first.title.casefold()
@@ -317,21 +367,30 @@ def _compare_same_commit(
     if first_key == second_key:
         return (
             None,
-            f"both paths were introduced in {commit} with the same title "
-            f"{first.title!r}; the title tie-break cannot order them",
+            TieBreakReasonDetail(
+                code=TieBreakReason.SAME_COMMIT_TITLE_DUPLICATE,
+                commits=(commit,),
+                titles=(first.title,),
+            ),
             None,
         )
     if first_key < second_key:
         return (
             first.adr.path,
-            f"both paths were introduced in {commit}; title "
-            f"{first.title!r} sorts before {second.title!r}",
+            TieBreakReasonDetail(
+                code=TieBreakReason.SAME_COMMIT_TITLE_ORDER,
+                commits=(commit,),
+                titles=(first.title, second.title),
+            ),
             None,
         )
     return (
         second.adr.path,
-        f"both paths were introduced in {commit}; title "
-        f"{second.title!r} sorts before {first.title!r}",
+        TieBreakReasonDetail(
+            code=TieBreakReason.SAME_COMMIT_TITLE_ORDER,
+            commits=(commit,),
+            titles=(second.title, first.title),
+        ),
         None,
     )
 
@@ -342,7 +401,7 @@ def _compare_distinct_commits(
     second: PathEvidence,
     first_introduction: IntroductionEvidence,
     second_introduction: IntroductionEvidence,
-) -> tuple[str | None, str, str | None]:
+) -> tuple[str | None, TieBreakReasonDetail, str | None]:
     """Order two ADRs introduced in distinct commits by ancestry only.
 
     The canonical precedence rule uses introducing-PR and stack facts for
@@ -359,34 +418,50 @@ def _compare_distinct_commits(
     except SweepError as error:
         return (
             None,
-            f"cannot compare introduction commits: {error}",
+            TieBreakReasonDetail(
+                code=TieBreakReason.COMPARISON_ERROR,
+                message=str(error),
+            ),
             str(error),
         )
 
     if first_is_ancestor and second_is_ancestor:
         return (
             None,
-            "each introduction commit is an ancestor of the other",
+            TieBreakReasonDetail(
+                code=TieBreakReason.INCOMPARABLE_COMMITS,
+                message="each introduction commit is an ancestor of the other",
+            ),
             None,
         )
     if first_is_ancestor:
         return (
             first.adr.path,
-            f"introduction commit {first_introduction.commit} is an ancestor "
-            f"of {second_introduction.commit}",
+            TieBreakReasonDetail(
+                code=TieBreakReason.ANCESTOR_ORDER,
+                commits=(
+                    first_introduction.commit,
+                    second_introduction.commit,
+                ),
+            ),
             None,
         )
     if second_is_ancestor:
         return (
             second.adr.path,
-            f"introduction commit {second_introduction.commit} is an ancestor "
-            f"of {first_introduction.commit}",
+            TieBreakReasonDetail(
+                code=TieBreakReason.ANCESTOR_ORDER,
+                commits=(
+                    second_introduction.commit,
+                    first_introduction.commit,
+                ),
+            ),
             None,
         )
     return (
         None,
-        "the introduction commits are incomparable; the canonical precedence "
-        "rule requires introducing-PR or stack facts, which the sweep cannot "
-        "recover offline (author dates are reported as evidence only)",
+        TieBreakReasonDetail(
+            code=TieBreakReason.INCOMPARABLE_COMMITS
+        ),
         None,
     )

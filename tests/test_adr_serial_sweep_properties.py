@@ -285,7 +285,10 @@ def test_mixed_ancestry_three_paths_are_unresolved() -> None:
     assert not errors
     assert tie_break.ambiguous is True
     assert tie_break.retain is None
-    assert "three or more" in " ".join(tie_break.reasons)
+    assert any(
+        reason.code is sweep.TieBreakReason.MAINTAINER_CHOICE
+        for reason in tie_break.reasons
+    )
 
 
 @SETTINGS

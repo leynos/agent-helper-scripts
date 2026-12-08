@@ -234,14 +234,16 @@ def test_a_repository_path_with_trailing_space_is_preserved(
     assert "docs/adrs/adr-0001-example.md" in result.stdout
 
 
-def test_constructing_a_reader_performs_no_io(tmp_path: Path) -> None:
-    """Construction stores inputs; the factory owns resolution and policy."""
-    reader = adr_serial_sweep_git.CuprumGitReader(
-        tmp_path / "does-not-exist"
-    )
+def test_open_git_reader_returns_an_immediately_usable_reader(
+    tmp_path: Path,
+) -> None:
+    """The factory resolves the root, so every read API is usable at once."""
+    repository = init_repository(tmp_path / "repo")
 
-    with pytest.raises(adr_serial_sweep_git.SweepError, match="not open"):
-        _ = reader.root
+    reader = adr_serial_sweep_git.open_git_reader(repository)
+
+    assert reader.root == str(repository.resolve())
+    assert reader.inventory().tips
 
 
 def test_an_unsupported_git_date_is_a_sweep_error() -> None:

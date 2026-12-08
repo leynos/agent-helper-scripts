@@ -17,6 +17,7 @@ from adr_serial_sweep_model import (
     SweepWarning,
     TieBreak,
     TieBreakReason,
+    TieBreakReasonDetail,
 )
 
 #: Operator-facing text for each structured warning.
@@ -33,14 +34,6 @@ _WARNING_TEXT = {
     ),
 }
 
-#: Operator-facing text for each structured tie-break reason.
-_TIE_BREAK_REASON_TEXT = {
-    TieBreakReason.SHALLOW_HISTORY: (
-        "the repository has a shallow history, so introduction "
-        "commits are incomplete; run git fetch --unshallow and "
-        "repeat the sweep"
-    ),
-}
 
 
 def format_report(report: SweepReport) -> str:
@@ -206,7 +199,7 @@ def _format_tie_break(tie_break: TieBreak) -> list[str]:
         return [
             "    tie-break: unresolved",
             *(
-                f"      reason: {_TIE_BREAK_REASON_TEXT.get(reason, reason)}"
+                f"      reason: {_tie_break_reason_text(reason)}"
                 for reason in tie_break.reasons
             ),
             (
@@ -217,9 +210,87 @@ def _format_tie_break(tie_break: TieBreak) -> list[str]:
     return [
         f"    tie-break: {tie_break.retain} is earlier",
         *(
-            f"      reason: {_TIE_BREAK_REASON_TEXT.get(reason, reason)}"
+            f"      reason: {_tie_break_reason_text(reason)}"
             for reason in tie_break.reasons
         ),
         f"      retain: {tie_break.retain}",
         f"      renumber: {', '.join(tie_break.renumber)}",
     ]
+
+
+def _tie_break_reason_text(reason: TieBreakReasonDetail) -> str:
+    """Render one structured tie-break reason.
+
+    Raises
+    ------
+    AssertionError
+        If the domain adds a reason code without a renderer mapping.
+    """
+    code = reason.code
+    if code is TieBreakReason.SHALLOW_HISTORY:
+        body = (
+            "the repository has a shallow history, so introduction "
+            "commits are incomplete; run git fetch --unshallow and "
+            "repeat the sweep"
+        )
+    elif code is TieBreakReason.INTRODUCTION_ERROR:
+        body = reason.message or ""
+    elif code is TieBreakReason.NO_INTRODUCTION:
+        body = f"{reason.paths[0]}: no introduction commit is visible"
+    elif code is TieBreakReason.MULTIPLE_INTRODUCTIONS:
+        commits = ", ".join(reason.commits)
+        body = (
+            f"{reason.paths[0]}: multiple introduction commits are "
+            f"visible ({commits})"
+        )
+    elif code is TieBreakReason.MAINTAINER_CHOICE:
+        body = (
+            "three or more ADR paths share this serial; the naming "
+            "convention requires maintainers to choose the retained "
+            "document"
+        )
+    elif code is TieBreakReason.SAME_COMMIT_TITLE_ERROR:
+        body = (
+            f"cannot read the title of {reason.paths[0]}: "
+            f"{reason.message}"
+        )
+    elif code is TieBreakReason.SAME_COMMIT_TITLE_MISSING:
+        body = (
+            "one or both paths have no level-one title heading; the title "
+            "tie-break cannot order them"
+        )
+    elif code is TieBreakReason.SAME_COMMIT_TITLE_DUPLICATE:
+        body = (
+            f"both paths were introduced in {reason.commits[0]} with the "
+            f"same title {reason.titles[0]!r}; the title tie-break cannot "
+            "order them"
+        )
+    elif code is TieBreakReason.SAME_COMMIT_TITLE_ORDER:
+        body = (
+            f"both paths were introduced in {reason.commits[0]}; title "
+            f"{reason.titles[0]!r} sorts before {reason.titles[1]!r}"
+        )
+    elif code is TieBreakReason.ANCESTOR_ORDER:
+        body = (
+            f"introduction commit {reason.commits[0]} is an ancestor of "
+            f"{reason.commits[1]}"
+        )
+    elif code is TieBreakReason.INCOMPARABLE_COMMITS:
+        body = reason.message or (
+            "the introduction commits are incomparable; the canonical "
+            "precedence rule requires introducing-PR or stack facts, which "
+            "the sweep cannot recover offline (author dates are reported as "
+            "evidence only)"
+        )
+    elif code is TieBreakReason.COMPARISON_ERROR:
+        body = f"cannot compare introduction commits: {reason.message}"
+    elif code is TieBreakReason.TOTAL_ORDER_FAILURE:
+        body = (
+            f"{reason.paths[0]} and {reason.paths[1]} are not totally "
+            "ordered by the available ancestry and title evidence"
+        )
+    else:
+        raise AssertionError(f"unmapped tie-break reason: {code!r}")
+    if reason.pair:
+        return f"{reason.paths[0]} and {reason.paths[1]}: {body}"
+    return body

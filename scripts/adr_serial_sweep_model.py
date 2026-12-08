@@ -97,6 +97,54 @@ class TieBreakReason(StrEnum):
     #: The tie-break cannot rely on an incomplete shallow history.
     SHALLOW_HISTORY = "shallow-history"
 
+    #: An introduction lookup failed with a recorded Git diagnostic.
+    INTRODUCTION_ERROR = "introduction-error"
+
+    #: No introduction commit is visible for a path.
+    NO_INTRODUCTION = "no-introduction"
+
+    #: More than one introduction commit is visible for a path.
+    MULTIPLE_INTRODUCTIONS = "multiple-introductions"
+
+    #: Three or more paths share the serial; maintainers must choose.
+    MAINTAINER_CHOICE = "maintainer-choice"
+
+    #: A same-commit title could not be read.
+    SAME_COMMIT_TITLE_ERROR = "same-commit-title-error"
+
+    #: A same-commit path has no level-one title heading.
+    SAME_COMMIT_TITLE_MISSING = "same-commit-title-missing"
+
+    #: Both same-commit paths have the same title.
+    SAME_COMMIT_TITLE_DUPLICATE = "same-commit-title-duplicate"
+
+    #: Same-commit titles provide an order.
+    SAME_COMMIT_TITLE_ORDER = "same-commit-title-order"
+
+    #: One introduction commit is an ancestor of the other.
+    ANCESTOR_ORDER = "ancestor-order"
+
+    #: The introduction commits are incomparable.
+    INCOMPARABLE_COMMITS = "incomparable-commits"
+
+    #: Comparing the introduction commits failed.
+    COMPARISON_ERROR = "comparison-error"
+
+    #: The pairwise decisions do not form a total order.
+    TOTAL_ORDER_FAILURE = "total-order-failure"
+
+
+@dataclass(frozen=True, slots=True)
+class TieBreakReasonDetail:
+    """One structured tie-break reason and its supporting data."""
+
+    code: TieBreakReason
+    paths: tuple[str, ...] = ()
+    commits: tuple[str, ...] = ()
+    titles: tuple[str, ...] = ()
+    message: str | None = None
+    pair: bool = False
+
 
 class SweepError(RuntimeError):
     """Raised when the namespace scan cannot complete."""
@@ -225,7 +273,7 @@ class TieBreak:
 
     retain: str | None
     renumber: tuple[str, ...]
-    reasons: tuple[str, ...]
+    reasons: tuple[TieBreakReasonDetail, ...]
     ambiguous: bool
 
 

@@ -19,6 +19,11 @@ from adr_serial_sweep_fake_support import (
     sweep,
 )
 
+def _reason_codes(reasons: tuple) -> tuple:
+    """Return the structured codes carried by a tie-break result."""
+    return tuple(reason.code for reason in reasons)
+
+
 CANONICAL_PATHS = (
     ("docs/adrs/adr-0001-example.md", 1, "example"),
     ("docs/adrs/adr-0100-two-part-slug.md", 100, "two-part-slug"),
@@ -312,7 +317,9 @@ def test_ancestor_order_overrides_author_dates(tmp_path: Path) -> None:
 
     collision = report.collisions[0]
     assert collision.tie_break.retain == "docs/adrs/adr-0084-alpha.md"
-    assert "is an ancestor of" in " ".join(collision.tie_break.reasons)
+    assert sweep.TieBreakReason.ANCESTOR_ORDER in _reason_codes(
+        collision.tie_break.reasons
+    )
 
 
 def test_incomparable_histories_are_unresolved(tmp_path: Path) -> None:
@@ -322,9 +329,9 @@ def test_incomparable_histories_are_unresolved(tmp_path: Path) -> None:
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
-    reasons = " ".join(collision.tie_break.reasons)
-    assert "incomparable" in reasons
-    assert "PR" in reasons or "stack" in reasons
+    assert sweep.TieBreakReason.INCOMPARABLE_COMMITS in _reason_codes(
+        collision.tie_break.reasons
+    )
 
 
 def test_equal_author_dates_do_not_decide_incomparable_histories(
@@ -342,7 +349,9 @@ def test_equal_author_dates_do_not_decide_incomparable_histories(
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
-    assert "incomparable" in " ".join(collision.tie_break.reasons)
+    assert sweep.TieBreakReason.INCOMPARABLE_COMMITS in _reason_codes(
+        collision.tie_break.reasons
+    )
     assert report.status is sweep.SweepStatus.COLLISION
     assert "tie-break: unresolved" in sweep.format_report(report)
 
@@ -524,7 +533,7 @@ def test_same_commit_missing_heading_is_ambiguous(same_commit_case) -> None:
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
-    assert "no level-one title heading" in " ".join(
+    assert sweep.TieBreakReason.SAME_COMMIT_TITLE_MISSING in _reason_codes(
         collision.tie_break.reasons
     )
     assert report.status is sweep.SweepStatus.COLLISION
@@ -540,7 +549,9 @@ def test_same_commit_equal_titles_are_ambiguous(same_commit_case) -> None:
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
     assert collision.tie_break.retain is None
-    assert "same title" in " ".join(collision.tie_break.reasons)
+    assert sweep.TieBreakReason.SAME_COMMIT_TITLE_DUPLICATE in _reason_codes(
+        collision.tie_break.reasons
+    )
     assert report.status is sweep.SweepStatus.COLLISION
 
 
@@ -570,7 +581,7 @@ def test_multiple_introductions_are_ambiguous(tmp_path: Path) -> None:
 
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
-    assert "multiple introduction commits" in " ".join(
+    assert sweep.TieBreakReason.MULTIPLE_INTRODUCTIONS in _reason_codes(
         collision.tie_break.reasons
     )
     assert report.status is sweep.SweepStatus.COLLISION
@@ -583,7 +594,7 @@ def test_missing_introduction_is_ambiguous(tmp_path: Path) -> None:
 
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
-    assert "no introduction commit is visible" in " ".join(
+    assert sweep.TieBreakReason.NO_INTRODUCTION in _reason_codes(
         collision.tie_break.reasons
     )
     assert report.status is sweep.SweepStatus.COLLISION
@@ -597,9 +608,18 @@ def test_shallow_history_reports_unresolved_tie_break(tmp_path: Path) -> None:
     assert sweep.SweepWarning.SHALLOW_HISTORY in report.warnings
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
-    assert sweep.TieBreakReason.SHALLOW_HISTORY in collision.tie_break.reasons
+    assert sweep.TieBreakReason.SHALLOW_HISTORY in _reason_codes(
+        collision.tie_break.reasons
+    )
     assert report.status is sweep.SweepStatus.COLLISION
-    assert "history: shallow" in sweep.format_report(report)
+    rendered = sweep.format_report(report)
+    warnings_section, _, collision_section = rendered.partition("collisions:")
+    assert (
+        "history is shallow; introduction evidence may be incomplete"
+        in warnings_section
+    )
+    assert "the repository has a shallow history" in collision_section
+    assert "history: shallow" in rendered
 
 
 def test_detached_head_is_included_in_the_inventory(tmp_path: Path) -> None:

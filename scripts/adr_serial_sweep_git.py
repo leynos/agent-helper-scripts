@@ -208,176 +208,33 @@ class GitCommandRunner:
 class CuprumGitReader:
     """Read Git objects through a command runner without checking out a branch.
 
-    Construction stores the inputs only. `open_git_reader` resolves the
-    repository path and applies the partial-clone policy before the port is
-    used; a reader that was not opened raises `SweepError` on `root`.
+    The constructor receives an already-resolved repository root, so every
+    read API is usable immediately. `open_git_reader` performs the fallible
+    resolution and partial-clone policy before constructing the reader.
     """
 
     def __init__(
         self,
-        repository: Path,
+        root: Path,
         *,
         runner: GitCommandRunner | None = None,
     ) -> None:
-        """Store the repository input and command runner."""
-        self._repository = repository
+        """Store the resolved repository root and command runner."""
+        self._root = root
         self._runner = runner or GitCommandRunner()
-        self._requested: Path | None = None
-        self._root: Path | None = None
 
     @property
     def root(self) -> str:
         """Return the adapter-supplied repository label."""
-        if self._root is None:
-            raise SweepError(
-                "Git reader is not open; use open_git_reader to resolve it"
-            )
         return str(self._root)
-
-    def _open(self) -> None:
-        """Resolve the repository path and apply the partial-clone policy."""
-        try:
-            expanded = self._repository.expanduser()
-        except RuntimeError as error:
-            raise SweepError(
-                f"cannot expand repository path {self._repository}: {error}"
-            ) from error
-        try:
-            requested = expanded.resolve()
-        except (OSError, RuntimeError) as error:
-            raise SweepError(
-                f"cannot resolve repository path {self._repository}: {error}"
-            ) from error
-        self._requested = requested
-        self._root = self._resolve_root()
-        self._ensure_partial_clone_is_read_only()
-
-    def _ensure_partial_clone_is_read_only(self) -> None:
-        """Refuse a partial clone whose Git cannot disable lazy fetching.
-
-        Full clones are unaffected by the guard, so an ordinary scan keeps
-        working on an older Git.
-        """
-        if not self._is_partial_clone():
-            return
-        version_result = self._run("version")
-        message = lazy_fetch_guard_error(version_result.stdout)
-        if message is not None:
-            raise SweepError(message)
-
-    def _is_partial_clone(self) -> bool:
-        """Return whether the repository has a promisor remote.
-
-        A clone made with ``--filter`` records ``remote.<name>.promisor``.
-        ``extensions.partialClone`` covers repositories configured through
-        the older extension spelling.
-        """
-        extension = self._run(
-            "config",
-            "--local",
-            "--get",
-            "extensions.partialClone",
-            allow_failure=True,
-        )
-        if extension.exit_code not in (0, 1):
-            raise SweepError(
-                self._failure(
-                    ("config", "--local", "--get", "extensions.partialClone"),
-                    extension,
-                )
-            )
-        if extension.exit_code == 0 and extension.stdout.strip():
-            return True
-
-        promisor = self._run(
-            "config",
-            "--local",
-            "--bool",
-            "--get-regexp",
-            _PROMISOR_REMOTE_PATTERN,
-            allow_failure=True,
-        )
-        if promisor.exit_code not in (0, 1):
-            raise SweepError(
-                self._failure(
-                    (
-                        "config",
-                        "--local",
-                        "--bool",
-                        "--get-regexp",
-                        _PROMISOR_REMOTE_PATTERN,
-                    ),
-                    promisor,
-                )
-            )
-        if promisor.exit_code == 1:
-            return False
-        return parse_promisor_config(promisor.stdout)
-
-    def _resolve_root(self) -> Path:
-        """Return the work-tree root, falling back to a bare repository path."""
-        requested = self._requested
-        if requested is None:
-            raise SweepError("Git reader has no repository path to resolve")
-        try:
-            exists = requested.exists()
-        except OSError as error:
-            raise SweepError(
-                f"cannot inspect repository path {requested}: {error}"
-            ) from error
-        if not exists:
-            raise SweepError(f"repository path does not exist: {requested}")
-        top_level = self._run_command(
-            requested,
-            "rev-parse",
-            "--show-toplevel",
-            allow_failure=True,
-        )
-        top_level_path = strip_record_terminator(top_level.stdout)
-        if top_level.ok and top_level_path:
-            return self._resolved_path(top_level_path)
-        git_directory = self._run_command(
-            requested,
-            "rev-parse",
-            "--absolute-git-dir",
-            allow_failure=True,
-        )
-        git_directory_path = strip_record_terminator(git_directory.stdout)
-        if git_directory.ok and git_directory_path:
-            return self._resolved_path(git_directory_path)
-        detail = (top_level.stderr or git_directory.stderr or "").strip()
-        suffix = f" ({detail})" if detail else ""
-        raise SweepError(f"not a Git repository: {requested}{suffix}")
-
-    @staticmethod
-    def _resolved_path(value: str) -> Path:
-        """Resolve a Git-reported path, translating filesystem failures."""
-        try:
-            return Path(value).resolve()
-        except (OSError, RuntimeError) as error:
-            raise SweepError(
-                f"cannot resolve repository path {value}: {error}"
-            ) from error
-
-    def _run_command(
-        self,
-        cwd: Path,
-        *args: str,
-        allow_failure: bool = False,
-    ) -> CommandResult:
-        """Run one command through the injected runner."""
-        return self._runner.run(cwd, *args, allow_failure=allow_failure)
 
     def _run(
         self, *args: str, allow_failure: bool = False
     ) -> CommandResult:
         """Run a read-only Git command in the resolved repository root."""
-        root = self._root
-        if root is None:
-            raise SweepError(
-                "Git reader is not open; use open_git_reader to resolve it"
-            )
-        return self._runner.run(root, *args, allow_failure=allow_failure)
+        return self._runner.run(
+            self._root, *args, allow_failure=allow_failure
+        )
 
     @staticmethod
     def _failure(args: Iterable[str], result: CommandResult) -> str:
@@ -572,6 +429,133 @@ class CuprumGitReader:
         return result.stdout
 
 
+def _resolve_requested(repository: Path) -> Path:
+    """Expand and resolve the requested repository path."""
+    try:
+        expanded = repository.expanduser()
+    except RuntimeError as error:
+        raise SweepError(
+            f"cannot expand repository path {repository}: {error}"
+        ) from error
+    try:
+        return expanded.resolve()
+    except (OSError, RuntimeError) as error:
+        raise SweepError(
+            f"cannot resolve repository path {repository}: {error}"
+        ) from error
+
+
+def _is_partial_clone(runner: GitCommandRunner, root: Path) -> bool:
+    """Return whether the repository has a promisor remote.
+
+    A clone made with ``--filter`` records ``remote.<name>.promisor``.
+    ``extensions.partialClone`` covers repositories configured through the
+    older extension spelling.
+    """
+    extension = runner.run(
+        root,
+        "config",
+        "--local",
+        "--get",
+        "extensions.partialClone",
+        allow_failure=True,
+    )
+    if extension.exit_code not in (0, 1):
+        raise SweepError(
+            GitCommandRunner.failure(
+                ("config", "--local", "--get", "extensions.partialClone"),
+                extension,
+            )
+        )
+    if extension.exit_code == 0 and extension.stdout.strip():
+        return True
+
+    promisor = runner.run(
+        root,
+        "config",
+        "--local",
+        "--bool",
+        "--get-regexp",
+        _PROMISOR_REMOTE_PATTERN,
+        allow_failure=True,
+    )
+    if promisor.exit_code not in (0, 1):
+        raise SweepError(
+            GitCommandRunner.failure(
+                (
+                    "config",
+                    "--local",
+                    "--bool",
+                    "--get-regexp",
+                    _PROMISOR_REMOTE_PATTERN,
+                ),
+                promisor,
+            )
+        )
+    if promisor.exit_code == 1:
+        return False
+    return parse_promisor_config(promisor.stdout)
+
+
+def _ensure_partial_clone_is_read_only(
+    runner: GitCommandRunner, root: Path
+) -> None:
+    """Refuse a partial clone whose Git cannot disable lazy fetching.
+
+    Full clones are unaffected by the guard, so an ordinary scan keeps
+    working on an older Git.
+    """
+    if not _is_partial_clone(runner, root):
+        return
+    version_result = runner.run(root, "version")
+    message = lazy_fetch_guard_error(version_result.stdout)
+    if message is not None:
+        raise SweepError(message)
+
+
+def _resolved_path(value: str) -> Path:
+    """Resolve a Git-reported path, translating filesystem failures."""
+    try:
+        return Path(value).resolve()
+    except (OSError, RuntimeError) as error:
+        raise SweepError(
+            f"cannot resolve repository path {value}: {error}"
+        ) from error
+
+
+def _resolve_root(runner: GitCommandRunner, requested: Path) -> Path:
+    """Return the work-tree root, falling back to a bare repository path."""
+    try:
+        exists = requested.exists()
+    except OSError as error:
+        raise SweepError(
+            f"cannot inspect repository path {requested}: {error}"
+        ) from error
+    if not exists:
+        raise SweepError(f"repository path does not exist: {requested}")
+    top_level = runner.run(
+        requested,
+        "rev-parse",
+        "--show-toplevel",
+        allow_failure=True,
+    )
+    top_level_path = strip_record_terminator(top_level.stdout)
+    if top_level.ok and top_level_path:
+        return _resolved_path(top_level_path)
+    git_directory = runner.run(
+        requested,
+        "rev-parse",
+        "--absolute-git-dir",
+        allow_failure=True,
+    )
+    git_directory_path = strip_record_terminator(git_directory.stdout)
+    if git_directory.ok and git_directory_path:
+        return _resolved_path(git_directory_path)
+    detail = (top_level.stderr or git_directory.stderr or "").strip()
+    suffix = f" ({detail})" if detail else ""
+    raise SweepError(f"not a Git repository: {requested}{suffix}")
+
+
 def open_git_reader(
     repository: Path, *, environment: Mapping[str, str] | None = None
 ) -> CuprumGitReader:
@@ -587,8 +571,8 @@ def open_git_reader(
         If the path cannot be resolved, is not a Git repository, or a partial
         clone's Git cannot honour ``GIT_NO_LAZY_FETCH``.
     """
-    reader = CuprumGitReader(
-        repository, runner=GitCommandRunner(environment=environment)
-    )
-    reader._open()
-    return reader
+    runner = GitCommandRunner(environment=environment)
+    requested = _resolve_requested(repository)
+    root = _resolve_root(runner, requested)
+    _ensure_partial_clone_is_read_only(runner, root)
+    return CuprumGitReader(root, runner=runner)

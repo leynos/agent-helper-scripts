@@ -303,10 +303,13 @@ distinction visible when adding new bootstrap behaviour.
 
 ### `install-skills`
 
-- Sources `bootstrap-common` when it is present and merges its `skills` and
-  `agents` paths with the shared selection through
-  `apply_helper_sparse_paths_with_extra`; falls back to a direct
-  `git sparse-checkout set skills agents` when the helper is unavailable.
+- Sources `bootstrap-common` when it is present. The helper checkout is first
+  narrowed to `skills` for the clone or update, then `skills` and `agents` are
+  reapplied with the shared selection through
+  `apply_helper_sparse_paths_with_extra`. Without the helper it falls back to a
+  direct `git sparse-checkout set skills agents`; that fallback does not
+  restore the shared paths, so the checkout may lack
+  `scripts/adr_serial_sweep_cli.py`.
 - Sets `skills` and `agents` together, replacing the previous separate
   `git sparse-checkout add agents` step.
 - Clones or updates the `rust-skill`, `python-skill`, `rescript-skill` and
