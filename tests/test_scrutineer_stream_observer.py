@@ -13,6 +13,7 @@ No real GitHub request or preview stream is involved.
 from __future__ import annotations
 
 import dataclasses as dc
+import json
 import os
 import shutil
 import subprocess
@@ -945,6 +946,45 @@ def test_provider_second_page_is_bounded_by_the_call_deadline(
         "the second page must be bounded by the call deadline, not a fresh "
         f"ten-second request: {outcome.elapsed:.1f}s"
     )
+
+
+def test_workflow_match_holds_on_a_newer_provider_pending_snapshot(
+    tmp_path: Path,
+) -> None:
+    """A workflow match cannot terminal when the newer provider rollup pends."""
+    case = tmp_path
+    rollup = case / "rollup.json"
+    rollup.write_text(
+        json.dumps(
+            {
+                "statusCheckRollup": [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "Build",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "workflowName": "CI",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    outcome = _run_observer(
+        case,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_extra_pending=True,
+            expected_checks="CI::Build",
+            allowance=4,
+            rollup_file=rollup,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+    call = _latest_call(outcome.bundle)
+    assert "IN_PROGRESS" in (call / "provider.json").read_text()
 
 
 def test_newer_provider_pending_check_keeps_the_wait_open(

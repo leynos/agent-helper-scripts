@@ -558,9 +558,11 @@ class GhDouble:
             reset = self.rate_limit_reset or 0
             return (f"{reset}\n", "", 0)
         if path.startswith("repos/") and "/actions/runs/" in path:
+            repo_path = self.assignment.repo
+            if repo_path.count("/") == 2:
+                repo_path = repo_path.split("/", 1)[1]
             expected_prefix = (
-                f"repos/{self.assignment.repo}/actions/runs/"
-                f"{self.assignment.run_id}"
+                f"repos/{repo_path}/actions/runs/{self.assignment.run_id}"
             )
             self._require(
                 path == expected_prefix,

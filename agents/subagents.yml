@@ -1064,7 +1064,10 @@ agent_tools_subagents:
               rate_backoff=$rate_retry_until
             fi
           fi
-          if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
+          existing_backoff=$(cat \
+            "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
+          if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ] \
+            && [ "$existing_backoff" -le "$now" ]; then
             rate_deadline=${3:-${active_deadline:-0}}
             rate_probe_timeout=5
             if [ "$rate_deadline" -gt 0 ]; then
@@ -1105,8 +1108,6 @@ agent_tools_subagents:
               rate_backoff=$secondary_floor
             fi
           fi
-          existing_backoff=$(cat \
-            "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
           if [ "$existing_backoff" -gt "$rate_backoff" ]; then
             rate_backoff=$existing_backoff
           fi
@@ -1196,7 +1197,7 @@ agent_tools_subagents:
                   "$provider_headers_file" 2>/dev/null; then
                 provider_rate_stderr="$provider_headers_file"
               fi
-              if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              if grep -qiE 'rate limit|HTTP 429' \
                   "$provider_state_dir/provider-graphql.stderr" 2>/dev/null \
                 || grep -qiE 'retry-after|x-ratelimit-remaining: *0' \
                   "$provider_headers_file" 2>/dev/null; then
@@ -1488,7 +1489,7 @@ agent_tools_subagents:
             stream_paused=1
             pr_url=""
           else
-            url_timeout=$call_seconds
+            url_timeout=$(( call_deadline - $(now_epoch) ))
             if [ "$url_timeout" -gt 30 ]; then url_timeout=30; fi
             pr_url_status=0
             pr_url=$(timeout "${url_timeout}s" \
@@ -1496,7 +1497,7 @@ agent_tools_subagents:
               2> "$bundle_dir/stream-url.stderr") \
               || pr_url_status=$?
             if [ "$pr_url_status" -ne 0 ]; then
-              if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              if grep -qiE 'rate limit|HTTP 429' \
                 "$bundle_dir/stream-url.stderr" 2>/dev/null; then
                 record_rate_limit "$bundle_dir/stream-url.stderr" graphql
                 stream_paused=1
@@ -1568,7 +1569,7 @@ agent_tools_subagents:
           fi
           checks_status=0
           if [ "$view_status" -ne 0 ] \
-            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            && grep -qiE 'rate limit|HTTP 429' \
               "$call_dir/reconcile-$checkpoint.stderr" 2>/dev/null; then
             view_rate_limited=1
             view_rate_stderr="$call_dir/reconcile-$checkpoint.stderr"
@@ -1591,7 +1592,7 @@ agent_tools_subagents:
           checks_stderr_file="$call_dir/reconcile-$checkpoint-checks.stderr"
           checkpoint=$(( checkpoint + 1 ))
           if [ "$checks_status" -ne 125 ] \
-            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            && grep -qiE 'rate limit|HTTP 429' \
               "$checks_stderr_file" 2>/dev/null; then
             checks_rate_limited=1
             checks_rate_stderr="$checks_stderr_file"
@@ -1601,7 +1602,7 @@ agent_tools_subagents:
           elif [ "$view_status" -ne 0 ] \
             || { [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 1 ] \
               && [ "$checks_status" -ne 8 ] && [ "$checks_status" -ne 124 ]; } \
-            || grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            || grep -qiE 'rate limit|HTTP 429' \
               "$checks_stderr_file" 2>/dev/null \
             || { [ "$checks_status" -eq 1 ] \
               && [ ! -s "$call_dir/reconcile-$(( checkpoint - 1 )).tsv" ] \
@@ -1618,9 +1619,6 @@ agent_tools_subagents:
           latest_json="$call_dir/reconcile-$latest.json"
           [ -s "$latest_json" ] || return 1
           [ -s "$call_expected_checks" ] || return 0
-          if expected_checks_need_provider "$call_expected_checks"; then
-            provider_snapshot "$call_dir" "${call_deadline:-0}" || return 1
-          fi
           while IFS= read -r expected || [ -n "$expected" ]; do
             [ -n "$expected" ] || continue
             expected_entry_present "$expected" "$latest_json"
@@ -1684,7 +1682,7 @@ agent_tools_subagents:
           if [ "$confirm_status" -ne 0 ] \
             || [ ! -s "$call_dir/confirm-$latest.json" ]; then
             if [ -s "$call_dir/confirm-$latest.stderr" ] \
-              && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              && grep -qiE 'rate limit|HTTP 429' \
                 "$call_dir/confirm-$latest.stderr" 2>/dev/null; then
               record_rate_limit "$call_dir/confirm-$latest.stderr" graphql
               confirm_result=rate-limited
@@ -1719,6 +1717,9 @@ agent_tools_subagents:
             "$call_dir/reconcile-$latest.json") || live_head=""
           live_base=$(jq -r '.baseRefOid // ""' \
             "$call_dir/reconcile-$latest.json") || live_base=""
+          if expected_checks_need_provider "$call_expected_checks"; then
+            provider_snapshot "$call_dir" "${call_deadline:-0}" || :
+          fi
           checks_gate=0
           latest_tsv="$call_dir/reconcile-$latest.tsv"
           if [ ! -s "$latest_tsv" ] \
@@ -1826,7 +1827,7 @@ agent_tools_subagents:
               stop_reason=superseded
               return 1
             elif [ "$live_result" -ne 0 ]; then
-              if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              if grep -qiE 'rate limit|HTTP 429' \
                 "$call_dir/confirm-live.stderr" 2>/dev/null; then
                 record_rate_limit "$call_dir/confirm-live.stderr" graphql \
                   "${call_deadline:-0}"
@@ -1873,7 +1874,7 @@ agent_tools_subagents:
                 "$stderr_log") || new_notices=""
               seen_stderr=$stderr_lines
               if printf '%s\n' "$new_notices" | grep -qiE \
-                'rate limit|HTTP 403|HTTP 429' \
+                'rate limit|HTTP 429' \
                 && ! printf '%s\n' "$new_notices" | grep -qiE \
                   'event streams|preview access|enablement|feature is not enabled'; then
                 record_rate_limit "$stderr_log" graphql
@@ -1912,7 +1913,7 @@ agent_tools_subagents:
           fi
           wait "$listen_pid" || stream_status=$?
           printf '%s\n' "$(date +%s%N)" > "$call_dir/listener-exit.time"
-          if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+          if grep -qiE 'rate limit|HTTP 429' \
             "$stderr_log" 2>/dev/null \
             && ! grep -qiE 'event streams|preview access|enablement|feature is not enabled' \
               "$stderr_log" 2>/dev/null; then
@@ -2016,7 +2017,7 @@ agent_tools_subagents:
             --json number,headRefOid,baseRefName \
             > "$bundle_dir/pr.json" 2> "$bundle_dir/pr-view.stderr" \
             || pr_status=$?
-          if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+          if grep -qiE 'rate limit|HTTP 429' \
             "$bundle_dir/pr-view.stderr" 2>/dev/null; then
             record_rate_limit "$bundle_dir/pr-view.stderr" graphql
             checks_status=125
@@ -2026,7 +2027,7 @@ agent_tools_subagents:
             gh pr checks "$pr_number" --repo "$repo" \
               > "$bundle_dir/pr-checks.tsv" 2> "$bundle_dir/pr-checks.stderr" \
               || checks_status=$?
-            if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            if grep -qiE 'rate limit|HTTP 429' \
               "$bundle_dir/pr-checks.stderr" 2>/dev/null; then
               record_rate_limit "$bundle_dir/pr-checks.stderr" graphql
             fi
@@ -2116,7 +2117,7 @@ agent_tools_subagents:
               cat "$status_stderr" 2>/dev/null || true
             } > "$status_error"
             : > "$status_due_file"
-            if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            if grep -qiE 'rate limit|HTTP 429' \
               "$status_stderr" 2>/dev/null; then
               record_rate_limit "$status_stderr" graphql
               if [ -f "$status_blocked_file" ]; then
@@ -2213,7 +2214,7 @@ agent_tools_subagents:
                 timeout "${runs_seconds}s" \
                   gh pr checks "$pr_number" --repo "$repo" \
                   > "$runs_tsv" 2> "$runs_stderr" || runs_code=$?
-                if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                if grep -qiE 'rate limit|HTTP 429' \
                   "$runs_stderr" 2>/dev/null; then
                   record_rate_limit "$runs_stderr" graphql
                   if [ -f "$status_blocked_file" ]; then
@@ -2270,7 +2271,7 @@ agent_tools_subagents:
                         break
                         ;;
                       *)
-                        if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                        if grep -qiE 'rate limit|HTTP 429' \
                           "$bundle_dir/status-check-status-only-new-runs.stderr" \
                           2>/dev/null; then
                           record_rate_limit \
@@ -2307,7 +2308,7 @@ agent_tools_subagents:
                 if [ "$confirm_status" -ne 0 ] \
                   || [ ! -s "$bundle_dir/status-check-status-only-confirm.json" ]; then
                   if [ -s "$bundle_dir/status-check-status-only-confirm.stderr" ] \
-                    && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                    && grep -qiE 'rate limit|HTTP 429' \
                       "$bundle_dir/status-check-status-only-confirm.stderr" \
                       2>/dev/null; then
                     record_rate_limit \
@@ -2412,7 +2413,7 @@ agent_tools_subagents:
                     break
                     ;;
                   2)
-                    if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                    if grep -qiE 'rate limit|HTTP 429' \
                       "$bundle_dir/status-check-status-only-live.stderr" \
                       2>/dev/null; then
                       record_rate_limit \
@@ -2512,7 +2513,7 @@ agent_tools_subagents:
           if [ "$list_status" -ne 0 ]; then
             printf 'run list failed: exit=%s\n' "$list_status" \
               > "$bundle_dir/run-list.failed"
-            if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            if grep -qiE 'rate limit|HTTP 429' \
               "$bundle_dir/run-list.stderr" 2>/dev/null; then
               record_rate_limit "$bundle_dir/run-list.stderr"
             fi
@@ -2553,7 +2554,7 @@ agent_tools_subagents:
             > "$bundle_dir/candidate.json" 2> "$bundle_dir/candidate.stderr" \
             || verify_status=$?
           if [ "$verify_status" -ne 0 ] \
-            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            && grep -qiE 'rate limit|HTTP 429' \
               "$bundle_dir/candidate.stderr" 2>/dev/null; then
             record_rate_limit "$bundle_dir/candidate.stderr"
           fi
@@ -2576,7 +2577,7 @@ agent_tools_subagents:
               --json baseRefOid 2> "$bundle_dir/verification-base.stderr") \
               || base_status=$?
             if [ "$base_status" -ne 0 ] \
-              && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              && grep -qiE 'rate limit|HTTP 429' \
                 "$bundle_dir/verification-base.stderr" 2>/dev/null; then
               record_rate_limit "$bundle_dir/verification-base.stderr" graphql
             fi
@@ -2615,7 +2616,7 @@ agent_tools_subagents:
                   | .base.sha // empty
                 ' 2>/dev/null | head -n 1) || run_base=""
             if [ "$run_base_status" -ne 0 ] \
-              && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              && grep -qiE 'rate limit|HTTP 429' \
                 "$bundle_dir/run-base.stderr" 2>/dev/null; then
               record_rate_limit "$bundle_dir/run-base.stderr"
             fi
@@ -2718,7 +2719,7 @@ agent_tools_subagents:
               cat "$status_stderr" 2>/dev/null || true
             } > "$status_error"
             : > "$status_due_file"
-            if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            if grep -qiE 'rate limit|HTTP 429' \
               "$status_stderr" 2>/dev/null; then
               record_rate_limit "$status_stderr" graphql
               if [ -f "$status_blocked_file" ]; then
@@ -2906,7 +2907,7 @@ agent_tools_subagents:
           else
             rm -f "$run_json_stage"
             : > "$bundle_dir/run.snapshot.failed"
-            if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            if grep -qiE 'rate limit|HTTP 429' \
               "$view_stderr" 2>/dev/null; then
               record_rate_limit "$view_stderr"
             fi
@@ -2958,7 +2959,7 @@ agent_tools_subagents:
           if [ "$recheck_status" -ne 0 ]; then
             printf 'recheck read incomplete: exit=%s\n' "$recheck_status" \
               > "$bundle_dir/verification.incomplete"
-            if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            if grep -qiE 'rate limit|HTTP 429' \
               "$bundle_dir/recheck.stderr" 2>/dev/null; then
               record_rate_limit "$bundle_dir/recheck.stderr"
             fi
@@ -2976,7 +2977,7 @@ agent_tools_subagents:
               2> "$bundle_dir/recheck-base.stderr") \
               || recheck_base_status=$?
             if [ "$recheck_base_status" -ne 0 ] \
-              && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              && grep -qiE 'rate limit|HTTP 429' \
                 "$bundle_dir/recheck-base.stderr" 2>/dev/null; then
               record_rate_limit "$bundle_dir/recheck-base.stderr" graphql
             fi
@@ -3078,7 +3079,7 @@ agent_tools_subagents:
             --log-failed > "$bundle_dir/failed.log" \
             2> "$bundle_dir/failed-log.stderr" || logs_status=$?
           if [ "$logs_status" -ne 0 ] \
-            && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+            && grep -qiE 'rate limit|HTTP 429' \
               "$bundle_dir/failed-log.stderr" 2>/dev/null; then
             record_rate_limit "$bundle_dir/failed-log.stderr"
           fi
