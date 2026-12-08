@@ -255,10 +255,16 @@ def _unavailable_conflict(
 
 
 def _differing_conflict(row: Finding, finding: Finding) -> tuple[_Conflict, ...]:
-    """Report two bound confirmations that name different candidates."""
-    if not (_bound(row) and _bound(finding)):
+    """Report a supplied response that differs from the published pair."""
+    if not _bound(row):
         return ()
-    if not _pairs_differ(row, finding):
+    if _bound(finding):
+        if not _pairs_differ(row, finding):
+            return ()
+    elif (
+        _RESPONSE_URL.fullmatch(finding.confirmation) is None
+        or finding.confirmation == row.confirmation
+    ):
         return ()
     return (
         _Conflict(
@@ -288,25 +294,32 @@ def _competing_supplied_conflict(
     supplied_confirmation: str,
     supplied_candidate: Candidate | None,
 ) -> tuple[_Conflict, ...]:
-    """Report an auxiliary confirmation that competes with the supplied pair."""
-    if not (
-        finding.github_confirmation
-        and supplied_confirmation
-        and (
-            finding.github_confirmation != supplied_confirmation
-            or finding.github_confirmed_candidate != supplied_candidate
+    """Report retained confirmation pairs that compete with each other."""
+    pairs: list[ConfirmationPair] = []
+    if supplied_confirmation:
+        pairs.append(ConfirmationPair(supplied_confirmation, supplied_candidate))
+    if finding.github_confirmation:
+        pairs.append(
+            ConfirmationPair(
+                finding.github_confirmation,
+                finding.github_confirmed_candidate,
+            )
         )
-    ):
+    pairs.extend(finding.github_confirmations)
+    distinct = tuple(dict.fromkeys(pairs))
+    if len(distinct) < 2:
         return ()
-    return (
+    first = distinct[0]
+    return tuple(
         _Conflict(
             finding,
             "competing-supplied",
-            supplied=finding.github_confirmation,
-            supplied_candidate=finding.github_confirmed_candidate,
-            other=supplied_confirmation,
-            other_candidate=supplied_candidate,
-        ),
+            supplied=pair.url,
+            supplied_candidate=pair.candidate,
+            other=first.url,
+            other_candidate=first.candidate,
+        )
+        for pair in distinct[1:]
     )
 
 

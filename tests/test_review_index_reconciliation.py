@@ -595,6 +595,47 @@ def test_handoff_reports_a_dropped_request_link() -> None:
     )
 
 
+def test_rebuild_reports_an_unbound_response_differing_from_the_row() -> None:
+    """A different unbound supplied response is reported on the first rebuild."""
+    index = _index(
+        7, rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),)
+    )
+    finding = review_index.Finding(
+        SOURCE, confirmation=f"{CONFIRMATION}-unbound"
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), (finding,))
+    result = ledger.findings[0]
+    assert result.conflicted is True
+    assert any("differs from published" in conflict for conflict in ledger.conflicts)
+
+
+def test_handoff_reports_competing_list_pairs_against_a_pending_row() -> None:
+    """Competing list pairs stay reported across a findings-list replay."""
+    index = _index(7, rows=(_row(confirmation="pending"),))
+    primary = review_index.Candidate(BASE, HEAD)
+    other = review_index.Candidate(OTHER_BASE, HEAD)
+    finding = review_index.Finding(
+        SOURCE,
+        confirmation=CONFIRMATION,
+        confirmed_candidate=primary,
+        github_confirmations=(
+            review_index.ConfirmationPair(f"{CONFIRMATION}-old", other),
+        ),
+    )
+    first = review_index.rebuild_ledger(_found(index), (), (), (finding,))
+    assert any(
+        "competing supplied confirmations" in conflict
+        for conflict in first.conflicts
+    )
+    second = review_index.rebuild_ledger(
+        _found(index), (), (), first.findings
+    )
+    assert any(
+        "competing supplied confirmations" in conflict
+        for conflict in second.conflicts
+    )
+
+
 def test_rebuild_reports_a_list_pair_beside_a_supplied_response() -> None:
     """A retained list pair conflicts even when a supplied response exists."""
     index = _index(
