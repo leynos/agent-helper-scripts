@@ -96,6 +96,23 @@ def _frontmatter(content: str) -> tuple[dict[str, object], str]:
     return parsed, parts[2]
 
 
+def _without_fenced_blocks(markdown: str) -> str:
+    """Remove fenced blocks, matching each closing fence to its opener."""
+    kept: list[str] = []
+    fence: str | None = None
+    for line in markdown.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if fence is None:
+            match = re.match(r"(`{3,}|~{3,})", stripped)
+            if match:
+                fence = match.group(1)
+                continue
+            kept.append(line)
+        elif stripped.startswith(fence):
+            fence = None
+    return "".join(kept)
+
+
 def validate_skill_contract(skill: str, failure_modes: str, evidence: str) -> None:
     """Validate the review workflow's document contract.
 
@@ -145,9 +162,7 @@ def validate_skill_contract(skill: str, failure_modes: str, evidence: str) -> No
     for example in QUEUE_EXAMPLES:
         assert example in skill, f"the skill must document `{example}`"
 
-    unfenced = re.sub(
-        r"(?ms)^(?:```|~~~).*?^(?:```|~~~)\s*$", "", skill
-    )
+    unfenced = _without_fenced_blocks(skill)
     link_targets = re.findall(r"\]\(([^)]+)\)", unfenced)
     assert CI_WAIT_LINK in link_targets, (
         "the skill must link the CI wait to the canonical pr-babysitting "
@@ -376,13 +391,21 @@ def test_contract_rejects_missing_required_rule(rule: str) -> None:
         validate_skill_contract(skill, read(FAILURE_MODES_PATH), read(EVIDENCE_PATH))
 
 
-@pytest.mark.parametrize("fence", ["```", "~~~"])
-def test_contract_rejects_a_link_confined_to_a_fence(fence: str) -> None:
-    """A canonical link hidden in either fence form does not count."""
+@pytest.mark.parametrize(
+    "block",
+    [
+        "```text\n[CI wait]({link})\n```",
+        "~~~text\n[CI wait]({link})\n~~~",
+        "```text\n~~~\n[CI wait]({link})\n```",
+    ],
+    ids=("backticks", "tildes", "mixed"),
+)
+def test_contract_rejects_a_link_confined_to_a_fence(block: str) -> None:
+    """A canonical link hidden in any fence form does not count."""
     skill = read(SKILL_PATH).replace(
         f"]({CI_WAIT_LINK})", "](https://example.com)"
     )
-    skill += f"\n\n{fence}text\n[CI wait]({CI_WAIT_LINK})\n{fence}\n"
+    skill += "\n\n" + block.format(link=CI_WAIT_LINK) + "\n"
 
     with pytest.raises(AssertionError, match="link the CI wait"):
         validate_skill_contract(

@@ -579,8 +579,11 @@ class GhDouble:
                             {
                                 "number": int(self.assignment.pr_number),
                                 "base": {
-                                    "sha": self.run_base
-                                    or self.assignment.base_oid
+                                    "sha": (
+                                        self.assignment.base_oid
+                                        if self.run_base is None
+                                        else self.run_base
+                                    )
                                 },
                             }
                         ]

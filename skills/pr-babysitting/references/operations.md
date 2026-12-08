@@ -244,7 +244,9 @@ if [ "${watch_seconds:-0}" -gt 0 ]; then
   timeout "${watch_seconds}s" gh run watch RUN_ID --repo OWNER/REPO \
     --exit-status --interval 30
 fi
-gh run view RUN_ID --repo OWNER/REPO --attempt ATTEMPT --log-failed
+# Retrieve failed-step logs only through the scrutineer's gated step: it
+# requires no active shared backoff and a current completed non-success
+# attempt snapshot.
 ```
 
 If failed-step logs are unavailable, preserve that error and obtain the

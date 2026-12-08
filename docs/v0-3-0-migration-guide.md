@@ -300,11 +300,13 @@ without preview access, runtimes that cannot run the joined observer loop, and
 commit statuses the stream does not carry. A pull request with Actions checks
 and an uncovered commit status keeps the stream for the Actions checks and
 polls only that status; `gh run watch` remains the fallback for waits with no
-eligible stream coverage. Refresh the skills with `install-skills`, and refresh
-the provider-native Scrutineer definition through the downstream `agent_tools`
-role procedure described above; `install-skills` alone leaves an existing
-definition unchanged. No installer code, review-policy, or readiness-model
-change is required.
+eligible stream coverage. A status-only wait reads the PR rollup directly
+rather than starting `gh run watch`; the watcher remains for Actions runs.
+Refresh the skills with `install-skills`, and refresh the provider-native
+Scrutineer definition through the downstream `agent_tools` role procedure
+described above; `install-skills` alone leaves an existing definition
+unchanged. No installer code, review-policy, or readiness-model change is
+required.
 
 ## Repository scratch sidecars
 

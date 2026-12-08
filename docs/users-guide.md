@@ -1751,19 +1751,20 @@ runs when the deadline is reached. Only `status=completed` with
 states are preserved, and CLI, credential or API problems are reported as
 `infrastructure-error` rather than as a workflow failure. Every observed run
 and attempt contributes evidence to a private bundle under `/tmp`, alongside a
-root `summary.md`: `watch.bound` for every bounded call, with `run.json` and
-`watch.log` present when the watcher actually started and the snapshot read
-succeeded. A call deferred by backoff has a deferral marker and `watch.bound`
-but no new watcher output; that is distinct from a failed or missing capture,
-which is recorded explicitly. Failed-step logs (`failed.log`) are captured only
-for a run that reaches `status=completed` with a non-success `conclusion`; a
-run still pending at the deadline is reported with the evidence gathered so far
-and its last known status, treated as neither success nor failure, and it has
-no failure-log artefact. When capture does not apply, the bundle carries a short
-`failed-log.omitted` note recording the observed status and conclusion, so a
-missing failure log is never ambiguous. Missing, expired or inaccessible logs
-are reported explicitly, with the reason, rather than read as success.
-`scrutineer` never edits tracked files.
+root `summary.md`: `watch.bound` for every bounded call. `watch.log` is present
+when the watcher actually started; a new `run.json` is present only when the
+latest snapshot read succeeded, and a failed snapshot writes
+`run.snapshot.failed`. A call deferred by backoff has a deferral marker and
+`watch.bound` but no new watcher output; that is distinct from a failed or
+missing capture, which is recorded explicitly. Failed-step logs (`failed.log`)
+are captured only for a run that reaches `status=completed` with a non-success
+`conclusion`; a run still pending at the deadline is reported with the evidence
+gathered so far and its last known status, treated as neither success nor
+failure, and it has no failure-log artefact. When capture does not apply, the
+bundle carries a short `failed-log.omitted` note recording the observed status
+and conclusion, so a missing failure log is never ambiguous. Missing, expired
+or inaccessible logs are reported explicitly, with the reason, rather than read
+as success. `scrutineer` never edits tracked files.
 
 `journeyman` delivers one full approved ExecPlan, or one named plateau of it,
 end-to-end. It may delegate small, bounded, measurable, testable work items to

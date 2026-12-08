@@ -820,6 +820,21 @@ def test_verification_rejects_a_run_built_for_another_base(
     assert "run base older-base" in superseded
 
 
+def test_verification_rejects_a_run_without_a_bound_base(
+    tmp_path: Path,
+) -> None:
+    """A run with no run-bound base is rejected with a stated reason."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {"run_base": ""},
+        budget=10,
+        snippets=("candidate_state=",),
+    )
+
+    reason = (bundle / "verification.incomplete").read_text()
+    assert "no run-bound base" in reason
+
+
 def test_verification_run_base_rate_limit_is_incomplete(
     tmp_path: Path,
 ) -> None:

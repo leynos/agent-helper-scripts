@@ -1513,7 +1513,9 @@ starts no watcher and takes no snapshot, and a failed latest snapshot writes
 `run.snapshot.failed` so failure-log capture reads no stale status. A
 status-only wait writes `status-only.stop` with its outcome and
 `status-only.bound` with its read count, elapsed time, and end timestamp. Each
-refreshed commit-status view is retained as `status-check-<timestamp>.tsv`, and
+refreshed commit-status view is retained as
+`status-check-<watch-call-tag>-<timestamp>.tsv` for a watcher refresh and
+`status-check-status-only-<timestamp>.tsv` for status-only discovery, and
 `recheck.json` covers the attempt recheck before hand-off, with
 `attempt.superseded` written when the latest attempt differs from the one the
 evidence covers, or when a successful live base read confirms a different base.

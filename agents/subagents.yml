@@ -989,9 +989,40 @@ agent_tools_subagents:
           fi
         }
 
+        recover_rate_limit_if_due() {
+          recovery_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+          recovery_file="$recovery_dir/status-check.recovery-due"
+          [ -f "$recovery_file" ] || return 0
+          recovery_resource=$(cat "$recovery_file" 2>/dev/null || echo core)
+          recovery_seconds=${1:-5}
+          if [ "$recovery_seconds" -gt 5 ]; then recovery_seconds=5; fi
+          if [ "$recovery_seconds" -le 0 ]; then return 1; fi
+          recovery_host=${GH_HOST:-github.com}
+          case "${repo:-}" in
+            */*/*) recovery_host=${repo%%/*} ;;
+          esac
+          recovery_reset=$(timeout "${recovery_seconds}s" gh api rate_limit \
+            --hostname "$recovery_host" \
+            --jq ".resources.${recovery_resource}.reset" 2>/dev/null) \
+            || recovery_reset=""
+          rm -f "$recovery_file"
+          if [ -n "$recovery_reset" ] && [ "$recovery_reset" -gt 0 ]; then
+            printf '%s\n' "$recovery_reset" \
+              > "$recovery_dir/status-check.backoff"
+            printf 'backoff until %s\n' "$recovery_reset" \
+              > "$recovery_dir/status-check.deferred"
+            return 1
+          fi
+          : > "$recovery_dir/status-check.blocked"
+          printf 'blocked: no usable reset after recovery\n' \
+            > "$recovery_dir/status-check.deferred"
+          return 1
+        }
+
         status_gate_active() {
           status_gate_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-          if [ -f "$status_gate_dir/status-check.blocked" ]; then
+          if [ -f "$status_gate_dir/status-check.blocked" ] \
+            || [ -f "$status_gate_dir/status-check.recovery-due" ]; then
             return 0
           fi
           status_gate_backoff=$(cat \
@@ -1028,7 +1059,8 @@ agent_tools_subagents:
             if [ "$rate_deadline" -gt 0 ]; then
               rate_remaining=$(( rate_deadline - now ))
               if [ "$rate_remaining" -le 0 ]; then
-                : > "$status_state_dir/status-check.recovery-due"
+                printf '%s\n' "$rate_resource" \
+                  > "$status_state_dir/status-check.recovery-due"
                 printf 'recovery due in a new call\n' \
                   > "$status_state_dir/status-check.deferred"
                 return 0
@@ -1256,6 +1288,9 @@ agent_tools_subagents:
             | jq -r '.headRefOid // ""' 2>/dev/null) || live_head_check=""
           live_base_check=$(printf '%s' "$live_json" \
             | jq -r '.baseRefOid // ""' 2>/dev/null) || live_base_check=""
+          if [ -z "$live_head_check" ] || [ -z "$live_base_check" ]; then
+            return 2
+          fi
           [ "$live_head_check" = "$expected_head" ] \
             && [ "$live_base_check" = "$expected_base" ]
         }
@@ -1371,6 +1406,8 @@ agent_tools_subagents:
         if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi
         call_deadline=$(( call_start + call_seconds ))
         active_deadline=$call_deadline
+        recover_rate_limit_if_due \
+          "$(( call_deadline - $(now_epoch) ))" || :
         if [ "$call_seconds" -gt 0 ]; then
           status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
           stream_paused=0
@@ -1388,7 +1425,7 @@ agent_tools_subagents:
             if [ "$pr_url_status" -ne 0 ]; then
               if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
                 "$bundle_dir/stream-url.stderr" 2>/dev/null; then
-                record_rate_limit "$bundle_dir/stream-url.stderr"
+                record_rate_limit "$bundle_dir/stream-url.stderr" graphql
                 stream_paused=1
               fi
               pr_url=""
@@ -1542,7 +1579,7 @@ agent_tools_subagents:
 
         persist_rate_limit_after_read() {
           if [ "$view_rate_limited" -eq 1 ]; then
-            record_rate_limit "$view_rate_stderr"
+            record_rate_limit "$view_rate_stderr" graphql
           fi
           if [ "$checks_rate_limited" -eq 1 ]; then
             record_rate_limit "$checks_rate_stderr"
@@ -1694,9 +1731,9 @@ agent_tools_subagents:
             if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
               live_seconds=$reconcile_timeout_seconds
             fi
+            live_result=0
             live_candidate_matches "$live_seconds" \
-              "$call_dir/confirm-live.stderr"
-            live_result=$?
+              "$call_dir/confirm-live.stderr" || live_result=$?
             if [ "$live_result" -eq 1 ]; then
               stop_reason=superseded
               return 1
@@ -1751,7 +1788,7 @@ agent_tools_subagents:
                 'rate limit|HTTP 403|HTTP 429' \
                 && ! printf '%s\n' "$new_notices" | grep -qiE \
                   'event streams|preview access|enablement|feature is not enabled'; then
-                record_rate_limit "$stderr_log"
+                record_rate_limit "$stderr_log" graphql
               fi
               case "$new_notices" in
                 *"Listening for events"*)
@@ -1791,7 +1828,7 @@ agent_tools_subagents:
             "$stderr_log" 2>/dev/null \
             && ! grep -qiE 'event streams|preview access|enablement|feature is not enabled' \
               "$stderr_log" 2>/dev/null; then
-            record_rate_limit "$stderr_log"
+            record_rate_limit "$stderr_log" graphql
           fi
           if ! status_gate_active \
             && { [ "$stop_reason" = none ] || [ "$stop_reason" = terminal ]; } \
@@ -1892,7 +1929,7 @@ agent_tools_subagents:
             || pr_status=$?
           if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
             "$bundle_dir/pr-view.stderr" 2>/dev/null; then
-            record_rate_limit "$bundle_dir/pr-view.stderr"
+            record_rate_limit "$bundle_dir/pr-view.stderr" graphql
             checks_status=125
             : > "$bundle_dir/pr-checks.tsv"
           else
@@ -1939,6 +1976,8 @@ agent_tools_subagents:
         if [ "$status_only_seconds" -gt 1800 ]; then status_only_seconds=1800; fi
         status_only_deadline=$(( status_only_start + status_only_seconds ))
         active_deadline=$status_only_deadline
+        recover_rate_limit_if_due \
+          "$(( status_only_deadline - $(now_epoch) ))" || :
         status_only_reads=0
         last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
         while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
@@ -1990,7 +2029,7 @@ agent_tools_subagents:
             : > "$status_due_file"
             if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$status_stderr" 2>/dev/null; then
-              record_rate_limit "$status_stderr"
+              record_rate_limit "$status_stderr" graphql
               if [ -f "$status_blocked_file" ]; then
                 status_only_stop=blocked
                 break
@@ -2119,9 +2158,11 @@ agent_tools_subagents:
                     if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
                       live_seconds=$reconcile_timeout_seconds
                     fi
+                    live_result=0
                     live_candidate_matches "$live_seconds" \
-                      "$bundle_dir/status-check-status-only-new-runs.stderr"
-                    case $? in
+                      "$bundle_dir/status-check-status-only-new-runs.stderr" \
+                      || live_result=$?
+                    case "$live_result" in
                       0)
                         cat "$bundle_dir/status-only.new-runs" \
                           >> "$bundle_dir/candidate-runs.txt"
@@ -2176,7 +2217,8 @@ agent_tools_subagents:
                       "$bundle_dir/status-check-status-only-confirm.stderr" \
                       2>/dev/null; then
                     record_rate_limit \
-                      "$bundle_dir/status-check-status-only-confirm.stderr"
+                      "$bundle_dir/status-check-status-only-confirm.stderr" \
+                      graphql
                     if [ -f "$status_blocked_file" ]; then
                       status_only_stop=blocked
                       break
@@ -2259,9 +2301,11 @@ agent_tools_subagents:
                 if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
                   live_seconds=$reconcile_timeout_seconds
                 fi
+                live_result=0
                 live_candidate_matches "$live_seconds" \
-                  "$bundle_dir/status-check-status-only-live.stderr"
-                case $? in
+                  "$bundle_dir/status-check-status-only-live.stderr" \
+                  || live_result=$?
+                case "$live_result" in
                   1)
                     printf 'superseded: live identity changed\n' \
                       > "$bundle_dir/attempt.superseded"
@@ -2430,7 +2474,7 @@ agent_tools_subagents:
             if [ "$base_status" -ne 0 ] \
               && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
                 "$bundle_dir/verification-base.stderr" 2>/dev/null; then
-              record_rate_limit "$bundle_dir/verification-base.stderr"
+              record_rate_limit "$bundle_dir/verification-base.stderr" graphql
             fi
             base_oid=$(printf '%s' "$base_json" \
               | jq -r '.baseRefOid // ""' 2>/dev/null) || base_oid=""
@@ -2471,10 +2515,14 @@ agent_tools_subagents:
                 "$bundle_dir/run-base.stderr" 2>/dev/null; then
               record_rate_limit "$bundle_dir/run-base.stderr"
             fi
-            if [ "$run_base_status" -ne 0 ] || [ -z "$run_base" ]; then
+            if [ "$run_base_status" -ne 0 ]; then
               candidate_state=base-unverified
-              printf 'run base read incomplete: exit=%s\n' \
+              printf 'run base read failed: exit=%s\n' \
                 "$run_base_status" \
+                > "$bundle_dir/verification.incomplete"
+            elif [ -z "$run_base" ]; then
+              candidate_state=base-unverified
+              printf 'no run-bound base for the assigned PR; rejecting\n' \
                 > "$bundle_dir/verification.incomplete"
             elif [ "$run_base" != "$expected_base" ]; then
               candidate_state=base-mismatch
@@ -2522,6 +2570,8 @@ agent_tools_subagents:
         fi
         call_deadline=$(( fallback_start + call_seconds ))
         active_deadline=$call_deadline
+        recover_rate_limit_if_due \
+          "$(( call_deadline - $(now_epoch) ))" || :
         watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
         call_tag=$(basename "$watch_call")
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
@@ -2808,7 +2858,7 @@ agent_tools_subagents:
             if [ "$recheck_base_status" -ne 0 ] \
               && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
                 "$bundle_dir/recheck-base.stderr" 2>/dev/null; then
-              record_rate_limit "$bundle_dir/recheck-base.stderr"
+              record_rate_limit "$bundle_dir/recheck-base.stderr" graphql
             fi
             recheck_head=$(printf '%s' "$recheck_base_json" \
               | jq -r '.headRefOid // ""' 2>/dev/null) || recheck_head=""
