@@ -974,7 +974,8 @@ def test_status_only_provider_pending_run_keeps_the_wait_open(
         ),
     )
 
-    assert (bundle / "status-only.stop").read_text().strip() != "terminal"
+    stop = (bundle / "status-only.stop").read_text().strip()
+    assert stop == "deadline", stop
 
 
 @pytest.mark.parametrize(

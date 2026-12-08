@@ -108,8 +108,14 @@ def _without_fenced_blocks(markdown: str) -> str:
                 fence = match.group(1)
                 continue
             kept.append(line)
-        elif stripped.startswith(fence):
-            fence = None
+        else:
+            match = re.match(r"(`{3,}|~{3,})[ \t]*$", stripped)
+            if (
+                match
+                and match.group(1)[0] == fence[0]
+                and len(match.group(1)) >= len(fence)
+            ):
+                fence = None
     return "".join(kept)
 
 
@@ -397,8 +403,9 @@ def test_contract_rejects_missing_required_rule(rule: str) -> None:
         "```text\n[CI wait]({link})\n```",
         "~~~text\n[CI wait]({link})\n~~~",
         "```text\n~~~\n[CI wait]({link})\n```",
+        "~~~text\n~~~not-a-close\n[CI wait]({link})\n~~~",
     ],
-    ids=("backticks", "tildes", "mixed"),
+    ids=("backticks", "tildes", "mixed", "not-a-close"),
 )
 def test_contract_rejects_a_link_confined_to_a_fence(block: str) -> None:
     """A canonical link hidden in any fence form does not count."""

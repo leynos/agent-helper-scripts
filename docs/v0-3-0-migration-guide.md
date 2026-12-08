@@ -305,8 +305,9 @@ rather than starting `gh run watch`; the watcher remains for Actions runs.
 Refresh the skills with `install-skills`, and refresh the provider-native
 Scrutineer definition through the downstream `agent_tools` role procedure
 described above; `install-skills` alone leaves an existing definition
-unchanged. No installer code, review-policy, or readiness-model change is
-required.
+unchanged. No installer code or review-policy change is required. The readiness
+model was re-checked against `PRR-DELIV-01` for the revised waiting section and
+`make model-check` passes, so no model change is needed.
 
 ## Repository scratch sidecars
 

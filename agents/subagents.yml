@@ -1089,17 +1089,24 @@ agent_tools_subagents:
             case "${repo:-}" in
               */*/*) rate_host=${repo%%/*} ;;
             esac
-            rate_api_reset=$(timeout "${rate_probe_timeout}s" gh api rate_limit \
-              --hostname "$rate_host" \
-              --jq ".resources.${rate_resource}.reset" 2>/dev/null) \
-              || rate_api_reset=""
-            if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt 0 ]; then
+            rate_api_state=$(timeout "${rate_probe_timeout}s" \
+              gh api rate_limit --hostname "$rate_host" \
+              --jq ".resources.${rate_resource} | \"\(.remaining) \(.reset)\"" \
+              2>/dev/null) || rate_api_state=""
+            rate_api_remaining=${rate_api_state%% *}
+            rate_api_reset=${rate_api_state##* }
+            if [ -n "$rate_api_state" ] \
+              && [ "$rate_api_remaining" -eq 0 ] 2>/dev/null \
+              && [ "$rate_api_reset" -gt 0 ]; then
               rate_backoff=$rate_api_reset
               rate_had_reset=1
               secondary_floor=$(( now + 60 ))
               if [ "$secondary_floor" -gt "$rate_backoff" ]; then
                 rate_backoff=$secondary_floor
               fi
+            elif [ -n "$rate_api_state" ] \
+              && [ "$rate_api_remaining" -gt 0 ] 2>/dev/null; then
+              rate_backoff=$(( now + 60 ))
             fi
           fi
           if [ -z "$rate_retry_after" ] && [ "$rate_had_reset" -eq 1 ]; then
@@ -1327,6 +1334,10 @@ agent_tools_subagents:
 
         provider_snapshot() {
           # Command step: read one complete provider rollup for this checkpoint.
+          if status_gate_active; then
+            provider_incomplete=1
+            return 1
+          fi
           provider_snapshot_dir=$1
           provider_snapshot_deadline=$2
           provider_fetch_result=0
@@ -1717,7 +1728,8 @@ agent_tools_subagents:
             "$call_dir/reconcile-$latest.json") || live_head=""
           live_base=$(jq -r '.baseRefOid // ""' \
             "$call_dir/reconcile-$latest.json") || live_base=""
-          if expected_checks_need_provider "$call_expected_checks"; then
+          if [ "$reconcile_result" = ok ] \
+            && expected_checks_need_provider "$call_expected_checks"; then
             provider_snapshot "$call_dir" "${call_deadline:-0}" || :
           fi
           checks_gate=0
@@ -2790,7 +2802,7 @@ agent_tools_subagents:
             > "$watch_call/watch.log" 2>&1 || watch_status=$?
         fi
         if [ "$watch_status" -ne 0 ] \
-          && grep -qiE 'HTTP 403|HTTP 429|rate limit exceeded' \
+          && grep -qiE 'HTTP 429|rate limit exceeded' \
             "$watch_call/watch.log" 2>/dev/null; then
           record_rate_limit "$watch_call/watch.log"
         fi
