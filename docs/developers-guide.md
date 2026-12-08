@@ -1512,6 +1512,61 @@ Weave is an optional local developer tool, not a repository-wide dependency
 this project adopts; this branch only ships a skill that documents it, so
 adopting Weave repository-wide would need its own ADR.
 
+### Weave is a tool, not an autopilot
+
+The skill opens with a non-negotiable section: a clean Weave merge is not
+evidence of a correct merge, and every Weave-resolved merge, rebase, or
+cherry-pick must pass the repository's full commit gate before it is committed,
+continued, or pushed. The same section requires the resolved diff to be
+reviewed with particular scrutiny for non-code content and for constants and
+literals, using the procedure in "Scrutinize non-code content and constants".
+The ordering is operational: merges and cherry-picks run with `--no-commit` so
+the staged result is reviewed and gated before it is recorded, a rebase replays
+on a detached `HEAD` with the full gate and a review stop after every replayed
+commit as its `--exec` step (untrusted changes run the same procedure in an
+isolated, credential-free checkout, and unattended work needs an exclusively
+owned linked worktree) and moves the branch with a compare-and-swap
+`git update-ref` only after a ledger shows every replayed commit passed the
+gate and reached its review stop (the skill's "Gate a rebase before the branch
+moves" procedure, executed by `tests/test_weave_gated_rebase.py`), and
+executable gate steps for untrusted changes run in an isolated, credential-free
+checkout. The review helper `changed_lines` is extracted from `SKILL.md` and
+executed by `tests/test_weave_review_commands.py`; the scrutiny section's
+completed-rebase comparison, staged-merge `--cached` comparison, and non-code
+and literal enumeration are executed by
+`tests/test_weave_scrutiny_commands.py`; all three test modules share
+`tests/weave_review_support.py`. Hypothesis properties in the review and
+gated-rebase modules cover the `changed_lines` shift, order, and file-identity
+invariants and the branch-move invariant over generated replay chains. The
+staged-content gate runs in a throwaway linked worktree on a temporary commit
+of the index, and `tests/test_weave_review_commands.py` checks that it sees the
+clean-filtered staged bytes while leaving unstaged edits and the index
+untouched, and that a gate which rewrites a tracked file fails with its change
+kept as a patch. Every replay stops, not only one whose `changed_lines` output
+differs from its source commit, because a match cannot place an edit inside a
+long run of identical lines; the stop prints the replay's hunks with their line
+numbers for that read, and every rebase example in the skill carries the same
+review step with `--no-reschedule-failed-exec`, so a configured rescheduling
+cannot rerun a stop forever, and `--no-update-refs`, so `rebase.updateRefs`
+cannot move the branch before the compare-and-swap finish. Each rebase replays
+exactly `BRANCH_BASE..OLD_HEAD` with `--onto`, the review step takes each
+replay's source from the last `pick` in Git's done list rather than from a
+position, so a skipped or dropped commit cannot shift the pairing, and the step
+quotes the review script's path with `printf %q`.
+`test_every_rebase_example_runs_the_gated_procedure` scans every Bash block in
+the skill, its references, and this guide, and fails on any `git rebase` that
+lacks the review step, `--no-update-refs`, or the
+`--onto "$TARGET" "$BRANCH_BASE"` boundary, unless a preceding
+`# replay-boundary exception:` comment states why. Git runs each `--exec` step
+through `/bin/sh`, and where that is dash, as on the Ubuntu CI runner, exported
+bash functions are dropped, so the review script embeds the helper's definition
+instead of relying on `export -f`. The gated-rebase tests therefore run from a
+minimal environment holding only `PATH`, `HOME`, and fixed Git identity and
+configuration, with a `bash` shim first on `PATH` that discards `BASH_FUNC_*`
+variables; a step that leans on the caller's shell fails locally as it does in
+CI, even where `/bin/sh` is bash. The skill tests assert these requirements, so
+reword them only with the tests.
+
 ### Read-only primary checkout
 
 Unattended merge and rebase work belongs in a linked worktree. The primary
@@ -1543,7 +1598,7 @@ below exists.
 
 ### Estate baseline and driver override
 
-The skill assumes the `dev-env-rocky` deployment that pins Weave to `v0.5.1`
+The skill assumes the `dev-env-rocky` deployment that pins Weave to `v0.7.1`
 and separates registration from attribute-based activation: the driver is
 registered globally as
 `WEAVE_EVENT=1 '<home>/.cargo/bin/weave-driver' %O %A %B %L %P`, and
@@ -1612,7 +1667,7 @@ attributes select. On a managed host, opt in through attributes alone, or
 verify the effective command with
 `git config --show-origin --get merge.weave.driver` and require it to keep
 `WEAVE_EVENT=1` and the quoted absolute path; reverse an unexpected local setup
-with `weave unsetup`.
+with `weave setup --off`.
 
 ### Driver contract
 
@@ -1620,20 +1675,25 @@ Upstream setup records `weave-driver %O %A %B %L %P` and Git runs it once per
 selected path. Exit `0` means Weave wrote a clean result to `%A`; exit `1`
 means Weave wrote a partially merged result with conflict markers to `%A` and
 Git leaves the path unmerged; exit `2` is an invocation, input, or output
-failure and is not a semantic conflict. Weave 0.5.x adds two stable stderr
-prefixes, `weave-warning:` and `weave-event:`, and a conflicted file gains a
-`refused_by:` marker comment plus a trailing `weave explain` hint. The 0.3.x
-`WEAVE_TIMEOUT` watchdog no longer exists in 0.5.x, and lifetime statistics need
-`WEAVE_STATS=1`; the skill must not present either as current default
-behaviour.
+failure and is not a semantic conflict. Weave 0.5.x and later emit two stable
+stderr prefixes, `weave-warning:` and `weave-event:`, and a conflicted file
+gains a `refused_by:` marker comment plus a `weave explain` hint that, since
+0.6.0, rides on the first closing marker line. A file settled by a
+deterministic rule reports `weave: <path> settled by rule: ...`. The 0.3.x
+`WEAVE_TIMEOUT` watchdog no longer exists, and lifetime statistics need
+`WEAVE_STATS=1`; the skill must not present either as current default behaviour.
 
 ### `weave check` scope
 
-Working-tree `weave check` in 0.5.1 finds a three-way scope only when
-`MERGE_HEAD` exists or `HEAD` is a merge commit. A rebase stop or a completed
-rebase makes it print `NOTHING WAS CHECKED` and exit `0`. The skill wraps the
-command so that sentence becomes a stop rather than a pass, and the tests
-exercise the wrapper against a stubbed transcript because CI has no Weave.
+Working-tree `weave check` finds a three-way scope during a merge, rebase,
+cherry-pick, or revert stop, or when `HEAD` is a merge commit (0.5.1 covered
+only merges). A completed rebase, or a `--exec` step, has no scope and makes it
+print `NOTHING WAS CHECKED` and exit `0`; exit `2` means it could not verify.
+Git can leave a stale `REBASE_HEAD` after a conflicted rebase completes, which
+makes it print `NOTHING WAS VERIFIED` over zero files, also with exit `0`. The
+skill wraps the command so that sentence becomes a stop rather than a pass, and
+the tests exercise the wrapper against a stubbed transcript because CI has no
+Weave.
 
 ### Validation is mandatory, not optional
 
