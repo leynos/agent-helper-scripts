@@ -599,6 +599,22 @@ def merge_findings(
     return tuple(merged), tuple(conflicts)
 
 
+def _retained_confirmation_differs(finding: Finding) -> bool:
+    """Return whether retained evidence names a pair the row does not carry."""
+    if (
+        finding.github_confirmation or finding.github_confirmed_candidate
+    ) and (
+        finding.github_confirmation != finding.confirmation
+        or finding.github_confirmed_candidate != finding.confirmed_candidate
+    ):
+        return True
+    return any(
+        pair.url != finding.confirmation
+        or pair.candidate != finding.confirmed_candidate
+        for pair in finding.github_confirmations
+    )
+
+
 def confirmation_state(finding: Finding, candidate: Candidate) -> str:
     """Return the confirmation state for the candidate being assessed.
 
@@ -615,26 +631,18 @@ def confirmation_state(finding: Finding, candidate: Candidate) -> str:
     str
         ``confirmed`` only for the candidate pair the confirmation covered;
         ``stale`` when it covered another pair; otherwise the recorded
-        ``pending`` or ``unavailable`` state.
+        ``pending`` or ``unavailable`` state, or ``conflicted`` when retained
+        evidence disagrees with what the row records.
     """
     if finding.conflicted:
         return CONFLICTED
     state = _confirmation_state_text(finding.confirmation)
+    if state == PENDING:
+        return PENDING
+    if _retained_confirmation_differs(finding):
+        return CONFLICTED
     if state is not None:
         return state
-    if (
-        finding.github_confirmation or finding.github_confirmed_candidate
-    ) and (
-        finding.github_confirmation != finding.confirmation
-        or finding.github_confirmed_candidate != finding.confirmed_candidate
-    ):
-        return CONFLICTED
-    if any(
-        pair.url != finding.confirmation
-        or pair.candidate != finding.confirmed_candidate
-        for pair in finding.github_confirmations
-    ):
-        return CONFLICTED
     if _RESPONSE_URL.fullmatch(finding.confirmation) is None:
         return UNAVAILABLE
     if finding.confirmed_candidate is None:

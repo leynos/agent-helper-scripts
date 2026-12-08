@@ -249,6 +249,25 @@ def test_confirmation_state_rejects_a_differing_retained_pair() -> None:
     )
 
 
+def test_unavailable_state_with_retained_evidence_reports_conflicted() -> None:
+    """Direct confirmation reports retained evidence beside unavailable."""
+    finding = review_index.Finding(
+        SOURCE,
+        confirmation=review_index.UNAVAILABLE,
+        github_confirmations=(
+            review_index.ConfirmationPair(
+                CONFIRMATION, review_index.Candidate(BASE, HEAD)
+            ),
+        ),
+    )
+    assert (
+        review_index.confirmation_state(
+            finding, review_index.Candidate(BASE, HEAD)
+        )
+        == review_index.CONFLICTED
+    )
+
+
 def test_confirmation_state_accepts_an_exact_retained_pair() -> None:
     """A lone retained pair matching the published pair may confirm."""
     finding = review_index.Finding(
