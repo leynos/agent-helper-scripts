@@ -202,7 +202,7 @@ case "$1 $2" in
         printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":true,"endCursor":"cursor-1"},"nodes":[{"__typename":"CheckRun","name":"Lint","status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\n'
       fi
     elif [ "${FAKE_PROVIDER_MISSING_CURSOR:-0}" = 1 ]; then
-      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":true},"nodes":[{"__typename":"CheckRun","name":"Build","status":"IN_PROGRESS","checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\n'
+      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":true},"nodes":[{"__typename":"CheckRun","name":"Build","status":"COMPLETED","conclusion":"SUCCESS","checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\n'
     elif [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
       printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"Build","state":"SUCCESS","creator":{"login":"app-b"}}]}}}}}}\n'
     elif [ "${FAKE_PROVIDER_NO_TARGET:-0}" = 1 ]; then

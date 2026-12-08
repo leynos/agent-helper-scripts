@@ -116,10 +116,11 @@ def test_terminal_requires_every_expected_check_and_no_pending_entry(
 
     should_terminal = not pending and all(name == "alpha" for name in expected)
     assert outcome.completed.returncode == 0, outcome.completed.stderr
+    stop = _stop_reason(bundle)
     if should_terminal:
-        assert _stop_reason(bundle) == "terminal"
+        assert stop == "terminal", (pending, expected, stop)
     else:
-        assert _stop_reason(bundle) != "terminal"
+        assert stop != "terminal", (pending, expected, stop)
 
 
 @given(head_change=st.booleans(), base_change=st.booleans())
@@ -143,10 +144,11 @@ def test_candidate_movement_is_superseded_never_terminal(
     outcome = _run_observer(case, options)
 
     assert outcome.completed.returncode == 0, outcome.completed.stderr
+    stop = _stop_reason(bundle)
     if head_change or base_change:
-        assert _stop_reason(bundle) == "superseded"
+        assert stop == "superseded", (head_change, base_change, stop)
     else:
-        assert _stop_reason(bundle) == "terminal"
+        assert stop == "terminal", (head_change, base_change, stop)
 
 
 @given(expected=st.sampled_from([(), ("alpha",), ("beta",)]))
@@ -170,7 +172,7 @@ def test_a_pending_entry_never_produces_terminal(
     outcome = _run_observer(case, options)
 
     assert outcome.completed.returncode == 0, outcome.completed.stderr
-    assert _stop_reason(bundle) != "terminal"
+    assert _stop_reason(bundle) != "terminal", expected
 
 
 @given(
@@ -209,8 +211,8 @@ def test_failed_reads_never_produce_a_verdict(
         assert "pr view" in invocations
     assert outcome.completed.returncode == 0, outcome.completed.stderr
     stop = _stop_reason(bundle)
-    assert stop == expected_stop
-    assert stop not in {"terminal", "superseded"}
+    assert stop == expected_stop, (failure, stop)
+    assert stop not in {"terminal", "superseded"}, (failure, stop)
 
 
 @given(blocked=st.booleans())
@@ -236,7 +238,7 @@ def test_an_active_gate_makes_no_github_request(
     outcome = _run_observer(case, options)
 
     assert outcome.completed.returncode == 0, outcome.completed.stderr
-    assert _stop_reason(bundle) == "backoff"
+    assert _stop_reason(bundle) == "backoff", blocked
     assert not (case / "invocations.log").exists(), (
         "an active shared gate must suppress every gh request"
     )

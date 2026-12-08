@@ -286,8 +286,8 @@ class GhDouble:
         self.watcher_marker = settings.watcher_marker
         self.event_marker = settings.event_marker
         self.violations: list[str] = []
-        self.invocations: list[list[str]] = []
-        self.invocation_times: list[float] = []
+        self._records: list[tuple[list[str], float]] = []
+        self._record_lock = threading.Lock()
         self._cursors: dict[str, int] = {}
 
     # -- validation -------------------------------------------------------- #
@@ -424,51 +424,57 @@ class GhDouble:
         )
 
     def _handle_pr(self, args: Sequence[str]) -> tuple[str, str, int]:
-        """Answer ``gh pr view`` with the PR identity and ``gh pr checks`` with the table."""
+        """Validate a PR command and dispatch to its view or checks handler."""
         self._check_repo(args)
         self._check_positional(args, self.assignment.pr_number, "PR number")
         if args[1] == "view":
-            self._check_flags(args, ["--json"])
-            if _flag_value(args, "--jq") == ".url":
-                return (f"{self._pr_url()}\n", "", 0)
-            self.pr_view_count += 1
-            view_exit = self._next_view_exit()
-            if view_exit != 0:
-                return ("", self.pr_view_stderr, view_exit)
-            if self.pr_view_delay:
-                time.sleep(self.pr_view_delay)
-            if self.pr_view_rate_limit_after is not None \
-                and self.pr_view_count > self.pr_view_rate_limit_after:
-                return (
-                    "",
-                    "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
-                    1,
-                )
-            rollup = list(self._next_status_rollup())
-            if self.handshake_after_pending and any(
-                entry.get("status") == "IN_PROGRESS"
-                or entry.get("state") in {"PENDING", "EXPECTED"}
-                for entry in rollup
-            ):
-                self.pending_served.set()
-            payload = {
-                "number": int(self.assignment.pr_number),
-                "headRefOid": self._next_view_head(),
-                "baseRefName": self.assignment.base_ref,
-                "baseRefOid": self.pr_view_base or self.assignment.base_oid,
-                "url": self._pr_url(),
-                "statusCheckRollup": rollup,
-            }
-            if self.pr_view_omit_base_after is not None \
-                and self.pr_view_count > self.pr_view_omit_base_after:
-                payload.pop("baseRefOid")
-            requested = (_flag_value(args, "--json") or "").split(",")
-            payload = {
-                key: value for key, value in payload.items() if key in requested
-            }
-            return (json.dumps(payload), "", 0)
-        # `gh pr checks` exits nonzero whenever a check is failing or pending;
-        # the procedure must not gate its parse on that.
+            return self._handle_pr_view(args)
+        return self._handle_pr_checks(args)
+
+    def _handle_pr_view(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer ``gh pr view`` with the requested PR fields."""
+        self._check_flags(args, ["--json"])
+        if _flag_value(args, "--jq") == ".url":
+            return (f"{self._pr_url()}\n", "", 0)
+        self.pr_view_count += 1
+        view_exit = self._next_view_exit()
+        if view_exit != 0:
+            return ("", self.pr_view_stderr, view_exit)
+        if self.pr_view_delay:
+            time.sleep(self.pr_view_delay)
+        if self.pr_view_rate_limit_after is not None \
+            and self.pr_view_count > self.pr_view_rate_limit_after:
+            return (
+                "",
+                "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
+                1,
+            )
+        rollup = list(self._next_status_rollup())
+        if self.handshake_after_pending and any(
+            entry.get("status") == "IN_PROGRESS"
+            or entry.get("state") in {"PENDING", "EXPECTED"}
+            for entry in rollup
+        ):
+            self.pending_served.set()
+        payload = {
+            "number": int(self.assignment.pr_number),
+            "headRefOid": self._next_view_head(),
+            "baseRefName": self.assignment.base_ref,
+            "baseRefOid": self.pr_view_base or self.assignment.base_oid,
+            "url": self._pr_url(),
+            "statusCheckRollup": rollup,
+        }
+        if self.pr_view_omit_base_after is not None \
+            and self.pr_view_count > self.pr_view_omit_base_after:
+            payload.pop("baseRefOid")
+        requested = (_flag_value(args, "--json") or "").split(",")
+        payload = {
+            key: value for key, value in payload.items() if key in requested
+        }
+        return (json.dumps(payload), "", 0)
+
+    def _handle_pr_checks(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer ``gh pr checks`` with the recorded table."""
         if self.pr_checks_delay:
             time.sleep(self.pr_checks_delay)
         output = (
@@ -552,6 +558,14 @@ class GhDouble:
             reset = self.rate_limit_reset or 0
             return (f"{reset}\n", "", 0)
         if path.startswith("repos/") and "/actions/runs/" in path:
+            expected_prefix = (
+                f"repos/{self.assignment.repo}/actions/runs/"
+                f"{self.assignment.run_id}"
+            )
+            self._require(
+                path == expected_prefix,
+                f"run path must be {expected_prefix!r}, got {path!r}",
+            )
             if self.run_base_rate_limit:
                 return (
                     "",
@@ -575,6 +589,22 @@ class GhDouble:
                 0,
             )
         if path == "graphql":
+            fields = {}
+            for index, arg in enumerate(args):
+                if arg == "-f" and index + 1 < len(args):
+                    key, _, value = args[index + 1].partition("=")
+                    fields[key] = value
+            repo_path = self.assignment.repo
+            if repo_path.count("/") == 2:
+                repo_path = repo_path.split("/", 1)[1]
+            owner, _, name = repo_path.partition("/")
+            self._require(
+                fields.get("owner") == owner
+                and fields.get("name") == name
+                and fields.get("oid") == self.assignment.expected_sha,
+                f"GraphQL inputs must address {owner}/{name}"
+                f"@{self.assignment.expected_sha}, got {fields}",
+            )
             self.graphql_calls += 1
             if self.graphql_calls in self.graphql_rate_limit_calls:
                 return (
@@ -643,8 +673,8 @@ class GhDouble:
         def handle(invocation: Invocation) -> tuple[str, str, int]:
             """Record the call and route it to the matching ``gh`` handler."""
             args = list(invocation.args)
-            self.invocations.append(args)
-            self.invocation_times.append(time.time())
+            with self._record_lock:
+                self._records.append((args, time.time()))
             match args[:2]:
                 case ["pr", "view"] | ["pr", "checks"]:
                     return self._handle_pr(args)
@@ -664,19 +694,31 @@ class GhDouble:
 
         return handle
 
+    @property
+    def invocations(self) -> list[list[str]]:
+        """Return recorded argument lists in call order."""
+        with self._record_lock:
+            return [args for args, _ in self._records]
+
     def calls(self, *prefix: str) -> list[list[str]]:
         """Return recorded invocations whose leading arguments match."""
         width = len(prefix)
-        return [args for args in self.invocations if tuple(args[:width]) == prefix]
+        with self._record_lock:
+            return [
+                args
+                for args, _ in self._records
+                if tuple(args[:width]) == prefix
+            ]
 
     def call_times(self, *prefix: str) -> list[float]:
         """Return wall-clock start times for matching invocations."""
         width = len(prefix)
-        return [
-            when
-            for args, when in zip(self.invocations, self.invocation_times)
-            if tuple(args[:width]) == prefix
-        ]
+        with self._record_lock:
+            return [
+                when
+                for args, when in self._records
+                if tuple(args[:width]) == prefix
+            ]
 
 
 # Real `--log-failed` output is tab separated as `job\tstep\ttimestamp message`,

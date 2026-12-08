@@ -1023,11 +1023,25 @@ agent_tools_subagents:
             fi
           fi
           if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
+            rate_deadline=${3:-${call_deadline:-${status_only_deadline:-0}}}
+            rate_probe_timeout=5
+            if [ "$rate_deadline" -gt 0 ]; then
+              rate_remaining=$(( rate_deadline - now ))
+              if [ "$rate_remaining" -le 0 ]; then
+                : > "$status_state_dir/status-check.blocked"
+                printf 'blocked: rate-limit recovery needs a new call\n' \
+                  > "$status_state_dir/status-check.deferred"
+                return 0
+              fi
+              if [ "$rate_remaining" -lt "$rate_probe_timeout" ]; then
+                rate_probe_timeout=$rate_remaining
+              fi
+            fi
             rate_host=${GH_HOST:-github.com}
             case "${repo:-}" in
               */*/*) rate_host=${repo%%/*} ;;
             esac
-            rate_api_reset=$(timeout 5s gh api rate_limit \
+            rate_api_reset=$(timeout "${rate_probe_timeout}s" gh api rate_limit \
               --hostname "$rate_host" \
               --jq ".resources.${rate_resource}.reset" 2>/dev/null) \
               || rate_api_reset=""
@@ -1062,7 +1076,7 @@ agent_tools_subagents:
           provider_repo=$1
           provider_oid=$2
           provider_deadline=$3
-          provider_state_dir=${call_dir:-$bundle_dir}
+          provider_state_dir=$4
           provider_host=${GH_HOST:-github.com}
           provider_repo_path=$provider_repo
           case "$provider_repo" in
@@ -1091,31 +1105,49 @@ agent_tools_subagents:
               return 1
             fi
             if [ -n "$provider_cursor" ]; then
-              provider_page_json=$(timeout "${provider_seconds}s" gh api graphql \
-                --hostname "$provider_host" \
+              provider_page_raw=$(timeout "${provider_seconds}s" gh api graphql \
+                --include --hostname "$provider_host" \
                 -f query="$provider_query" \
                 -f owner="$provider_repo_owner" \
                 -f name="$provider_repo_name" \
                 -f oid="$provider_oid" \
                 -f after="$provider_cursor" \
                 2> "$provider_state_dir/provider-graphql.stderr") \
-                || provider_page_json=""
+                || provider_page_raw=""
             else
-              provider_page_json=$(timeout "${provider_seconds}s" gh api graphql \
-                --hostname "$provider_host" \
+              provider_page_raw=$(timeout "${provider_seconds}s" gh api graphql \
+                --include --hostname "$provider_host" \
                 -f query="$provider_query" \
                 -f owner="$provider_repo_owner" \
                 -f name="$provider_repo_name" \
                 -f oid="$provider_oid" \
                 2> "$provider_state_dir/provider-graphql.stderr") \
-                || provider_page_json=""
+                || provider_page_raw=""
+            fi
+            provider_headers_file="$provider_state_dir/provider-graphql.headers"
+            : > "$provider_headers_file"
+            provider_page_json=$provider_page_raw
+            provider_body=$(printf '%s\n' "$provider_page_raw" | \
+              awk 'body{print} /^\r?$/{body=1}')
+            if [ -n "$provider_body" ]; then
+              printf '%s\n' "$provider_page_raw" | \
+                awk '!body{print} /^\r?$/{body=1}' \
+                > "$provider_headers_file"
+              provider_page_json=$provider_body
             fi
             if [ -z "$provider_page_json" ]; then
               provider_incomplete=1
+              provider_rate_stderr="$provider_state_dir/provider-graphql.stderr"
+              if [ -s "$provider_headers_file" ] \
+                && grep -qiE 'retry-after|x-ratelimit-reset' \
+                  "$provider_headers_file" 2>/dev/null; then
+                provider_rate_stderr="$provider_headers_file"
+              fi
               if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-                "$provider_state_dir/provider-graphql.stderr" 2>/dev/null; then
+                  "$provider_state_dir/provider-graphql.stderr" 2>/dev/null \
+                || grep -qiE 'retry-after|x-ratelimit-reset' \
+                  "$provider_headers_file" 2>/dev/null; then
                 provider_rate_limited=1
-                provider_rate_stderr="$provider_state_dir/provider-graphql.stderr"
               fi
               return 1
             fi
@@ -1144,6 +1176,140 @@ agent_tools_subagents:
           fi
           return 0
         }
+
+        expected_entry_present() {
+          entry=$1
+          entry_json=$2
+          case "$entry" in
+            *::*)
+              entry_workflow=${entry%%::*}
+              entry_name=${entry#*::}
+              jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
+                '.statusCheckRollup[] | select(
+                  (.workflowName == $w or .context == $w)
+                  and (.name == $n or .context == $n)
+                )' "$entry_json" >/dev/null 2>&1 && return 0
+              return 3
+              ;;
+            *)
+              jq -e --arg name "$entry" \
+                '.statusCheckRollup[] | select(
+                  .name == $name or .context == $name or .workflowName == $name
+                )' "$entry_json" >/dev/null 2>&1
+              ;;
+          esac
+        }
+
+        provider_entry_present() {
+          entry=$1
+          provider_json=$2
+          case "$entry" in
+            *::*)
+              entry_workflow=${entry%%::*}
+              entry_name=${entry#*::}
+              jq -e --arg w "$entry_workflow" --arg n "$entry_name" '
+                [.nodes[]] as $nodes
+                | (
+                    ([ $nodes[] | select(
+                        .__typename == "CheckRun" and .name == $n
+                        and (.checkSuite.app.slug == $w
+                          or .checkSuite.app.name == $w)
+                        and .status == "COMPLETED") ] | length) > 0
+                    or ([ $nodes[] | select(
+                        .__typename == "StatusContext" and .context == $n
+                        and .creator.login == $w
+                        and (.state == "SUCCESS" or .state == "FAILURE"
+                          or .state == "ERROR")) ] | length) > 0
+                  )
+                and (([ $nodes[] | select(
+                        .__typename == "CheckRun" and .name == $n
+                        and (.checkSuite.app.slug == $w
+                          or .checkSuite.app.name == $w)
+                        and .status != "COMPLETED") ] | length) == 0)
+                and (([ $nodes[] | select(
+                        (.__typename == "CheckRun" and .status != "COMPLETED")
+                        or (.__typename == "StatusContext"
+                          and (.state == "PENDING" or .state == "EXPECTED"))
+                      ) ] | length) == 0)
+                ' "$provider_json" >/dev/null 2>&1
+              ;;
+            *) return 1 ;;
+          esac
+        }
+
+        provider_evidence() {
+          # Command step: the only place a provider rollup is read.
+          evidence_entry=$1
+          evidence_dir=$2
+          evidence_deadline=$3
+          read_provider_rollup "$repo" "$expected_head" \
+            "$evidence_deadline" "$evidence_dir" || return 1
+          provider_used=1
+          provider_entry_present "$evidence_entry" \
+            "$evidence_dir/provider.json"
+        }
+
+        decide_checkpoint() {
+          checkpoint_decision=continue
+          case "$reconcile_result" in
+            rate-limited | failed)
+              checkpoint_decision=observation-error
+              return 0
+              ;;
+            deferred)
+              return 0
+              ;;
+          esac
+          if [ -z "$live_head" ] || [ -z "$live_base" ]; then
+            checkpoint_decision=observation-error
+            return 0
+          fi
+          if [ "$live_head" != "$expected_head" ] \
+            || [ "$live_base" != "$expected_base" ]; then
+            checkpoint_decision=superseded
+            return 0
+          fi
+          if [ "${checks_gate:-0}" -eq 1 ]; then
+            return 0
+          fi
+          if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+            checkpoint_decision=observation-error
+            return 0
+          fi
+          if [ "${provider_incomplete:-0}" -eq 1 ]; then
+            return 0
+          fi
+          if [ "${terminal_observed:-0}" -eq 1 ]; then
+            checkpoint_decision=confirm
+          fi
+          return 0
+        }
+
+        decide_confirmation() {
+          checkpoint_decision=continue
+          if [ "${provider_rate_limited:-0}" -eq 1 ] \
+            || [ "$confirm_result" = rate-limited ]; then
+            checkpoint_decision=observation-error
+            return 0
+          fi
+          if [ "$confirm_result" != ok ]; then
+            return 0
+          fi
+          if [ -z "$confirm_head" ] || [ -z "$confirm_base" ]; then
+            return 0
+          fi
+          if [ "$confirm_head" != "$expected_head" ] \
+            || [ "$confirm_base" != "$expected_base" ]; then
+            checkpoint_decision=superseded
+            return 0
+          fi
+          if [ "${confirm_terminal:-0}" -ne 1 ]; then
+            return 0
+          fi
+          checkpoint_decision=terminal
+          return 0
+        }
+
         ```
 
       - Resolve the PR URL and run the listener as a joined background child
@@ -1303,61 +1469,6 @@ agent_tools_subagents:
           fi
         }
 
-        expected_entry_present() {
-          entry=$1
-          entry_json=$2
-          case "$entry" in
-            *::*)
-              entry_workflow=${entry%%::*}
-              entry_name=${entry#*::}
-              if jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
-                '.statusCheckRollup[] | select(
-                  (.workflowName == $w or .context == $w)
-                  and (.name == $n or .context == $n)
-                )' "$entry_json" >/dev/null; then
-                return 0
-              fi
-              provider_deadline=${call_deadline:-${status_only_deadline:-0}}
-              if read_provider_rollup "$repo" "$expected_head" \
-                "$provider_deadline"; then
-                if jq -e --arg w "$entry_workflow" --arg n "$entry_name" '
-                [.nodes[]] as $nodes
-                | (
-                    ([ $nodes[] | select(
-                        .__typename == "CheckRun" and .name == $n
-                        and (.checkSuite.app.slug == $w
-                          or .checkSuite.app.name == $w)
-                        and .status == "COMPLETED") ] | length) > 0
-                    or ([ $nodes[] | select(
-                        .__typename == "StatusContext" and .context == $n
-                        and .creator.login == $w
-                        and (.state == "SUCCESS" or .state == "FAILURE"
-                          or .state == "ERROR")) ] | length) > 0
-                  )
-                and (([ $nodes[] | select(
-                        .__typename == "CheckRun" and .name == $n
-                        and (.checkSuite.app.slug == $w
-                          or .checkSuite.app.name == $w)
-                        and .status != "COMPLETED") ] | length) == 0)
-                and (([ $nodes[] | select(
-                        (.__typename == "CheckRun" and .status != "COMPLETED")
-                        or (.__typename == "StatusContext"
-                          and (.state == "PENDING" or .state == "EXPECTED"))
-                      ) ] | length) == 0)
-                ' "$provider_state_dir/provider.json" >/dev/null 2>&1; then
-                  return 0
-                fi
-              fi
-              return 1
-              ;;
-            *)
-              jq -e --arg name "$entry" \
-                '.statusCheckRollup[] | select(
-                  .name == $name or .context == $name or .workflowName == $name
-                )' "$entry_json" >/dev/null
-              ;;
-          esac
-        }
 
         expected_checks_present() {
           latest=$(( checkpoint - 1 ))
@@ -1366,7 +1477,14 @@ agent_tools_subagents:
           [ -s "$call_expected_checks" ] || return 0
           while IFS= read -r expected || [ -n "$expected" ]; do
             [ -n "$expected" ] || continue
-            expected_entry_present "$expected" "$latest_json" || return 1
+            expected_entry_present "$expected" "$latest_json"
+            entry_result=$?
+            case "$entry_result" in
+              0) ;;
+              3) provider_evidence "$expected" "$call_dir" \
+                   "${call_deadline:-0}" || return 1 ;;
+              *) return 1 ;;
+            esac
           done < "$call_expected_checks"
           return 0
         }
@@ -1398,125 +1516,132 @@ agent_tools_subagents:
           fi
         }
 
+        confirm_read() {
+          confirm_seconds=$(( call_deadline - $(now_epoch) ))
+          if [ "$confirm_seconds" -gt "$reconcile_timeout_seconds" ]; then
+            confirm_seconds=$reconcile_timeout_seconds
+          fi
+          confirm_status=0
+          if [ "$confirm_seconds" -gt 0 ]; then
+            timeout "${confirm_seconds}s" \
+              gh pr view "$pr_number" --repo "$repo" \
+                --json headRefOid,baseRefOid,statusCheckRollup \
+                > "$call_dir/confirm-$latest.json" \
+                2> "$call_dir/confirm-$latest.stderr" || confirm_status=$?
+          else
+            confirm_status=124
+          fi
+          confirm_result=ok
+          confirm_head=""
+          confirm_base=""
+          confirm_terminal=0
+          if [ "$confirm_status" -ne 0 ] \
+            || [ ! -s "$call_dir/confirm-$latest.json" ]; then
+            if [ -s "$call_dir/confirm-$latest.stderr" ] \
+              && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                "$call_dir/confirm-$latest.stderr" 2>/dev/null; then
+              record_rate_limit "$call_dir/confirm-$latest.stderr" graphql
+              confirm_result=rate-limited
+            else
+              confirm_result=failed
+            fi
+            return 0
+          fi
+          confirm_head=$(jq -r '.headRefOid // ""' \
+            "$call_dir/confirm-$latest.json" 2>/dev/null) || confirm_head=""
+          confirm_base=$(jq -r '.baseRefOid // ""' \
+            "$call_dir/confirm-$latest.json" 2>/dev/null) || confirm_base=""
+          if jq -e '
+            (.statusCheckRollup | length) > 0
+            and ([.statusCheckRollup[] | select(
+              (.__typename == "CheckRun" and .status != "COMPLETED")
+              or (.__typename == "StatusContext"
+                and (.state == "PENDING" or .state == "EXPECTED"))
+            )] | length == 0)
+          ' "$call_dir/confirm-$latest.json" >/dev/null; then
+            confirm_terminal=1
+          fi
+          return 0
+        }
+
         checkpoint_cycle() {
           provider_incomplete=0
           provider_rate_limited=0
+          provider_used=0
           if [ "$expected_checks_error" -ne 0 ]; then
             stop_reason=observation-error
             return 1
           fi
           reconcile
           persist_rate_limit_after_read
-          case "$reconcile_result" in
-            rate-limited | failed)
-              stop_reason=observation-error
-              return 1
-              ;;
-            deferred)
-              return 0
-              ;;
-          esac
           latest=$(( checkpoint - 1 ))
           live_head=$(jq -r '.headRefOid // ""' \
             "$call_dir/reconcile-$latest.json") || live_head=""
           live_base=$(jq -r '.baseRefOid // ""' \
             "$call_dir/reconcile-$latest.json") || live_base=""
-          if [ -z "$live_head" ] || [ -z "$live_base" ]; then
-            stop_reason=observation-error
-            return 1
-          fi
-          if [ "$live_head" != "$expected_head" ] \
-            || [ "$live_base" != "$expected_base" ]; then
-            stop_reason=superseded
-            return 1
-          fi
+          checks_gate=0
           latest_tsv="$call_dir/reconcile-$latest.tsv"
-          if [ ! -s "$latest_tsv" ]; then
-            return 0
-          fi
-          if [ "${checks_status:-0}" -eq 8 ] \
+          if [ ! -s "$latest_tsv" ] \
+            || [ "${checks_status:-0}" -eq 8 ] \
             || [ "${checks_status:-0}" -eq 124 ] \
             || grep -q $'\tpending\t' "$latest_tsv" 2>/dev/null; then
-            return 0
+            checks_gate=1
           fi
           terminal_observed=0
-          if all_terminal; then
+          if [ "$checks_gate" -eq 0 ] && all_terminal; then
             terminal_observed=1
           fi
-          if [ "${provider_rate_limited:-0}" -eq 1 ]; then
-            persist_rate_limit_after_read
-            stop_reason=observation-error
-            return 1
-          fi
-          if [ "${provider_incomplete:-0}" -eq 1 ]; then
-            return 0
-          fi
-          if [ "$terminal_observed" -eq 1 ]; then
-            confirm_seconds=$(( call_deadline - $(now_epoch) ))
-            if [ "$confirm_seconds" -gt "$reconcile_timeout_seconds" ]; then
-              confirm_seconds=$reconcile_timeout_seconds
-            fi
-            confirm_status=0
-            if [ "$confirm_seconds" -gt 0 ]; then
-              timeout "${confirm_seconds}s" \
-                gh pr view "$pr_number" --repo "$repo" \
-                  --json headRefOid,baseRefOid,statusCheckRollup \
-                  > "$call_dir/confirm-$latest.json" \
-                  2> "$call_dir/confirm-$latest.stderr" || confirm_status=$?
-            else
-              confirm_status=124
-            fi
-            if [ "$confirm_status" -ne 0 ] \
-              || [ ! -s "$call_dir/confirm-$latest.json" ]; then
-              if [ -s "$call_dir/confirm-$latest.stderr" ] \
-                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-                  "$call_dir/confirm-$latest.stderr" 2>/dev/null; then
-                record_rate_limit "$call_dir/confirm-$latest.stderr"
-                stop_reason=observation-error
-                return 1
-              fi
-              return 0
-            fi
-            confirm_head=$(jq -r '.headRefOid // ""' \
-              "$call_dir/confirm-$latest.json" 2>/dev/null) || confirm_head=""
-            confirm_base=$(jq -r '.baseRefOid // ""' \
-              "$call_dir/confirm-$latest.json" 2>/dev/null) || confirm_base=""
-            if [ -z "$confirm_head" ] || [ -z "$confirm_base" ]; then
-              return 0
-            fi
-            if [ "$confirm_head" != "$expected_head" ] \
-              || [ "$confirm_base" != "$expected_base" ]; then
+          decide_checkpoint
+          case "$checkpoint_decision" in
+            observation-error)
+              persist_rate_limit_after_read
+              stop_reason=observation-error
+              return 1
+              ;;
+            superseded)
               stop_reason=superseded
               return 1
-            fi
-            if ! jq -e '
-              (.statusCheckRollup | length) > 0
-              and ([.statusCheckRollup[] | select(
-                (.__typename == "CheckRun" and .status != "COMPLETED")
-                or (.__typename == "StatusContext"
-                  and (.state == "PENDING" or .state == "EXPECTED"))
-              )] | length == 0)
-            ' "$call_dir/confirm-$latest.json" >/dev/null; then
-              return 0
-            fi
-            if [ -s "$call_expected_checks" ]; then
-              while IFS= read -r expected || [ -n "$expected" ]; do
-                [ -n "$expected" ] || continue
-                if ! expected_entry_present "$expected" \
-                  "$call_dir/confirm-$latest.json"; then
-                  if [ "${provider_rate_limited:-0}" -eq 1 ]; then
-                    persist_rate_limit_after_read
-                    stop_reason=observation-error
-                    return 1
-                  fi
-                  return 0
+              ;;
+            confirm) ;;
+            *) return 0 ;;
+          esac
+          confirm_read
+          decide_confirmation
+          case "$checkpoint_decision" in
+            observation-error)
+              persist_rate_limit_after_read
+              stop_reason=observation-error
+              return 1
+              ;;
+            superseded)
+              stop_reason=superseded
+              return 1
+              ;;
+            terminal) ;;
+            *) return 0 ;;
+          esac
+          if [ -s "$call_expected_checks" ]; then
+            while IFS= read -r expected || [ -n "$expected" ]; do
+              [ -n "$expected" ] || continue
+              expected_entry_present "$expected" \
+                "$call_dir/confirm-$latest.json"
+              entry_result=$?
+              if [ "$entry_result" -eq 3 ]; then
+                provider_evidence "$expected" "$call_dir" \
+                  "${call_deadline:-0}" && entry_result=0 || entry_result=1
+              fi
+              if [ "$entry_result" -ne 0 ]; then
+                if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+                  persist_rate_limit_after_read
+                  stop_reason=observation-error
+                  return 1
                 fi
-              done < "$call_expected_checks"
-            fi
-            stop_reason=terminal
-            return 1
+                return 0
+              fi
+            done < "$call_expected_checks"
           fi
-          return 0
+          stop_reason=terminal
+          return 1
         }
 
         stream_status=0
@@ -1737,61 +1862,6 @@ agent_tools_subagents:
         status_backoff_file="$status_state_dir/status-check.backoff"
         status_blocked_file="$status_state_dir/status-check.blocked"
         status_deferred_file="$status_state_dir/status-check.deferred"
-        expected_entry_present() {
-          entry=$1
-          entry_json=$2
-          case "$entry" in
-            *::*)
-              entry_workflow=${entry%%::*}
-              entry_name=${entry#*::}
-              if jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
-                '.statusCheckRollup[] | select(
-                  (.workflowName == $w or .context == $w)
-                  and (.name == $n or .context == $n)
-                )' "$entry_json" >/dev/null; then
-                return 0
-              fi
-              provider_deadline=${status_only_deadline:-${call_deadline:-0}}
-              if read_provider_rollup "$repo" "$expected_head" \
-                "$provider_deadline"; then
-                if jq -e --arg w "$entry_workflow" --arg n "$entry_name" '
-                [.nodes[]] as $nodes
-                | (
-                    ([ $nodes[] | select(
-                        .__typename == "CheckRun" and .name == $n
-                        and (.checkSuite.app.slug == $w
-                          or .checkSuite.app.name == $w)
-                        and .status == "COMPLETED") ] | length) > 0
-                    or ([ $nodes[] | select(
-                        .__typename == "StatusContext" and .context == $n
-                        and .creator.login == $w
-                        and (.state == "SUCCESS" or .state == "FAILURE"
-                          or .state == "ERROR")) ] | length) > 0
-                  )
-                and (([ $nodes[] | select(
-                        .__typename == "CheckRun" and .name == $n
-                        and (.checkSuite.app.slug == $w
-                          or .checkSuite.app.name == $w)
-                        and .status != "COMPLETED") ] | length) == 0)
-                and (([ $nodes[] | select(
-                        (.__typename == "CheckRun" and .status != "COMPLETED")
-                        or (.__typename == "StatusContext"
-                          and (.state == "PENDING" or .state == "EXPECTED"))
-                      ) ] | length) == 0)
-                ' "$provider_state_dir/provider.json" >/dev/null 2>&1; then
-                  return 0
-                fi
-              fi
-              return 1
-              ;;
-            *)
-              jq -e --arg name "$entry" \
-                '.statusCheckRollup[] | select(
-                  .name == $name or .context == $name or .workflowName == $name
-                )' "$entry_json" >/dev/null
-              ;;
-          esac
-        }
         status_only_stop=deadline
         status_only_seconds=$(( deadline_epoch - status_only_start ))
         if [ "$status_only_seconds" -gt "$execution_allowance_seconds" ]; then
@@ -1883,10 +1953,18 @@ agent_tools_subagents:
             expected_present=1
             provider_rate_limited=0
             provider_incomplete=0
+            provider_used=0
             if [ -s "$expected_checks_file" ]; then
               while IFS= read -r expected || [ -n "$expected" ]; do
                 [ -n "$expected" ] || continue
-                if ! expected_entry_present "$expected" "$status_view"; then
+                expected_entry_present "$expected" "$status_view"
+                entry_result=$?
+                if [ "$entry_result" -eq 3 ]; then
+                  provider_evidence "$expected" "$bundle_dir" \
+                    "${status_only_deadline:-0}" \
+                    && entry_result=0 || entry_result=1
+                fi
+                if [ "$entry_result" -ne 0 ]; then
                   expected_present=0
                   break
                 fi
@@ -1898,7 +1976,7 @@ agent_tools_subagents:
                 status_only_stop=blocked
                 break
               fi
-              expected_present=0
+              continue
             fi
             if [ "$provider_incomplete" -eq 1 ]; then
               expected_present=0
@@ -2036,8 +2114,15 @@ agent_tools_subagents:
                     && [ -s "$expected_checks_file" ]; then
                     while IFS= read -r expected || [ -n "$expected" ]; do
                       [ -n "$expected" ] || continue
-                      if ! expected_entry_present "$expected" \
-                        "$bundle_dir/status-check-status-only-confirm.json"; then
+                      expected_entry_present "$expected" \
+                        "$bundle_dir/status-check-status-only-confirm.json"
+                      entry_result=$?
+                      if [ "$entry_result" -eq 3 ]; then
+                        provider_evidence "$expected" "$bundle_dir" \
+                          "${status_only_deadline:-0}" \
+                          && entry_result=0 || entry_result=1
+                      fi
+                      if [ "$entry_result" -ne 0 ]; then
                         status_only_hold=1
                         break
                       fi
@@ -2243,12 +2328,12 @@ agent_tools_subagents:
                 "$bundle_dir/run-base.stderr" 2>/dev/null; then
               record_rate_limit "$bundle_dir/run-base.stderr"
             fi
-            if [ "$run_base_status" -ne 0 ] || [ -z "$run_base" ]; then
+            if [ "$run_base_status" -ne 0 ]; then
               candidate_state=base-unverified
               printf 'run base read incomplete: exit=%s\n' \
                 "$run_base_status" \
                 > "$bundle_dir/verification.incomplete"
-            elif [ "$run_base" != "$expected_base" ]; then
+            elif [ -n "$run_base" ] && [ "$run_base" != "$expected_base" ]; then
               candidate_state=base-mismatch
               printf 'superseded: run base %s, expected %s\n' \
                 "$run_base" "$expected_base" \
@@ -2393,6 +2478,10 @@ agent_tools_subagents:
           fi
         else
           watch_seconds=$(( call_deadline - $(now_epoch) ))
+          next_due=$(( last_status + status_checkpoint_seconds - $(now_epoch) ))
+          if [ "$next_due" -gt 0 ] && [ "$next_due" -lt "$watch_seconds" ]; then
+            watch_seconds=$next_due
+          fi
           if [ "$watch_seconds" -gt "$status_checkpoint_seconds" ]; then
             watch_seconds=$status_checkpoint_seconds
           fi

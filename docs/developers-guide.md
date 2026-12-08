@@ -1249,6 +1249,15 @@ Three test suites consume the helper:
   must retain. These are manifest regression tests, not live-model behavioural
   evaluations.
 
+The Scrutineer procedure tests additionally require `bash`, `timeout`, `jq`,
+`tee`, and `mkfifo`, the tools named by `MISSING_PREREQUISITES` in
+`tests/scrutineer_actions_support.py`; the affected modules skip at collection
+when one is missing. The behavioural modules are
+`tests/test_scrutineer_stream_observer.py`,
+`tests/test_scrutineer_fallback_status.py`,
+`tests/test_scrutineer_actions_procedures.py`, and
+`tests/test_scrutineer_ci_wait_properties.py`.
+
 ### PyYAML dependency
 
 PyYAML is a development-only dependency, declared as `pyyaml>=6.0.3` in the

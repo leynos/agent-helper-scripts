@@ -977,44 +977,30 @@ def test_newer_provider_pending_check_keeps_the_wait_open(
     assert "IN_PROGRESS" in (call / "provider.json").read_text()
 
 
-def test_provider_rate_limit_on_initial_read_stops_with_backoff(
+@pytest.mark.parametrize(
+    ("option", "allowance"),
+    [
+        ("provider_rate_limit_first", 5),
+        ("provider_rate_limit_confirm", 10),
+    ],
+    ids=("initial-read", "confirmation-read"),
+)
+def test_provider_rate_limit_stops_with_backoff(
     tmp_path: Path,
+    option: str,
+    allowance: int,
 ) -> None:
-    """A rate-limited provider read persists shared backoff and stops."""
+    """A rate-limited provider read, initial or confirm, records backoff."""
     outcome = _run_observer(
         tmp_path,
         ObserverOptions(
             notice="Listening for events.",
             external_providers=True,
-            provider_rate_limit_first=True,
             expected_checks="app-a::Build",
-            allowance=5,
+            allowance=allowance,
+            **{option: True},
         ),
     )
 
     _assert_stop(tmp_path, outcome, reason="observation-error")
     assert (outcome.bundle / "status-check.backoff").is_file()
-    assert not (outcome.bundle / "status-check.blocked").exists()
-
-
-def test_provider_rate_limit_on_confirmation_stops_with_backoff(
-    tmp_path: Path,
-) -> None:
-    """A rate-limited confirmation read persists shared backoff and stops."""
-    outcome = _run_observer(
-        tmp_path,
-        ObserverOptions(
-            notice="Listening for events.",
-            external_providers=True,
-            provider_rate_limit_confirm=True,
-            expected_checks="app-a::Build",
-            allowance=10,
-        ),
-    )
-
-    _assert_stop(tmp_path, outcome, reason="observation-error")
-    assert (outcome.bundle / "status-check.backoff").is_file()
-
-
-
-

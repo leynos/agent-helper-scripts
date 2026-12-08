@@ -14,6 +14,9 @@ everything would leave every scenario above passing for the wrong reason.
 from __future__ import annotations
 
 import dataclasses as dc
+import json
+import shlex
+import subprocess
 import time
 import typing as typ
 
@@ -21,6 +24,7 @@ import pytest
 from cmd_mox import CmdMox, EnvironmentManager, skip_if_unsupported
 from pytest_bdd import given, parsers, scenarios, then, when
 from scrutineer_actions_support import (
+    BASH,
     MISSING_PREREQUISITES,
     PR_CHECKS_TSV_DUPLICATED,
     Assignment,
@@ -467,6 +471,68 @@ def test_resolution_and_verification_defer_during_backoff(
         assert context["completed"].returncode == 0, context["completed"].stderr
         assert context["double"].calls("run", "view") == []
         assert (tmp_path / "verification.deferred").is_file()
+
+
+def test_pure_matchers_and_decisions_leave_the_bundle_unchanged(
+    tmp_path: Path,
+) -> None:
+    """Predicates and decisions read inputs without writing evidence."""
+    rollup = tmp_path / "rollup.json"
+    rollup.write_text(
+        json.dumps(
+            {
+                "statusCheckRollup": [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "Makefile gates",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "workflowName": "CI",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    quoted = shlex.quote(str(rollup))
+    script = shared_rate_limit_snippet() + f'''
+set -u
+bundle_dir={shlex.quote(str(tmp_path))}
+repo=octo/example
+expected_head=head1
+expected_base=base1
+live_head=head1
+live_base=base1
+reconcile_result=ok
+checks_gate=0
+provider_rate_limited=0
+provider_incomplete=0
+terminal_observed=1
+expected_entry_present "Makefile gates" {quoted}
+plain=$?
+expected_entry_present "Other::Makefile gates" {quoted}
+provider=$?
+decide_checkpoint
+checkpoint=$checkpoint_decision
+confirm_result=ok
+confirm_head=head1
+confirm_base=base1
+confirm_terminal=1
+decide_confirmation
+printf '%s %s %s %s\\n' "$plain" "$provider" "$checkpoint" \
+  "$checkpoint_decision"
+'''
+    completed = subprocess.run(  # noqa: S603 - fixed arguments.
+        [BASH, "-c", script],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.split() == ["0", "3", "confirm", "terminal"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["rollup.json"]
 
 
 def test_resolution_records_a_first_rate_limit(tmp_path: Path) -> None:
