@@ -1260,16 +1260,19 @@ agent_tools_subagents:
             && [ "$live_base_check" = "$expected_base" ]
         }
 
-        provider_evidence() {
-          # Command step: the only place a provider rollup is read.
-          evidence_entry=$1
-          evidence_dir=$2
-          evidence_deadline=$3
+        provider_snapshot() {
+          # Command step: read one complete provider rollup for this checkpoint.
+          provider_snapshot_dir=$1
+          provider_snapshot_deadline=$2
           read_provider_rollup "$repo" "$expected_head" \
-            "$evidence_deadline" "$evidence_dir" || return 1
+            "$provider_snapshot_deadline" "$provider_snapshot_dir" || return 1
           provider_used=1
-          provider_entry_present "$evidence_entry" \
-            "$evidence_dir/provider.json"
+        }
+
+        expected_checks_need_provider() {
+          expected_file=$1
+          [ -s "$expected_file" ] || return 1
+          grep -q '::' "$expected_file"
         }
 
         decide_checkpoint() {
@@ -1505,14 +1508,17 @@ agent_tools_subagents:
           latest_json="$call_dir/reconcile-$latest.json"
           [ -s "$latest_json" ] || return 1
           [ -s "$call_expected_checks" ] || return 0
+          if expected_checks_need_provider "$call_expected_checks"; then
+            provider_snapshot "$call_dir" "${call_deadline:-0}" || return 1
+          fi
           while IFS= read -r expected || [ -n "$expected" ]; do
             [ -n "$expected" ] || continue
             expected_entry_present "$expected" "$latest_json"
             entry_result=$?
             case "$entry_result" in
               0) ;;
-              3) provider_evidence "$expected" "$call_dir" \
-                   "${call_deadline:-0}" || return 1 ;;
+              3) provider_entry_present "$expected" \
+                   "$call_dir/provider.json" || return 1 ;;
               *) return 1 ;;
             esac
           done < "$call_expected_checks"
@@ -1653,14 +1659,25 @@ agent_tools_subagents:
             *) return 0 ;;
           esac
           if [ -s "$call_expected_checks" ]; then
+            if expected_checks_need_provider "$call_expected_checks"; then
+              if ! provider_snapshot "$call_dir" "${call_deadline:-0}"; then
+                if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+                  persist_rate_limit_after_read
+                  stop_reason=observation-error
+                  return 1
+                fi
+                return 0
+              fi
+            fi
             while IFS= read -r expected || [ -n "$expected" ]; do
               [ -n "$expected" ] || continue
               expected_entry_present "$expected" \
                 "$call_dir/confirm-$latest.json"
               entry_result=$?
               if [ "$entry_result" -eq 3 ]; then
-                provider_evidence "$expected" "$call_dir" \
-                  "${call_deadline:-0}" && entry_result=0 || entry_result=1
+                provider_entry_present "$expected" \
+                  "$call_dir/provider.json" && entry_result=0 \
+                  || entry_result=1
               fi
               if [ "$entry_result" -ne 0 ]; then
                 if [ "${provider_rate_limited:-0}" -eq 1 ]; then
@@ -2008,21 +2025,27 @@ agent_tools_subagents:
             provider_incomplete=0
             provider_used=0
             if [ -s "$expected_checks_file" ]; then
-              while IFS= read -r expected || [ -n "$expected" ]; do
-                [ -n "$expected" ] || continue
-                entry_result=0
-                expected_entry_present "$expected" "$status_view" \
-                  || entry_result=$?
-                if [ "$entry_result" -eq 3 ]; then
-                  provider_evidence "$expected" "$bundle_dir" \
-                    "${status_only_deadline:-0}" \
-                    && entry_result=0 || entry_result=1
-                fi
-                if [ "$entry_result" -ne 0 ]; then
-                  expected_present=0
-                  break
-                fi
-              done < "$expected_checks_file"
+              if expected_checks_need_provider "$expected_checks_file"; then
+                provider_snapshot "$bundle_dir" \
+                  "${status_only_deadline:-0}" || expected_present=0
+              fi
+              if [ "$expected_present" -eq 1 ]; then
+                while IFS= read -r expected || [ -n "$expected" ]; do
+                  [ -n "$expected" ] || continue
+                  entry_result=0
+                  expected_entry_present "$expected" "$status_view" \
+                    || entry_result=$?
+                  if [ "$entry_result" -eq 3 ]; then
+                    provider_entry_present "$expected" \
+                      "$bundle_dir/provider.json" \
+                      && entry_result=0 || entry_result=1
+                  fi
+                  if [ "$entry_result" -ne 0 ]; then
+                    expected_present=0
+                    break
+                  fi
+                done < "$expected_checks_file"
+              fi
             fi
             if [ "$provider_rate_limited" -eq 1 ]; then
               record_rate_limit "$provider_rate_stderr" graphql
@@ -2192,22 +2215,30 @@ agent_tools_subagents:
                   fi
                   if [ "$status_only_hold" -eq 0 ] \
                     && [ -s "$expected_checks_file" ]; then
-                    while IFS= read -r expected || [ -n "$expected" ]; do
-                      [ -n "$expected" ] || continue
-                      entry_result=0
-                      expected_entry_present "$expected" \
-                        "$bundle_dir/status-check-status-only-confirm.json" \
-                        || entry_result=$?
-                      if [ "$entry_result" -eq 3 ]; then
-                        provider_evidence "$expected" "$bundle_dir" \
-                          "${status_only_deadline:-0}" \
-                          && entry_result=0 || entry_result=1
-                      fi
-                      if [ "$entry_result" -ne 0 ]; then
-                        status_only_hold=1
-                        break
-                      fi
-                    done < "$expected_checks_file"
+                    if expected_checks_need_provider \
+                      "$expected_checks_file"; then
+                      provider_snapshot "$bundle_dir" \
+                        "${status_only_deadline:-0}" \
+                        || status_only_hold=1
+                    fi
+                    if [ "$status_only_hold" -eq 0 ]; then
+                      while IFS= read -r expected || [ -n "$expected" ]; do
+                        [ -n "$expected" ] || continue
+                        entry_result=0
+                        expected_entry_present "$expected" \
+                          "$bundle_dir/status-check-status-only-confirm.json" \
+                          || entry_result=$?
+                        if [ "$entry_result" -eq 3 ]; then
+                          provider_entry_present "$expected" \
+                            "$bundle_dir/provider.json" \
+                            && entry_result=0 || entry_result=1
+                        fi
+                        if [ "$entry_result" -ne 0 ]; then
+                          status_only_hold=1
+                          break
+                        fi
+                      done < "$expected_checks_file"
+                    fi
                   fi
                   if [ "$provider_rate_limited" -eq 1 ]; then
                     record_rate_limit "$provider_rate_stderr" graphql

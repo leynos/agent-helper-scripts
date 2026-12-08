@@ -871,6 +871,25 @@ def test_near_term_reset_without_retry_after_uses_the_minimum(
     assert backoff <= started + 90
 
 
+def test_recheck_timed_backoff_skips_the_base_read(tmp_path: Path) -> None:
+    """A timed rate limit from the recheck read defers the base read."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "recheck_exit": 1,
+            "recheck_stderr": (
+                "HTTP 429: API rate limit exceeded. Retry-After: 600\n"
+            ),
+        },
+        budget=10,
+        snippets=("--json attempt,status,conclusion,headSha",),
+    )
+
+    assert (bundle / "status-check.backoff").is_file()
+    assert double.calls("pr", "view") == []
+    assert (bundle / "recheck-base.deferred").is_file()
+
+
 def test_recheck_block_skips_the_base_read(tmp_path: Path) -> None:
     """A blocked recheck does not issue the PR base request."""
     double, bundle = _run_fallback(

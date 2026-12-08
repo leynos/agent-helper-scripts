@@ -69,9 +69,9 @@ checks; do not reduce it to `gh pr checks --required`.
 The executable observer, including its bounded preflight, shared-backoff gate,
 listener lifecycle, reconciliation, rate-limit persistence, and per-call
 evidence, is published once in
-[`agents/subagents.yml`](../../../agents/subagents.yml) under the scrutineer
-instructions. This section defines the contract it must satisfy rather than
-restating the script.
+[`agents/subagents.yml`](https://github.com/leynos/agent-helper-scripts/blob/main/agents/subagents.yml)
+under the scrutineer instructions. This section defines the contract it must
+satisfy rather than restating the script.
 
 Record `execution_allowance_seconds` from the runtime's foreground limit
 (default 1800), `status_checkpoint_seconds` from the assignment (default 60),
@@ -162,20 +162,21 @@ event does not mean every check completed.
 ### Bounded CI polling fallback
 
 Use the scrutineer's published Actions monitoring procedure in
-[`agents/subagents.yml`](../../../agents/subagents.yml) when the stream does
-not apply, and to capture run and attempt evidence after a stream event. That
-procedure resolves candidates, verifies every run identity, watches with
-`gh run watch --exit-status`, snapshots the observed attempt, and captures
-private failure logs. When a pull request has no candidate Actions run, it
-reads the complete `statusCheckRollup` directly on the same bounded schedule,
-without a watcher, revalidates the live head and base, requires every expected
-check, and stops on a terminal observation, supersession, a block, or the call
-bound. It preserves `status-check.last` across calls so the next read is due no
-more often than every 60 seconds, refreshes the Actions run links before a
-terminal stop so a newly started run is verified and watched as `new-runs`, and
-revalidates the live head and base after that refresh before accepting a
-terminal observation. A `bounded-call` stop means the foreground allowance
-expired first, while `deadline` means no assignment budget remains.
+[`agents/subagents.yml`](https://github.com/leynos/agent-helper-scripts/blob/main/agents/subagents.yml)
+when the stream does not apply, and to capture run and attempt evidence after
+a stream event. That procedure resolves candidates, verifies every run
+identity, watches with `gh run watch --exit-status`, snapshots the observed
+attempt, and captures private failure logs. When a pull request has no
+candidate Actions run, it reads the complete `statusCheckRollup` directly on
+the same bounded schedule, without a watcher, revalidates the live head and
+base, requires every expected check, and stops on a terminal observation,
+supersession, a block, or the call bound. It preserves `status-check.last`
+across calls so the next read is due no more often than every 60 seconds,
+refreshes the Actions run links before a terminal stop so a newly started run
+is verified and watched as `new-runs`, and revalidates the live head and base
+after that refresh before accepting a terminal observation. A `bounded-call`
+stop means the foreground allowance expired first, while `deadline` means no
+assignment budget remains.
 
 Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment
