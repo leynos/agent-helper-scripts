@@ -1104,7 +1104,7 @@ agent_tools_subagents:
           fi
         }
 
-        read_provider_rollup() {
+        fetch_provider_rollup_to() {
           provider_repo=$1
           provider_oid=$2
           provider_deadline=$3
@@ -1183,6 +1183,7 @@ agent_tools_subagents:
                 || grep -qiE 'retry-after|x-ratelimit-reset' \
                   "$provider_headers_file" 2>/dev/null; then
                 provider_rate_limited=1
+                return 2
               fi
               return 1
             fi
@@ -1271,37 +1272,60 @@ agent_tools_subagents:
           esac
         }
 
-        live_candidate_matches() {
+        fetch_live_candidate() {
+          # Command step: read the live PR head and base into a named file.
           live_check_seconds=$1
-          live_check_stderr=${2:-/dev/null}
+          live_output=$2
+          live_check_stderr=${3:-/dev/null}
           if [ "$live_check_seconds" -le 0 ]; then
             return 2
           fi
           live_status=0
-          live_json=$(timeout "${live_check_seconds}s" gh pr view "$pr_number" \
+          timeout "${live_check_seconds}s" gh pr view "$pr_number" \
             --repo "$repo" --json headRefOid,baseRefOid \
-            2> "$live_check_stderr") || live_status=$?
-          if [ "$live_status" -ne 0 ]; then
-            return 2
+            > "$live_output" 2> "$live_check_stderr" || live_status=$?
+          if [ "$live_status" -eq 0 ] && [ -s "$live_output" ]; then
+            return 0
           fi
-          live_head_check=$(printf '%s' "$live_json" \
-            | jq -r '.headRefOid // ""' 2>/dev/null) || live_head_check=""
-          live_base_check=$(printf '%s' "$live_json" \
-            | jq -r '.baseRefOid // ""' 2>/dev/null) || live_base_check=""
+          return 2
+        }
+
+        live_candidate_matches() {
+          # Pure predicate over a fetched live-identity file.
+          live_json=$1
+          live_expected_head=$2
+          live_expected_base=$3
+          live_head_check=$(jq -r '.headRefOid // ""' "$live_json" 2>/dev/null) \
+            || live_head_check=""
+          live_base_check=$(jq -r '.baseRefOid // ""' "$live_json" 2>/dev/null) \
+            || live_base_check=""
           if [ -z "$live_head_check" ] || [ -z "$live_base_check" ]; then
             return 2
           fi
-          [ "$live_head_check" = "$expected_head" ] \
-            && [ "$live_base_check" = "$expected_base" ]
+          [ "$live_head_check" = "$live_expected_head" ] \
+            && [ "$live_base_check" = "$live_expected_base" ]
         }
 
         provider_snapshot() {
           # Command step: read one complete provider rollup for this checkpoint.
           provider_snapshot_dir=$1
           provider_snapshot_deadline=$2
-          read_provider_rollup "$repo" "$expected_head" \
-            "$provider_snapshot_deadline" "$provider_snapshot_dir" || return 1
+          provider_fetch_result=0
+          fetch_provider_rollup_to "$repo" "$expected_head" \
+            "$provider_snapshot_deadline" "$provider_snapshot_dir" \
+            || provider_fetch_result=$?
           provider_used=1
+          case "$provider_fetch_result" in
+            0) return 0 ;;
+            2)
+              provider_rate_limited=1
+              return 1
+              ;;
+            *)
+              provider_incomplete=1
+              return 1
+              ;;
+          esac
         }
 
         expected_checks_need_provider() {
@@ -1311,8 +1335,18 @@ agent_tools_subagents:
         }
 
         decide_checkpoint() {
+          # Pure decision over gathered reconciliation evidence.
+          dc_reconcile=$1
+          dc_live_head=$2
+          dc_live_base=$3
+          dc_expected_head=$4
+          dc_expected_base=$5
+          dc_checks_gate=$6
+          dc_provider_rate=$7
+          dc_provider_incomplete=$8
+          dc_terminal=$9
           checkpoint_decision=continue
-          case "$reconcile_result" in
+          case "$dc_reconcile" in
             rate-limited | failed)
               checkpoint_decision=observation-error
               return 0
@@ -1321,51 +1355,59 @@ agent_tools_subagents:
               return 0
               ;;
           esac
-          if [ -z "$live_head" ] || [ -z "$live_base" ]; then
+          if [ -z "$dc_live_head" ] || [ -z "$dc_live_base" ]; then
             checkpoint_decision=observation-error
             return 0
           fi
-          if [ "$live_head" != "$expected_head" ] \
-            || [ "$live_base" != "$expected_base" ]; then
+          if [ "$dc_live_head" != "$dc_expected_head" ] \
+            || [ "$dc_live_base" != "$dc_expected_base" ]; then
             checkpoint_decision=superseded
             return 0
           fi
-          if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+          if [ "${dc_provider_rate:-0}" -eq 1 ]; then
             checkpoint_decision=observation-error
             return 0
           fi
-          if [ "${provider_incomplete:-0}" -eq 1 ]; then
+          if [ "${dc_provider_incomplete:-0}" -eq 1 ]; then
             return 0
           fi
-          if [ "${terminal_observed:-0}" -eq 1 ]; then
+          if [ "${dc_terminal:-0}" -eq 1 ]; then
             checkpoint_decision=confirm
             return 0
           fi
-          if [ "${checks_gate:-0}" -eq 1 ]; then
+          if [ "${dc_checks_gate:-0}" -eq 1 ]; then
             return 0
           fi
           return 0
         }
 
         decide_confirmation() {
+          # Pure decision over gathered confirmation evidence.
+          dc_confirm_result=$1
+          dc_confirm_head=$2
+          dc_confirm_base=$3
+          dc_expected_head=$4
+          dc_expected_base=$5
+          dc_confirm_terminal=$6
+          dc_provider_rate=$7
           checkpoint_decision=continue
-          if [ "${provider_rate_limited:-0}" -eq 1 ] \
-            || [ "$confirm_result" = rate-limited ]; then
+          if [ "${dc_provider_rate:-0}" -eq 1 ] \
+            || [ "$dc_confirm_result" = rate-limited ]; then
             checkpoint_decision=observation-error
             return 0
           fi
-          if [ "$confirm_result" != ok ]; then
+          if [ "$dc_confirm_result" != ok ]; then
             return 0
           fi
-          if [ -z "$confirm_head" ] || [ -z "$confirm_base" ]; then
+          if [ -z "$dc_confirm_head" ] || [ -z "$dc_confirm_base" ]; then
             return 0
           fi
-          if [ "$confirm_head" != "$expected_head" ] \
-            || [ "$confirm_base" != "$expected_base" ]; then
+          if [ "$dc_confirm_head" != "$dc_expected_head" ] \
+            || [ "$dc_confirm_base" != "$dc_expected_base" ]; then
             checkpoint_decision=superseded
             return 0
           fi
-          if [ "${confirm_terminal:-0}" -ne 1 ]; then
+          if [ "${dc_confirm_terminal:-0}" -ne 1 ]; then
             return 0
           fi
           checkpoint_decision=terminal
@@ -1637,14 +1679,8 @@ agent_tools_subagents:
           return 0
         }
 
-        checkpoint_cycle() {
-          provider_incomplete=0
-          provider_rate_limited=0
-          provider_used=0
-          if [ "$expected_checks_error" -ne 0 ]; then
-            stop_reason=observation-error
-            return 1
-          fi
+        gather_reconcile_evidence() {
+          # Command step: gather one checkpoint's live reconciliation evidence.
           reconcile
           persist_rate_limit_after_read
           latest=$(( checkpoint - 1 ))
@@ -1664,7 +1700,21 @@ agent_tools_subagents:
           if [ "$checks_gate" -eq 0 ] && all_terminal; then
             terminal_observed=1
           fi
-          decide_checkpoint
+        }
+
+        checkpoint_cycle() {
+          provider_incomplete=0
+          provider_rate_limited=0
+          provider_used=0
+          if [ "$expected_checks_error" -ne 0 ]; then
+            stop_reason=observation-error
+            return 1
+          fi
+          gather_reconcile_evidence
+          decide_checkpoint "$reconcile_result" "$live_head" "$live_base" \
+            "$expected_head" "$expected_base" "${checks_gate:-0}" \
+            "${provider_rate_limited:-0}" "${provider_incomplete:-0}" \
+            "${terminal_observed:-0}"
           case "$checkpoint_decision" in
             observation-error)
               if [ "$reconcile_result" != rate-limited ]; then
@@ -1681,7 +1731,9 @@ agent_tools_subagents:
             *) return 0 ;;
           esac
           confirm_read
-          decide_confirmation
+          decide_confirmation "$confirm_result" "$confirm_head" \
+            "$confirm_base" "$expected_head" "$expected_base" \
+            "${confirm_terminal:-0}" "${provider_rate_limited:-0}"
           case "$checkpoint_decision" in
             observation-error)
               persist_rate_limit_after_read
@@ -1732,8 +1784,13 @@ agent_tools_subagents:
               live_seconds=$reconcile_timeout_seconds
             fi
             live_result=0
-            live_candidate_matches "$live_seconds" \
+            fetch_live_candidate "$live_seconds" \
+              "$call_dir/live-candidate.json" \
               "$call_dir/confirm-live.stderr" || live_result=$?
+            if [ "$live_result" -eq 0 ]; then
+              live_candidate_matches "$call_dir/live-candidate.json" \
+                "$expected_head" "$expected_base" || live_result=$?
+            fi
             if [ "$live_result" -eq 1 ]; then
               stop_reason=superseded
               return 1
@@ -2159,9 +2216,14 @@ agent_tools_subagents:
                       live_seconds=$reconcile_timeout_seconds
                     fi
                     live_result=0
-                    live_candidate_matches "$live_seconds" \
+                    fetch_live_candidate "$live_seconds" \
+                      "$bundle_dir/live-candidate.json" \
                       "$bundle_dir/status-check-status-only-new-runs.stderr" \
                       || live_result=$?
+                    if [ "$live_result" -eq 0 ]; then
+                      live_candidate_matches "$bundle_dir/live-candidate.json" \
+                        "$expected_head" "$expected_base" || live_result=$?
+                    fi
                     case "$live_result" in
                       0)
                         cat "$bundle_dir/status-only.new-runs" \
@@ -2302,9 +2364,14 @@ agent_tools_subagents:
                   live_seconds=$reconcile_timeout_seconds
                 fi
                 live_result=0
-                live_candidate_matches "$live_seconds" \
+                fetch_live_candidate "$live_seconds" \
+                  "$bundle_dir/live-candidate.json" \
                   "$bundle_dir/status-check-status-only-live.stderr" \
                   || live_result=$?
+                if [ "$live_result" -eq 0 ]; then
+                  live_candidate_matches "$bundle_dir/live-candidate.json" \
+                    "$expected_head" "$expected_base" || live_result=$?
+                fi
                 case "$live_result" in
                   1)
                     printf 'superseded: live identity changed\n' \

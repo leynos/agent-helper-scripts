@@ -512,13 +512,13 @@ expected_entry_present "Makefile gates" {quoted}
 plain=$?
 expected_entry_present "Other::Makefile gates" {quoted}
 provider=$?
-decide_checkpoint
+decide_checkpoint ok head1 base1 head1 base1 0 0 0 1
 checkpoint=$checkpoint_decision
 confirm_result=ok
 confirm_head=head1
 confirm_base=base1
 confirm_terminal=1
-decide_confirmation
+decide_confirmation ok head1 base1 head1 base1 1 0
 printf '%s %s %s %s\\n' "$plain" "$provider" "$checkpoint" \
   "$checkpoint_decision"
 '''
