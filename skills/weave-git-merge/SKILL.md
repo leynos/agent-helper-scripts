@@ -631,9 +631,13 @@ done_list="$(git rev-parse --git-path rebase-merge)/done"
 picked=$(sed -nE 's/^pick ([0-9a-f]+).*/\1/p' "$done_list" | tail -n 1)
 original=$(git rev-parse -q --verify "${picked:-none}^{commit}") ||
   { echo 'review: cannot find the source of this replay' >&2; exit 1; }
-identity() { git log -1 --format='%an%n%ae%n%at%n%B' "$1"; }
-if [ "$(identity "$original")" != "$(identity HEAD)" ]; then
-  echo "review stop: $original produced no commit; confirm $TARGET already has it" >&2
+# A pick that produced no new commit leaves HEAD at the rebase's base or at a
+# replay already in the ledger. Compare commits, not their author or message,
+# which a cherry-pick copies and a recovery amend may change.
+onto=$(cat "$(git rev-parse --git-path rebase-merge)/onto")
+head=$(git rev-parse HEAD)
+if [ "$head" = "$onto" ] || grep -qxF "$head" "$LEDGER"; then
+  echo "review stop: $original produced no new commit; confirm $TARGET has it" >&2
   exit 1
 fi
 intent=$(changed_lines "$original^" "$original")
@@ -672,14 +676,16 @@ commit made, using the same `changed_lines` helper as the scrutiny section. The
 source is the last `pick` in Git's own done list, so a commit Git skipped or
 dropped as already applied never shifts the pairing, and a pick that produced
 no commit stops as well, naming its source, so the operator confirms the target
-already holds that change. That comparison is a hint, not a verdict: a
-difference is expected only where the target edited nearby, and a match cannot
-place an edit inside a run of identical lines longer than its context, so a
-matching replay can still have landed in the wrong place. Read each hunk at its
-line numbers and confirm it lands where its source commit intended, read the
-paths Weave reported as auto-resolved or settled by rule and the non-code and
-literal hunks, write the explanation into the operation receipt, and only then
-continue:
+already holds that change. That check compares commits rather than author or
+message, because a cherry-pick copies both onto the target and a recovery amend
+may rewrite the message, as when a gate checks trailers. The comparison is a
+hint, not a verdict: a difference is expected only where the target edited
+nearby, and a match cannot place an edit inside a run of identical lines longer
+than its context, so a matching replay can still have landed in the wrong
+place. Read each hunk at its line numbers and confirm it lands where its source
+commit intended, read the paths Weave reported as auto-resolved or settled by
+rule and the non-code and literal hunks, write the explanation into the
+operation receipt, and only then continue:
 
 ```bash
 # At a review stop, only after the read is recorded. Repeat any -c overrides the

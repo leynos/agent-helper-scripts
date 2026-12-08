@@ -282,3 +282,39 @@ def test_gated_rebase_moves_the_branch_only_when_every_replay_passes(
         assert result.review_stops == failing, result.stop_messages
         assert result.finish.returncode != 0
         assert branch == inputs["OLD_HEAD"]
+
+
+def test_gated_rebase_records_a_replay_amended_during_recovery(
+    repository: Path,
+) -> None:
+    """Amending a replay's message to pass the gate keeps it the same replay."""
+    inputs = _two_commit_fixture(repository)
+    gate = "test ! -e g2 || git log -1 --format=%B | grep -qx 'Checked: yes'"
+    recovery = (
+        "git commit -q --amend -m 'add g2' -m 'Checked: yes'\n"
+        'sh -c "$REPLAY_STEP"\n'
+    )
+
+    result = run_gated_rebase(repository, gate, inputs, recovery=recovery)
+
+    assert "produced no new commit" not in "".join(result.stop_messages)
+    assert result.review_stops == 2, result.stop_messages
+    assert result.finish.returncode == 0, result.finish.stderr
+    assert "Checked: yes" in git(repository, "log", "-1", "--format=%B", "feat")
+
+
+def test_gated_rebase_stops_when_a_step_finds_no_new_commit(repository: Path) -> None:
+    """Rerunning the step on an already-recorded replay is not a new replay."""
+    inputs = _two_commit_fixture(repository)
+    gate = "test ! -e g2 || git log -1 --format=%B | grep -qx 'Checked: yes'"
+    recovery = (
+        "git commit -q --amend -m 'add g2' -m 'Checked: yes'\n"
+        'sh -c "$REPLAY_STEP"\n'
+        'sh -c "$REPLAY_STEP"\n'
+    )
+
+    result = run_gated_rebase(repository, gate, inputs, recovery=recovery)
+
+    rerun = [s for s in result.stop_messages if "produced no new commit" in s]
+    assert len(rerun) == 1, result.stop_messages
+    assert result.finish.returncode == 0, result.finish.stderr

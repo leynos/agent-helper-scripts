@@ -187,6 +187,7 @@ def run_gated_rebase(
     *,
     continue_past_gate_failures: bool = False,
     tmpdir: Path | None = None,
+    recovery: str | None = None,
 ) -> GatedRebaseRun:
     """Drive the documented gated rebase as an operator would, then finish it.
 
@@ -196,6 +197,8 @@ def run_gated_rebase(
     an operator who ignores the procedure. The finish block then runs whatever
     state the rebase is in, so its own refusals are exercised. `tmpdir`, when
     given, replaces the temporary directory, so a path needing quoting is tried.
+    `recovery`, when given, is the operator's bash run at a gate failure, with
+    the procedure's variables restored, before the rebase continues.
     """
     state = repository.parent / "procedure-state.sh"
     env = (
@@ -216,6 +219,9 @@ def run_gated_rebase(
     resume = 'source "$STATE"\n'
     steps = [run_bash(repository, start, env)]
     while _rebase_in_progress(repository) and len(steps) < MAX_PROCEDURE_STEPS:
+        if REVIEW_STOP not in steps[-1].stderr and recovery is not None:
+            steps.append(run_bash(repository, resume + recovery, env))
+            continue
         if REVIEW_STOP not in steps[-1].stderr and not continue_past_gate_failures:
             break
         continuation = _gated_rebase_block("# At a review stop")

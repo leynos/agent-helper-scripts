@@ -522,7 +522,7 @@ def test_skill_gates_a_rebase_before_the_branch_moves() -> None:
         '  --exec "$REPLAY_STEP" --onto "$TARGET" "$BRANCH_BASE"',
         'done_list="$(git rev-parse --git-path rebase-merge)/done"',
         "review stop: the replay of $original",
-        "produced no commit",
+        "produced no new commit",
         "git diff -U0 --no-color --no-ext-diff --no-textconv HEAD^ HEAD",
         "exit 1\nSH",
         "# At a review stop",
