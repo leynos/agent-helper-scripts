@@ -21,57 +21,88 @@ def _finding_conflict(finding: Finding, detail: str) -> str:
     return f"{finding.source} {finding.label}: {detail}"
 
 
+_CONFIRMATION_KINDS = frozenset(
+    {
+        "unavailable",
+        "unavailable-aux",
+        "differing",
+        "competing-supplied",
+        "retained-aux",
+    }
+)
+
+
 def _format_conflict(conflict: _Conflict) -> str:
     """Render one structured conflict as the ledger's message."""
+    if conflict.kind in _CONFIRMATION_KINDS:
+        detail = _confirmation_detail(conflict)
+    else:
+        detail = _metadata_detail(conflict)
+    return _finding_conflict(conflict.finding, detail)
+
+
+def _confirmation_detail(conflict: _Conflict) -> str:
+    """Render the detail for a confirmation conflict."""
     match conflict.kind:
         case "unavailable":
-            detail = (
+            return (
                 f"published confirmation unavailable but supplied"
                 f" {conflict.supplied}"
                 f" {_candidate_text(conflict.supplied_candidate)}"
             )
         case "unavailable-aux":
-            detail = (
+            return (
                 f"published confirmation unavailable but supplied auxiliary"
                 f" {conflict.supplied or 'none'}"
                 f" {_candidate_text(conflict.supplied_candidate)}"
             )
         case "differing":
-            detail = (
+            return (
                 f"supplied confirmation {conflict.supplied}"
                 f" {_candidate_text(conflict.supplied_candidate)} differs from"
                 f" published {conflict.published}"
                 f" {_candidate_text(conflict.published_candidate)}"
             )
         case "competing-supplied":
-            detail = (
+            return (
                 f"competing supplied confirmations {conflict.supplied}"
                 f" {_candidate_text(conflict.supplied_candidate)} and"
                 f" {conflict.other}"
                 f" {_candidate_text(conflict.other_candidate)}"
             )
         case "retained-aux":
-            detail = (
+            return (
                 f"retained auxiliary confirmation {conflict.supplied}"
                 f" {_candidate_text(conflict.supplied_candidate)}"
                 f" differs from published {conflict.published}"
                 f" {_candidate_text(conflict.published_candidate)}"
             )
+        case _:
+            raise ValueError(f"unknown conflict kind: {conflict.kind}")
+
+
+def _metadata_detail(conflict: _Conflict) -> str:
+    """Render the detail for a disposition, note or request conflict."""
+    match conflict.kind:
         case "disposition":
-            detail = (
+            return (
                 f"supplied disposition {conflict.supplied} differs from"
                 f" published {conflict.published}"
             )
         case "notes":
-            detail = (
+            return (
                 f"differing confirmation notes {conflict.row_notes!r} and"
                 f" {conflict.new_notes!r}"
             )
         case "request":
-            detail = (
+            return (
                 f"competing request links {conflict.published} and"
                 f" {conflict.supplied}"
             )
+        case "request-missing":
+            return (
+                f"request link {conflict.supplied} has no published"
+                f" counterpart"
+            )
         case _:
             raise ValueError(f"unknown conflict kind: {conflict.kind}")
-    return _finding_conflict(conflict.finding, detail)

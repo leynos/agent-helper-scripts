@@ -314,17 +314,17 @@ def _retained_aux_conflict(
     row: Finding, finding: Finding, supplied_confirmation: str
 ) -> tuple[_Conflict, ...]:
     """Report retained pairs the published row does not confirm."""
-    if supplied_confirmation or not _bound(row):
+    if not _bound(row):
         return ()
-    pairs: list[ConfirmationPair] = []
-    if finding.github_confirmation:
-        pairs.append(
+    pairs: list[ConfirmationPair] = list(finding.github_confirmations)
+    if not supplied_confirmation and finding.github_confirmation:
+        pairs.insert(
+            0,
             ConfirmationPair(
                 finding.github_confirmation,
                 finding.github_confirmed_candidate,
-            )
+            ),
         )
-    pairs.extend(finding.github_confirmations)
     records: list[_Conflict] = []
     seen: set[tuple[str, Candidate | None]] = set()
     for pair in pairs:
@@ -477,7 +477,7 @@ def _merge_evidence(row: Finding, finding: Finding) -> tuple[str, ...]:
 def _merge_request(
     row: Finding, finding: Finding
 ) -> tuple[tuple[_Conflict, ...], tuple[str, ...]]:
-    """Reconcile request links without losing the competing supplied link."""
+    """Reconcile request links without losing a competing or dropped link."""
     observed = tuple(finding.github_requests)
     retained = tuple(
         dict.fromkeys(
@@ -488,20 +488,33 @@ def _merge_request(
             else observed
         )
     )
+    if row.request:
+        supplied = tuple(
+            dict.fromkeys(
+                value
+                for value in (finding.request, *observed)
+                if value and value != row.request
+            )
+        )
+        records = tuple(
+            _Conflict(
+                finding,
+                "request",
+                supplied=value,
+                published=row.request,
+            )
+            for value in supplied
+        )
+        return records, retained
     supplied = tuple(
         dict.fromkeys(
             value
             for value in (finding.request, *observed)
-            if row.request and value and value != row.request
+            if value
         )
     )
     records = tuple(
-        _Conflict(
-            finding,
-            "request",
-            supplied=value,
-            published=row.request,
-        )
+        _Conflict(finding, "request-missing", supplied=value)
         for value in supplied
     )
     return records, retained

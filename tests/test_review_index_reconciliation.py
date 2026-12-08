@@ -552,6 +552,51 @@ def test_handoff_preserves_competing_request_links() -> None:
     assert third.findings[0].github_requests == (f"{REQUEST}-2", REQUEST)
 
 
+def test_handoff_reports_a_dropped_request_link() -> None:
+    """Removing the published request does not hide the retained links."""
+    row = _index(7, rows=(_row(confirmation=f"pending: {REQUEST}"),))
+    supplied = (review_index.Finding(SOURCE, request=f"{REQUEST}-2"),)
+    first = review_index.rebuild_ledger(_found(row), (), (), supplied)
+    removed = _index(7, rows=(_row(confirmation="pending"),))
+    second = review_index.rebuild_ledger(
+        _found(removed), (), (), first.findings
+    )
+    assert second.findings[0].request == REQUEST
+    assert second.findings[0].github_requests == (f"{REQUEST}-2",)
+    assert any(
+        "has no published counterpart" in conflict
+        for conflict in second.conflicts
+    )
+    third = review_index.rebuild_ledger(
+        _found(removed), (), (), second.findings
+    )
+    assert any(
+        "has no published counterpart" in conflict
+        for conflict in third.conflicts
+    )
+
+
+def test_rebuild_reports_a_list_pair_beside_a_supplied_response() -> None:
+    """A retained list pair conflicts even when a supplied response exists."""
+    index = _index(
+        7, rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),)
+    )
+    finding = review_index.Finding(
+        SOURCE,
+        confirmation=f"{CONFIRMATION}-supplied",
+        github_confirmations=(
+            review_index.ConfirmationPair(
+                f"{CONFIRMATION}-old",
+                review_index.Candidate(OTHER_BASE, HEAD),
+            ),
+        ),
+    )
+    ledger = review_index.rebuild_ledger(_found(index), (), (), (finding,))
+    result = ledger.findings[0]
+    assert result.conflicted is True
+    assert any("retained auxiliary" in conflict for conflict in ledger.conflicts)
+
+
 def test_handoff_preserves_competing_confirmation_pairs() -> None:
     """A findings-list handoff keeps both competing supplied pairs."""
     row = _index(7, rows=(_row(confirmation="pending"),))
