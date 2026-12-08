@@ -1217,6 +1217,7 @@ def test_cli_find_and_confirmation_do_not_write(tmp_path: Path) -> None:
         [{"source": SOURCE, "confirmation": "unavailable"}],
     )
     def snapshot() -> dict[str, tuple[int, bytes]]:
+        """Return each temporary file's modification time and content."""
         return {
             path.name: (path.stat().st_mtime_ns, path.read_bytes())
             for path in tmp_path.iterdir()
@@ -1391,6 +1392,7 @@ def test_in_process_read_commands_make_no_network_call(
     import socket
 
     def refuse(*args: object, **kwargs: object) -> None:
+        """Fail the test if any code attempts a network connection."""
         raise AssertionError("network call attempted")
 
     monkeypatch.setattr(socket, "socket", refuse)
