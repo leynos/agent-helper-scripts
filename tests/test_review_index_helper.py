@@ -1711,7 +1711,7 @@ def test_merge_reports_and_retains_an_unknown_row_supplied_disposition() -> None
     ledger = review_index.rebuild_ledger(_found(index), (), (), github)
     finding = ledger.findings[0]
     assert finding.disposition == review_index.UNKNOWN
-    assert finding.github_disposition == "fixed"
+    assert finding.github_dispositions == ("fixed",)
     conflict = next(
         conflict
         for conflict in ledger.conflicts
@@ -1730,7 +1730,80 @@ def test_handoff_keeps_a_retained_supplied_disposition() -> None:
         _found(index), (), (), first.findings
     )
     assert second.findings[0].disposition == review_index.UNKNOWN
-    assert second.findings[0].github_disposition == "fixed"
+    assert second.findings[0].github_dispositions == ("fixed",)
+
+
+def test_handoff_preserves_conflicting_dispositions_across_an_index_change() -> None:
+    """Changing the index does not overwrite an earlier supplied disposition."""
+    fixed = _index(7, rows=(_row(disposition="fixed"),))
+    unknown = _index(
+        7, rows=(_row(disposition="", evidence="", confirmation=""),)
+    )
+    supplied = (review_index.Finding(SOURCE, disposition="rejected"),)
+    first = review_index.rebuild_ledger(_found(fixed), (), (), supplied)
+    assert first.findings[0].disposition == "fixed"
+    assert first.findings[0].github_dispositions == ("rejected",)
+    second = review_index.rebuild_ledger(
+        _found(unknown), (), (), first.findings
+    )
+    assert second.findings[0].disposition == review_index.UNKNOWN
+    assert second.findings[0].github_dispositions == ("rejected", "fixed")
+    assert any(
+        "supplied disposition" in conflict for conflict in second.conflicts
+    )
+    third = review_index.rebuild_ledger(
+        _found(unknown), (), (), second.findings
+    )
+    assert third.findings[0].github_dispositions == ("rejected", "fixed")
+
+
+def test_handoff_preserves_competing_request_links() -> None:
+    """A findings-list handoff keeps the competing supplied request link."""
+    row = _index(7, rows=(_row(confirmation=f"pending: {REQUEST}"),))
+    supplied = (review_index.Finding(SOURCE, request=f"{REQUEST}-2"),)
+    first = review_index.rebuild_ledger(_found(row), (), (), supplied)
+    assert first.findings[0].request == REQUEST
+    assert first.findings[0].github_requests == (f"{REQUEST}-2",)
+    second = review_index.rebuild_ledger(_found(row), (), (), first.findings)
+    assert second.findings[0].github_requests == (f"{REQUEST}-2",)
+    changed = _index(
+        7, rows=(_row(confirmation=f"pending: {REQUEST}-3"),)
+    )
+    third = review_index.rebuild_ledger(
+        _found(changed), (), (), second.findings
+    )
+    assert third.findings[0].request == f"{REQUEST}-3"
+    assert third.findings[0].github_requests == (f"{REQUEST}-2", REQUEST)
+
+
+def test_handoff_preserves_competing_confirmation_pairs() -> None:
+    """A findings-list handoff keeps both competing supplied pairs."""
+    row = _index(7, rows=(_row(confirmation="pending"),))
+    primary = review_index.Candidate(BASE, HEAD)
+    auxiliary = review_index.Candidate(OTHER_BASE, HEAD)
+    supplied = (
+        review_index.Finding(
+            SOURCE,
+            confirmation=CONFIRMATION,
+            confirmed_candidate=primary,
+            github_confirmation=f"{CONFIRMATION}-aux",
+            github_confirmed_candidate=auxiliary,
+        ),
+    )
+    first = review_index.rebuild_ledger(_found(row), (), (), supplied)
+    pairs = {
+        pair.url: pair.candidate
+        for pair in first.findings[0].github_confirmations
+    }
+    assert pairs[CONFIRMATION] == primary
+    assert pairs[f"{CONFIRMATION}-aux"] == auxiliary
+    second = review_index.rebuild_ledger(
+        _found(row), (), (), first.findings
+    )
+    assert {
+        pair.url: pair.candidate
+        for pair in second.findings[0].github_confirmations
+    } == pairs
 
 
 def test_merge_confirmation_retains_a_supplied_pair() -> None:
@@ -1745,7 +1818,10 @@ def test_merge_confirmation_retains_a_supplied_pair() -> None:
     assert outcome.supplied_confirmation == CONFIRMATION
     assert outcome.supplied_candidate == review_index.Candidate(BASE, HEAD)
     assert outcome.aux_confirmation == CONFIRMATION
-    assert "published confirmation unavailable" in outcome.conflicts[0]
+    assert outcome.conflicts[0].kind == "unavailable"
+    assert "published confirmation unavailable" in (
+        review_index._format_conflict(outcome.conflicts[0])
+    )
 
 
 def test_merge_disposition_keeps_the_published_state() -> None:
@@ -1753,9 +1829,11 @@ def test_merge_disposition_keeps_the_published_state() -> None:
     row = review_index.Finding(SOURCE, disposition="fixed")
     finding = review_index.Finding(SOURCE, disposition="rejected")
     conflicts, retained = review_index._merge_disposition(row, finding)
-    assert retained == "rejected"
-    assert "rejected" in conflicts[0]
-    assert "fixed" in conflicts[0]
+    assert retained == ("rejected",)
+    assert conflicts[0].kind == "disposition"
+    message = review_index._format_conflict(conflicts[0])
+    assert "rejected" in message
+    assert "fixed" in message
 
 
 def test_merge_evidence_deduplicates_complete_entries() -> None:
@@ -1778,16 +1856,20 @@ def test_merge_notes_unions_and_reports_differing_notes() -> None:
     finding = review_index.Finding(SOURCE, confirmation_notes=("second",))
     conflicts, notes = review_index._merge_notes(row, finding)
     assert notes == ("first", "second")
-    assert "differing confirmation notes" in conflicts[0]
+    assert "differing confirmation notes" in (
+        review_index._format_conflict(conflicts[0])
+    )
 
 
 def test_merge_request_reports_competing_links() -> None:
     """The request unit reports both competing request links."""
     row = review_index.Finding(SOURCE, request=REQUEST)
     finding = review_index.Finding(SOURCE, request=f"{REQUEST}-2")
-    conflicts = review_index._merge_request(row, finding)
-    assert REQUEST in conflicts[0]
-    assert f"{REQUEST}-2" in conflicts[0]
+    conflicts, retained = review_index._merge_request(row, finding)
+    assert retained == (f"{REQUEST}-2",)
+    message = review_index._format_conflict(conflicts[0])
+    assert REQUEST in message
+    assert f"{REQUEST}-2" in message
 
 
 def test_unavailable_conflict_reports_a_bound_supplied_pair() -> None:
@@ -1799,7 +1881,9 @@ def test_unavailable_conflict_reports_a_bound_supplied_pair() -> None:
         confirmed_candidate=review_index.Candidate(BASE, HEAD),
     )
     conflicts = review_index._unavailable_conflict(row, finding)
-    assert "published confirmation unavailable" in conflicts[0]
+    assert "published confirmation unavailable" in (
+        review_index._format_conflict(conflicts[0])
+    )
 
 
 def test_unavailable_conflict_reports_an_auxiliary_pair() -> None:
@@ -1811,7 +1895,7 @@ def test_unavailable_conflict_reports_an_auxiliary_pair() -> None:
         github_confirmed_candidate=review_index.Candidate(BASE, HEAD),
     )
     conflicts = review_index._unavailable_conflict(row, finding)
-    assert "supplied auxiliary" in conflicts[0]
+    assert "supplied auxiliary" in review_index._format_conflict(conflicts[0])
 
 
 def test_differing_conflict_requires_two_bound_pairs() -> None:
@@ -1828,7 +1912,9 @@ def test_differing_conflict_requires_two_bound_pairs() -> None:
     )
     assert review_index._differing_conflict(row, row) == ()
     assert "differs from published" in (
-        review_index._differing_conflict(row, other)[0]
+        review_index._format_conflict(
+            review_index._differing_conflict(row, other)[0]
+        )
     )
 
 
@@ -1851,8 +1937,9 @@ def test_competing_supplied_conflict_reports_two_pairs() -> None:
         CONFIRMATION,
         review_index.Candidate(BASE, HEAD),
     )
-    assert "competing supplied confirmations" in conflicts[0]
-    assert f"{CONFIRMATION}-aux" in conflicts[0]
+    message = review_index._format_conflict(conflicts[0])
+    assert "competing supplied confirmations" in message
+    assert f"{CONFIRMATION}-aux" in message
 
 
 def test_retained_aux_conflict_reports_a_differing_published_pair() -> None:
@@ -1868,7 +1955,9 @@ def test_retained_aux_conflict_reports_a_differing_published_pair() -> None:
         github_confirmed_candidate=review_index.Candidate(BASE, HEAD),
     )
     conflicts = review_index._retained_aux_conflict(row, finding, "")
-    assert "retained auxiliary confirmation" in conflicts[0]
+    assert "retained auxiliary confirmation" in (
+        review_index._format_conflict(conflicts[0])
+    )
 
 
 def test_merge_pair_keeps_the_published_row() -> None:
@@ -1924,6 +2013,66 @@ def test_finding_record_rejects_malformed_evidence() -> None:
     """A non-string evidence entry is rejected rather than coerced."""
     with pytest.raises(ValueError, match="github_evidence"):
         review_index._findings([{"source": SOURCE, "github_evidence": [1]}])
+
+
+def test_finding_record_accepts_legacy_auxiliary_disposition() -> None:
+    """The earlier single auxiliary disposition becomes one observation."""
+    finding = review_index._findings(
+        [{"source": SOURCE, "github_disposition": "fixed"}]
+    )[0]
+    assert finding.github_dispositions == ("fixed",)
+
+
+def test_finding_record_reads_auxiliary_lists() -> None:
+    """A recovered ledger round-trips dispositions, requests and pairs."""
+    finding = review_index._findings(
+        [
+            {
+                "source": SOURCE,
+                "github_dispositions": ["rejected", "fixed"],
+                "github_requests": [REQUEST],
+                "github_confirmations": [
+                    {
+                        "url": CONFIRMATION,
+                        "candidate": {"base": BASE, "head": HEAD},
+                    }
+                ],
+            }
+        ]
+    )[0]
+    assert finding.github_dispositions == ("rejected", "fixed")
+    assert finding.github_requests == (REQUEST,)
+    assert finding.github_confirmations == (
+        review_index.ConfirmationPair(
+            CONFIRMATION, review_index.Candidate(BASE, HEAD)
+        ),
+    )
+
+
+def test_finding_record_rejects_a_malformed_confirmation_pair() -> None:
+    """A retained pair must carry a supported response URL."""
+    with pytest.raises(ValueError, match="github_confirmations"):
+        review_index._findings(
+            [{"source": SOURCE, "github_confirmations": [{"url": "nope"}]}]
+        )
+
+
+def test_conflict_records_render_separately_from_policy() -> None:
+    """Policy returns conflict records and one formatter renders them."""
+    row = review_index.Finding(SOURCE, disposition="fixed", request=REQUEST)
+    finding = review_index.Finding(
+        SOURCE, disposition="rejected", request=f"{REQUEST}-2"
+    )
+    disposition_records, _ = review_index._merge_disposition(row, finding)
+    assert disposition_records[0].kind == "disposition"
+    message = review_index._format_conflict(disposition_records[0])
+    assert "rejected" in message
+    assert "fixed" in message
+    request_records, _ = review_index._merge_request(row, finding)
+    assert request_records[0].kind == "request"
+    message = review_index._format_conflict(request_records[0])
+    assert REQUEST in message
+    assert f"{REQUEST}-2" in message
 
 
 def test_merge_reports_an_edited_response_candidate() -> None:

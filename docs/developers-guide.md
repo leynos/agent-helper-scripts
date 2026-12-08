@@ -994,12 +994,13 @@ base/head pair. `find` and `rebuild` read the slurped paginated issue-comment
 pages that `gh api --paginate --slurp` prints; `confirmation` reads recovered
 finding records or a rebuilt ledger. None of the commands writes to GitHub.
 `rebuild` also accepts GitHub findings that are not yet in the index. It keeps
-them, marked conflicted: a supplied disposition such as `fixed` is preserved in
-the auxiliary record, while an omitted disposition stays unknown.
-`tests/review_index_test_support.py` loads the shipped file by path.
-`tests/test_review_index_helper.py` covers lookup, recovery and confirmation;
-`tests/test_review_index_properties.py` checks page-partition,
-candidate-binding and draft invariants;
+them, marked conflicted, with a supplied disposition such as `fixed` left in
+the finding's `disposition` field; an omitted disposition stays unknown. When a
+finding matches a published row, a differing supplied disposition is retained
+separately in `github_dispositions`. `tests/review_index_test_support.py` loads
+the shipped file by path. `tests/test_review_index_helper.py` covers lookup,
+recovery and confirmation; `tests/test_review_index_properties.py` checks
+page-partition, candidate-binding and draft invariants;
 `tests/test_review_index_gh_boundary.py` drives a recorded `gh` stand-in and
 feeds its paginated output to the helper.
 `tests/pr_review_index_contract_support.py` holds the section-local rule table

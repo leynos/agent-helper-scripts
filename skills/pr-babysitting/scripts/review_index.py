@@ -69,6 +69,14 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class ConfirmationPair:
+    """A response permalink retained with the candidate it covered."""
+
+    url: str
+    candidate: Candidate | None = None
+
+
+@dataclass(frozen=True)
 class Comment:
     """One issue comment from a GitHub discussion listing."""
 
@@ -89,7 +97,9 @@ class Finding:
     request: str | None = None
     confirmation_notes: tuple[str, ...] = ()
     github_evidence: tuple[str, ...] = ()
-    github_disposition: str = ""
+    github_dispositions: tuple[str, ...] = ()
+    github_requests: tuple[str, ...] = ()
+    github_confirmations: tuple[ConfirmationPair, ...] = ()
     github_confirmation: str = ""
     github_confirmed_candidate: Candidate | None = None
     conflicted: bool = False
@@ -456,19 +466,92 @@ def _reject_duplicate(finding: Finding) -> None:
 
 
 @dataclass(frozen=True)
+class _Conflict:
+    """One reconciliation conflict, before it is rendered as a message."""
+
+    finding: Finding
+    kind: str
+    supplied: str = ""
+    supplied_candidate: Candidate | None = None
+    published: str = ""
+    published_candidate: Candidate | None = None
+    other: str = ""
+    other_candidate: Candidate | None = None
+    row_notes: tuple[str, ...] = ()
+    new_notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class _ConfirmationMerge:
     """The confirmation evidence one matched finding retains through a merge."""
 
-    conflicts: tuple[str, ...]
+    conflicts: tuple[_Conflict, ...]
     supplied_confirmation: str
     supplied_candidate: Candidate | None
     aux_confirmation: str
     aux_candidate: Candidate | None
+    confirmations: tuple[ConfirmationPair, ...]
 
 
 def _finding_conflict(finding: Finding, detail: str) -> str:
     """Return one conflict message prefixed with the finding's identity."""
     return f"{finding.source} {finding.label}: {detail}"
+
+
+def _format_conflict(conflict: _Conflict) -> str:
+    """Render one structured conflict as the ledger's message."""
+    match conflict.kind:
+        case "unavailable":
+            detail = (
+                f"published confirmation unavailable but supplied"
+                f" {conflict.supplied}"
+                f" {_candidate_text(conflict.supplied_candidate)}"
+            )
+        case "unavailable-aux":
+            detail = (
+                f"published confirmation unavailable but supplied auxiliary"
+                f" {conflict.supplied or 'none'}"
+                f" {_candidate_text(conflict.supplied_candidate)}"
+            )
+        case "differing":
+            detail = (
+                f"supplied confirmation {conflict.supplied}"
+                f" {_candidate_text(conflict.supplied_candidate)} differs from"
+                f" published {conflict.published}"
+                f" {_candidate_text(conflict.published_candidate)}"
+            )
+        case "competing-supplied":
+            detail = (
+                f"competing supplied confirmations {conflict.supplied}"
+                f" {_candidate_text(conflict.supplied_candidate)} and"
+                f" {conflict.other}"
+                f" {_candidate_text(conflict.other_candidate)}"
+            )
+        case "retained-aux":
+            detail = (
+                f"retained auxiliary confirmation {conflict.supplied}"
+                f" {_candidate_text(conflict.supplied_candidate)}"
+                f" differs from published {conflict.published}"
+                f" {_candidate_text(conflict.published_candidate)}"
+            )
+        case "disposition":
+            detail = (
+                f"supplied disposition {conflict.supplied} differs from"
+                f" published {conflict.published}"
+            )
+        case "notes":
+            detail = (
+                f"differing confirmation notes {conflict.row_notes!r} and"
+                f" {conflict.new_notes!r}"
+            )
+        case "request":
+            detail = (
+                f"competing request links {conflict.published} and"
+                f" {conflict.supplied}"
+            )
+        case _:
+            raise ValueError(f"unknown conflict kind: {conflict.kind}")
+    return _finding_conflict(conflict.finding, detail)
 
 
 def _pairs_differ(row: Finding, finding: Finding) -> bool:
@@ -479,44 +562,47 @@ def _pairs_differ(row: Finding, finding: Finding) -> bool:
     )
 
 
-def _unavailable_conflict(row: Finding, finding: Finding) -> tuple[str, ...]:
+def _unavailable_conflict(
+    row: Finding, finding: Finding
+) -> tuple[_Conflict, ...]:
     """Report supplied confirmation evidence a published row cannot confirm."""
     if row.confirmation != UNAVAILABLE:
         return ()
     if _bound(finding):
         return (
-            _finding_conflict(
+            _Conflict(
                 finding,
-                f"published confirmation unavailable but supplied"
-                f" {finding.confirmation}"
-                f" {_candidate_text(finding.confirmed_candidate)}",
+                "unavailable",
+                supplied=finding.confirmation,
+                supplied_candidate=finding.confirmed_candidate,
             ),
         )
     if finding.github_confirmed_candidate is not None:
         return (
-            _finding_conflict(
+            _Conflict(
                 finding,
-                f"published confirmation unavailable but supplied auxiliary"
-                f" {finding.github_confirmation or 'none'}"
-                f" {_candidate_text(finding.github_confirmed_candidate)}",
+                "unavailable-aux",
+                supplied=finding.github_confirmation,
+                supplied_candidate=finding.github_confirmed_candidate,
             ),
         )
     return ()
 
 
-def _differing_conflict(row: Finding, finding: Finding) -> tuple[str, ...]:
+def _differing_conflict(row: Finding, finding: Finding) -> tuple[_Conflict, ...]:
     """Report two bound confirmations that name different candidates."""
     if not (_bound(row) and _bound(finding)):
         return ()
     if not _pairs_differ(row, finding):
         return ()
     return (
-        _finding_conflict(
+        _Conflict(
             finding,
-            f"supplied confirmation {finding.confirmation}"
-            f" {_candidate_text(finding.confirmed_candidate)} differs from"
-            f" published {row.confirmation}"
-            f" {_candidate_text(row.confirmed_candidate)}",
+            "differing",
+            supplied=finding.confirmation,
+            supplied_candidate=finding.confirmed_candidate,
+            published=row.confirmation,
+            published_candidate=row.confirmed_candidate,
         ),
     )
 
@@ -536,7 +622,7 @@ def _competing_supplied_conflict(
     finding: Finding,
     supplied_confirmation: str,
     supplied_candidate: Candidate | None,
-) -> tuple[str, ...]:
+) -> tuple[_Conflict, ...]:
     """Report an auxiliary confirmation that competes with the supplied pair."""
     if not (
         finding.github_confirmation
@@ -548,20 +634,20 @@ def _competing_supplied_conflict(
     ):
         return ()
     return (
-        _finding_conflict(
+        _Conflict(
             finding,
-            f"competing supplied confirmations"
-            f" {finding.github_confirmation}"
-            f" {_candidate_text(finding.github_confirmed_candidate)} and"
-            f" {supplied_confirmation}"
-            f" {_candidate_text(supplied_candidate)}",
+            "competing-supplied",
+            supplied=finding.github_confirmation,
+            supplied_candidate=finding.github_confirmed_candidate,
+            other=supplied_confirmation,
+            other_candidate=supplied_candidate,
         ),
     )
 
 
 def _retained_aux_conflict(
     row: Finding, finding: Finding, supplied_confirmation: str
-) -> tuple[str, ...]:
+) -> tuple[_Conflict, ...]:
     """Report a retained auxiliary pair the published row does not confirm."""
     if supplied_confirmation or not _bound(row):
         return ()
@@ -573,15 +659,34 @@ def _retained_aux_conflict(
     ):
         return ()
     return (
-        _finding_conflict(
+        _Conflict(
             finding,
-            f"retained auxiliary confirmation"
-            f" {finding.github_confirmation}"
-            f" {_candidate_text(finding.github_confirmed_candidate)}"
-            f" differs from published {row.confirmation}"
-            f" {_candidate_text(row.confirmed_candidate)}",
+            "retained-aux",
+            supplied=finding.github_confirmation,
+            supplied_candidate=finding.github_confirmed_candidate,
+            published=row.confirmation,
+            published_candidate=row.confirmed_candidate,
         ),
     )
+
+
+def _retained_confirmations(
+    finding: Finding,
+    supplied_confirmation: str,
+    supplied_candidate: Candidate | None,
+) -> tuple[ConfirmationPair, ...]:
+    """Return every supplied confirmation pair the merge must not lose."""
+    observed = list(finding.github_confirmations)
+    if supplied_confirmation:
+        observed.append(ConfirmationPair(supplied_confirmation, supplied_candidate))
+    if finding.github_confirmation:
+        observed.append(
+            ConfirmationPair(
+                finding.github_confirmation,
+                finding.github_confirmed_candidate,
+            )
+        )
+    return tuple(dict.fromkeys(observed))
 
 
 def _merge_confirmation(row: Finding, finding: Finding) -> _ConfirmationMerge:
@@ -610,30 +715,35 @@ def _merge_confirmation(row: Finding, finding: Finding) -> _ConfirmationMerge:
         supplied_candidate=supplied_candidate,
         aux_confirmation=aux_confirmation,
         aux_candidate=aux_candidate,
+        confirmations=_retained_confirmations(
+            finding, supplied_confirmation, supplied_candidate
+        ),
     )
 
 
 def _merge_disposition(
     row: Finding, finding: Finding
-) -> tuple[tuple[str, ...], str]:
+) -> tuple[tuple[_Conflict, ...], tuple[str, ...]]:
     """Reconcile a supplied disposition without overwriting the published one."""
+    observed = tuple(finding.github_dispositions)
     if finding.disposition == UNKNOWN or finding.disposition == row.disposition:
-        return (), finding.github_disposition
+        return (), observed
     return (
         (
-            _finding_conflict(
+            _Conflict(
                 finding,
-                f"supplied disposition {finding.disposition} differs from"
-                f" published {row.disposition}",
+                "disposition",
+                supplied=finding.disposition,
+                published=row.disposition,
             ),
         ),
-        finding.disposition,
+        tuple(dict.fromkeys((*observed, finding.disposition))),
     )
 
 
 def _merge_notes(
     row: Finding, finding: Finding
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
+) -> tuple[tuple[_Conflict, ...], tuple[str, ...]]:
     """Reconcile confirmation notes, reporting notes the union would hide."""
     row_notes = tuple(row.confirmation_notes)
     new_notes = tuple(finding.confirmation_notes)
@@ -641,10 +751,11 @@ def _merge_notes(
     if row_notes and new_notes and not set(row_notes).issubset(new_notes):
         return (
             (
-                _finding_conflict(
+                _Conflict(
                     finding,
-                    f"differing confirmation notes"
-                    f" {row_notes!r} and {new_notes!r}",
+                    "notes",
+                    row_notes=row_notes,
+                    new_notes=new_notes,
                 ),
             ),
             notes,
@@ -668,17 +779,24 @@ def _merge_evidence(row: Finding, finding: Finding) -> tuple[str, ...]:
     )
 
 
-def _merge_request(row: Finding, finding: Finding) -> tuple[str, ...]:
-    """Report competing request links without choosing between them."""
+def _merge_request(
+    row: Finding, finding: Finding
+) -> tuple[tuple[_Conflict, ...], tuple[str, ...]]:
+    """Reconcile request links without losing the competing supplied link."""
+    observed = tuple(finding.github_requests)
     if row.request and finding.request and row.request != finding.request:
         return (
-            _finding_conflict(
-                finding,
-                f"competing request links {row.request} and"
-                f" {finding.request}",
+            (
+                _Conflict(
+                    finding,
+                    "request",
+                    supplied=finding.request,
+                    published=row.request,
+                ),
             ),
+            tuple(dict.fromkeys((*observed, finding.request))),
         )
-    return ()
+    return (), observed
 
 
 def _merge_pair(
@@ -686,10 +804,10 @@ def _merge_pair(
 ) -> tuple[Finding, tuple[str, ...]]:
     """Merge one supplied finding into its published row and report conflicts."""
     confirmation = _merge_confirmation(row, finding)
-    disposition_conflicts, retained_disposition = _merge_disposition(row, finding)
+    disposition_conflicts, dispositions = _merge_disposition(row, finding)
     github_evidence = _merge_evidence(row, finding)
     note_conflicts, notes = _merge_notes(row, finding)
-    request_conflicts = _merge_request(row, finding)
+    request_conflicts, requests = _merge_request(row, finding)
     merged = replace(
         row,
         evidence=row.evidence or finding.evidence,
@@ -698,17 +816,20 @@ def _merge_pair(
         request=row.request or finding.request,
         confirmation_notes=notes,
         github_evidence=github_evidence,
-        github_disposition=retained_disposition,
+        github_dispositions=dispositions,
+        github_requests=requests,
+        github_confirmations=confirmation.confirmations,
         github_confirmation=confirmation.aux_confirmation,
         github_confirmed_candidate=confirmation.aux_candidate,
         conflicted=finding.conflicted or bool(confirmation.conflicts),
     )
-    conflicts = (
+    records = (
         *confirmation.conflicts,
         *disposition_conflicts,
         *note_conflicts,
         *request_conflicts,
     )
+    conflicts = tuple(_format_conflict(record) for record in records)
     return merged, conflicts
 
 
@@ -1040,6 +1161,50 @@ def _github_evidence_field(item: dict[str, object]) -> tuple[str, ...]:
     raise ValueError("github_evidence is not a JSON list of strings")
 
 
+def _github_dispositions_field(item: dict[str, object]) -> tuple[str, ...]:
+    """Read retained dispositions, accepting the earlier single field."""
+    raw = item.get("github_dispositions")
+    if raw is None:
+        legacy = item.get("github_disposition", "")
+        return (legacy,) if legacy else ()
+    if isinstance(raw, list) and all(isinstance(value, str) for value in raw):
+        return tuple(raw)
+    raise ValueError("github_dispositions is not a JSON list of strings")
+
+
+def _github_requests_field(item: dict[str, object]) -> tuple[str, ...]:
+    """Read retained request links, rejecting malformed values."""
+    raw = item.get("github_requests", [])
+    if isinstance(raw, list) and all(isinstance(value, str) for value in raw):
+        return tuple(raw)
+    raise ValueError("github_requests is not a JSON list of strings")
+
+
+def _confirmation_pair(value: object) -> ConfirmationPair:
+    """Convert one retained confirmation record into a pair."""
+    if not isinstance(value, dict):
+        raise ValueError("github_confirmations entry is not a JSON object")
+    url = str(value.get("url", ""))
+    if _RESPONSE_URL.fullmatch(url) is None:
+        raise ValueError(
+            "github_confirmations url is not a supported response URL"
+        )
+    return ConfirmationPair(
+        url=url,
+        candidate=_candidate_field(value, "candidate"),
+    )
+
+
+def _github_confirmations_field(
+    item: dict[str, object],
+) -> tuple[ConfirmationPair, ...]:
+    """Read retained confirmation pairs, rejecting malformed values."""
+    raw = item.get("github_confirmations", [])
+    if not isinstance(raw, list):
+        raise ValueError("github_confirmations is not a JSON list")
+    return tuple(_confirmation_pair(value) for value in raw)
+
+
 def _finding_record(item: dict[str, object]) -> Finding:
     """Convert one JSON finding record, validating every auxiliary field."""
     confirmed = _candidate_field(item, "confirmed_candidate")
@@ -1056,7 +1221,9 @@ def _finding_record(item: dict[str, object]) -> Finding:
         request=item.get("request"),
         confirmation_notes=_notes_field(item),
         github_evidence=_github_evidence_field(item),
-        github_disposition=str(item.get("github_disposition", "")),
+        github_dispositions=_github_dispositions_field(item),
+        github_requests=_github_requests_field(item),
+        github_confirmations=_github_confirmations_field(item),
         github_confirmation=github_confirmation,
         github_confirmed_candidate=supplied_candidate,
         conflicted=bool(item.get("conflicted", False)),
@@ -1108,7 +1275,22 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
                 "request": finding.request,
                 "conflicted": finding.conflicted,
                 "github_evidence": list(finding.github_evidence),
-                "github_disposition": finding.github_disposition,
+                "github_dispositions": list(finding.github_dispositions),
+                "github_requests": list(finding.github_requests),
+                "github_confirmations": [
+                    {
+                        "url": pair.url,
+                        "candidate": (
+                            None
+                            if pair.candidate is None
+                            else {
+                                "base": pair.candidate.base,
+                                "head": pair.candidate.head,
+                            }
+                        ),
+                    }
+                    for pair in finding.github_confirmations
+                ],
                 "github_confirmation": finding.github_confirmation,
                 "github_confirmed_candidate": (
                     None
