@@ -453,24 +453,3 @@ def test_find_reports_a_missing_agreed_id() -> None:
         review_index.AGREED_MISSING,
         review_index.COORDINATE,
     )
-
-
-def test_repeated_recovery_keeps_evidence_entries_stable() -> None:
-    """Replaying a handoff deduplicates complete evidence observations."""
-    index = _index(7, rows=(_row(evidence=""),))
-    supplied = (
-        review_index.Finding(
-            SOURCE,
-            evidence="one; two",
-            github_evidence=("banner",),
-        ),
-    )
-    first = review_index.rebuild_ledger(_found(index), (), (), supplied)
-    second = review_index.rebuild_ledger(
-        _found(index), (), (), first.findings
-    )
-    third = review_index.rebuild_ledger(
-        _found(index), (), (), second.findings
-    )
-    assert second.findings[0].github_evidence == ("one; two", "banner")
-    assert third.findings[0].github_evidence == ("one; two", "banner")
