@@ -684,6 +684,18 @@ def test_rebuild_ignores_an_auxiliary_state_beside_a_bound_response() -> None:
         confirmation_state(second.findings[0], Candidate(BASE, HEAD))
         == PENDING
     )
+    bound = _index(
+        7,
+        rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),),
+    )
+    third = rebuild_ledger(
+        _found(bound), (), (), second.findings
+    )
+    assert third.findings[0].conflicted is False
+    assert (
+        confirmation_state(third.findings[0], Candidate(BASE, HEAD))
+        == CONFIRMED
+    )
 
 
 def test_handoff_reports_competing_list_pairs_against_a_pending_row() -> None:
@@ -953,7 +965,13 @@ def test_rebuild_refuses_an_uneditable_index() -> None:
 def test_persisted_confirmation_conflict_survives_a_missing_row() -> None:
     """A genuine conflict remains after a missing row is restored."""
     unavailable = _index(7, rows=(_row(confirmation="unavailable"),))
-    supplied = (Finding(SOURCE, confirmation=CONFIRMATION),)
+    supplied = (
+        Finding(
+            SOURCE,
+            confirmation=CONFIRMATION,
+            confirmed_candidate=Candidate(BASE, HEAD),
+        ),
+    )
     first = rebuild_ledger(_found(unavailable), (), (), supplied)
     assert first.findings[0].conflicted is True
     empty = _index(7)
