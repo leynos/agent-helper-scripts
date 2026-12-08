@@ -129,7 +129,8 @@ class Finding:
     fields retain observations from earlier GitHub reads or handoffs that
     must survive recovery even when the published row does not carry them.
     A consumer must not report a candidate as confirmed while ``conflicted``
-    is true; the confirmation state function enforces that rule.
+    or ``missing_index_row`` is true; the confirmation state function
+    enforces that rule.
 
     Attributes
     ----------
@@ -163,11 +164,11 @@ class Finding:
     github_confirmed_candidate : Candidate | None
         Candidate bound to ``github_confirmation`` when it was bound.
     conflicted : bool
-        True when retained evidence disagrees with the published row, or when
-        the finding has no matching index row.
+        True when retained confirmation evidence disagrees with the published
+        row. It persists across handoffs until the evidence is reconciled.
     missing_index_row : bool
         True when the finding had no matching index row. A restored matching
-        row clears this blocker while genuine confirmation conflicts remain.
+        row clears this blocker; a genuine ``conflicted`` flag remains.
     """
 
     source: str

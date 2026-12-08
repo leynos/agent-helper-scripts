@@ -427,9 +427,7 @@ def merge_pair(
         github_confirmations=confirmation.confirmations,
         github_confirmation=confirmation.aux_confirmation,
         github_confirmed_candidate=confirmation.aux_candidate,
-        conflicted=(
-            finding.conflicted and not finding.missing_index_row
-        ) or bool(confirmation.conflicts),
+        conflicted=finding.conflicted or bool(confirmation.conflicts),
         missing_index_row=False,
     )
     records = (
@@ -478,11 +476,7 @@ def merge_findings(
         row = rows.pop(finding.key, None)
         if row is None:
             merged.append(
-                replace(
-                    finding,
-                    conflicted=True,
-                    missing_index_row=True,
-                )
+                replace(finding, missing_index_row=True)
             )
             continue
         pair, pair_conflicts = merge_pair(row, finding)
@@ -531,7 +525,7 @@ def confirmation_state(finding: Finding, candidate: Candidate) -> str:
         ``pending`` or ``unavailable`` state, or ``conflicted`` when retained
         evidence disagrees with what the row records.
     """
-    if finding.conflicted:
+    if finding.conflicted or finding.missing_index_row:
         return CONFLICTED
     state = confirmation_state_text(finding.confirmation)
     if state == PENDING:

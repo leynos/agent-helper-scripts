@@ -376,7 +376,8 @@ def test_unindexed_finding_reports_conflicted() -> None:
     )
     ledger = rebuild_ledger(_found(index), (), (), github)
     finding = ledger.findings[0]
-    assert finding.conflicted is True
+    assert finding.missing_index_row is True
+    assert finding.conflicted is False
     assert (
         confirmation_state(
             finding, Candidate(BASE, HEAD)
@@ -903,7 +904,8 @@ def test_restored_row_clears_the_missing_row_conflict() -> None:
         ),
     )
     first = rebuild_ledger(_found(empty), (), (), supplied)
-    assert first.findings[0].conflicted is True
+    assert first.findings[0].missing_index_row is True
+    assert first.findings[0].conflicted is False
     assert (
         confirmation_state(
             first.findings[0], Candidate(BASE, HEAD)
@@ -917,6 +919,7 @@ def test_restored_row_clears_the_missing_row_conflict() -> None:
     second = rebuild_ledger(
         _found(restored), (), (), first.findings
     )
+    assert second.findings[0].missing_index_row is False
     assert second.findings[0].conflicted is False
     assert (
         confirmation_state(
@@ -945,3 +948,28 @@ def test_rebuild_refuses_an_uneditable_index() -> None:
     lookup = find_index(((_index(7),),), 326, can_edit=False)
     with pytest.raises(ValueError, match="not editable"):
         rebuild_ledger(lookup, (), ())
+
+
+def test_persisted_confirmation_conflict_survives_a_missing_row() -> None:
+    """A genuine conflict remains after a missing row is restored."""
+    unavailable = _index(7, rows=(_row(confirmation="unavailable"),))
+    supplied = (Finding(SOURCE, confirmation=CONFIRMATION),)
+    first = rebuild_ledger(_found(unavailable), (), (), supplied)
+    assert first.findings[0].conflicted is True
+    empty = _index(7)
+    second = rebuild_ledger(_found(empty), (), (), first.findings)
+    assert second.findings[0].missing_index_row is True
+    assert second.findings[0].conflicted is True
+    restored = _index(
+        7,
+        rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),),
+    )
+    third = rebuild_ledger(_found(restored), (), (), second.findings)
+    assert third.findings[0].missing_index_row is False
+    assert third.findings[0].conflicted is True
+    assert (
+        confirmation_state(
+            third.findings[0], Candidate(BASE, HEAD)
+        )
+        == CONFLICTED
+    )
