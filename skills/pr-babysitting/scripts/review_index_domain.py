@@ -261,10 +261,7 @@ def _differing_conflict(row: Finding, finding: Finding) -> tuple[_Conflict, ...]
     if _bound(finding):
         if not _pairs_differ(row, finding):
             return ()
-    elif (
-        _RESPONSE_URL.fullmatch(finding.confirmation) is None
-        or finding.confirmation == row.confirmation
-    ):
+    elif _RESPONSE_URL.fullmatch(finding.confirmation) is None:
         return ()
     return (
         _Conflict(
@@ -298,7 +295,10 @@ def _competing_supplied_conflict(
     pairs: list[ConfirmationPair] = []
     if supplied_confirmation:
         pairs.append(ConfirmationPair(supplied_confirmation, supplied_candidate))
-    if finding.github_confirmation:
+    if (
+        finding.github_confirmation
+        and _RESPONSE_URL.fullmatch(finding.github_confirmation) is not None
+    ):
         pairs.append(
             ConfirmationPair(
                 finding.github_confirmation,
@@ -330,7 +330,11 @@ def _retained_aux_conflict(
     if not _bound(row):
         return ()
     pairs: list[ConfirmationPair] = list(finding.github_confirmations)
-    if not supplied_confirmation and finding.github_confirmation:
+    if (
+        not supplied_confirmation
+        and finding.github_confirmation
+        and _RESPONSE_URL.fullmatch(finding.github_confirmation) is not None
+    ):
         pairs.insert(
             0,
             ConfirmationPair(

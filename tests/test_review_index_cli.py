@@ -335,6 +335,63 @@ def test_cli_confirmation_reports_a_conflict(tmp_path: Path) -> None:
     assert json.loads(done.stdout)[0]["state"] == review_index.CONFLICTED
 
 
+def test_cli_confirmation_reads_retained_evidence_directly(tmp_path: Path) -> None:
+    """The confirmation command reads retained pairs without a rebuild."""
+    found = _write(
+        tmp_path,
+        "list-only.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": review_index.UNAVAILABLE,
+                "github_confirmations": [
+                    {
+                        "url": CONFIRMATION,
+                        "candidate": {"base": BASE, "head": HEAD},
+                    }
+                ],
+            }
+        ],
+    )
+    done = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(found)
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)[0]["state"] == review_index.CONFLICTED
+    plain = _write(
+        tmp_path,
+        "plain.json",
+        [{"source": SOURCE, "confirmation": review_index.UNAVAILABLE}],
+    )
+    done = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(plain)
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)[0]["state"] == review_index.UNAVAILABLE
+    exact = _write(
+        tmp_path,
+        "exact.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+                "github_confirmations": [
+                    {
+                        "url": CONFIRMATION,
+                        "candidate": {"base": BASE, "head": HEAD},
+                    }
+                ],
+            }
+        ],
+    )
+    done = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(exact)
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)[0]["state"] == review_index.CONFIRMED
+
+
 def test_cli_confirmation_outputs_the_label(tmp_path: Path) -> None:
     """Findings sharing a source remain distinguishable in the CLI output."""
     rows = (
