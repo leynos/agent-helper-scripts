@@ -99,7 +99,10 @@ case "$1 $2" in
       pending=1
     fi
     if [ "${FAKE_EXTERNAL_PROVIDERS:-0}" = 1 ]; then
-      if [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
+      if [ "${FAKE_PROVIDER_NO_TARGET:-0}" = 1 ]; then
+        rollup='[{"__typename":"StatusContext","context":"Build",\
+"state":"SUCCESS"}]'
+      elif [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
         rollup='[{"__typename":"StatusContext","context":"Build",\
 "state":"SUCCESS","targetUrl":"https://status.example/build"}]'
       else
@@ -211,7 +214,13 @@ case "$1 $2" in
     wait "$sleeper"
     ;;
   "api repos/"*"/check-runs?per_page=100")
-    if [ "${FAKE_PROVIDER_PENDING_AND_COMPLETE:-0}" = 1 ]; then
+    if [ "${FAKE_PROVIDER_PENDING_DIFFERENT_URL:-0}" = 1 ]; then
+      printf '[{"total_count":2,"check_runs":[\
+{"name":"Build","status":"completed","app":{"slug":"app-a","name":"App A"},\
+"html_url":"https://app.example/build"},\
+{"name":"Build","status":"in_progress","app":{"slug":"app-a","name":"App A"},\
+"html_url":"https://pending.example/build"}]}]\\n'
+    elif [ "${FAKE_PROVIDER_PENDING_AND_COMPLETE:-0}" = 1 ]; then
       printf '[{"total_count":2,"check_runs":[\
 {"name":"Build","status":"completed","app":{"slug":"app-a","name":"App A"},\
 "html_url":"https://app.example/build"},\
@@ -228,7 +237,10 @@ case "$1 $2" in
     fi
     ;;
   "api repos/"*"/statuses?per_page=100")
-    if [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
+    if [ "${FAKE_PROVIDER_NO_TARGET:-0}" = 1 ]; then
+      printf '[[{"context":"Build","state":"success",\
+"creator":{"login":"app-a"},"created_at":"2026-01-02T00:00:00Z"}]]\\n'
+    elif [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
       printf '[[{"context":"Build","state":"success",\
 "creator":{"login":"app-b"},"created_at":"2026-01-02T00:00:00Z",\
 "target_url":"https://status.example/build"},\
@@ -277,6 +289,8 @@ class ObserverOptions:
     provider_pending: bool = False
     provider_historical: bool = False
     provider_pending_and_complete: bool = False
+    provider_no_target: bool = False
+    provider_pending_different_url: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -362,6 +376,12 @@ def _environment(
             ),
             "FAKE_PROVIDER_PENDING_AND_COMPLETE": (
                 "1" if options.provider_pending_and_complete else "0"
+            ),
+            "FAKE_PROVIDER_NO_TARGET": (
+                "1" if options.provider_no_target else "0"
+            ),
+            "FAKE_PROVIDER_PENDING_DIFFERENT_URL": (
+                "1" if options.provider_pending_different_url else "0"
             ),
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
@@ -915,6 +935,40 @@ def test_completed_and_pending_same_name_run_do_not_match(tmp_path: Path) -> Non
             notice="Listening for events.",
             external_providers=True,
             provider_pending_and_complete=True,
+            expected_checks="app-a::Build",
+            allowance=2,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_status_without_target_url_still_matches(tmp_path: Path) -> None:
+    """A status without a target URL is matched by context, creator and state."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_no_target=True,
+            expected_checks="app-a::Build",
+            allowance=10,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+
+
+def test_pending_run_at_a_different_url_keeps_the_wait_open(
+    tmp_path: Path,
+) -> None:
+    """A pending same-provider run at another URL is not ignored."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_pending_different_url=True,
             expected_checks="app-a::Build",
             allowance=2,
         ),

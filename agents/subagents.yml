@@ -1213,14 +1213,19 @@ agent_tools_subagents:
                 return 1
               fi
               provider_state_dir=${call_dir:-$bundle_dir}
+              rollup_present=$(jq -r --arg n "$entry_name" '
+                [.statusCheckRollup[]
+                  | select((.name // .context) == $n)] | length' "$entry_json" \
+                2>/dev/null) || rollup_present=0
+              if [ "$rollup_present" -eq 0 ]; then
+                return 1
+              fi
               rollup_details=$(jq -r --arg n "$entry_name" '
                 .statusCheckRollup[]
                 | select((.name // .context) == $n)
                 | (.detailsUrl // .targetUrl // "")' "$entry_json" \
                 2>/dev/null) || rollup_details=""
-              if [ -z "$rollup_details" ]; then
-                return 1
-              fi
+              rollup_details=${rollup_details:-__no_url__}
               check_runs_json=$(timeout "${provider_seconds}s" gh api \
                 "repos/$repo/commits/$expected_head/check-runs?per_page=100" \
                 --paginate --slurp \
@@ -1236,12 +1241,10 @@ agent_tools_subagents:
               while IFS= read -r rollup_detail; do
                 [ -n "$rollup_detail" ] || continue
                 if printf '%s' "$check_runs_json" | jq -e \
-                  --arg d "$rollup_detail" --arg w "$entry_workflow" \
-                  --arg n "$entry_name" '
+                  --arg w "$entry_workflow" --arg n "$entry_name" '
                   ([.[].check_runs[]]
                     | map(select(.name == $n
-                        and (.app.slug == $w or .app.name == $w)
-                        and (.html_url == $d or .details_url == $d)))) as $rows
+                        and (.app.slug == $w or .app.name == $w)))) as $rows
                   | (($rows | map(select(.status == "completed")) | length) > 0)
                     and (($rows | map(select(.status != "completed")) | length) == 0)
                   ' >/dev/null 2>&1; then
@@ -1272,13 +1275,11 @@ agent_tools_subagents:
               while IFS= read -r rollup_detail; do
                 [ -n "$rollup_detail" ] || continue
                 if printf '%s' "$statuses_json" | jq -e \
-                  --arg d "$rollup_detail" --arg w "$entry_workflow" \
-                  --arg n "$entry_name" '
+                  --arg w "$entry_workflow" --arg n "$entry_name" '
                   [.[][]]
                   | sort_by(.created_at) | reverse
                   | group_by(.context) | map(.[0]) | .[]
                   | select(.context == $n and .creator.login == $w
-                      and .target_url == $d
                       and (.state == "success" or .state == "failure"
                         or .state == "error"))' >/dev/null 2>&1; then
                   return 0
@@ -1678,14 +1679,19 @@ agent_tools_subagents:
                 return 1
               fi
               provider_state_dir=${call_dir:-$bundle_dir}
+              rollup_present=$(jq -r --arg n "$entry_name" '
+                [.statusCheckRollup[]
+                  | select((.name // .context) == $n)] | length' "$entry_json" \
+                2>/dev/null) || rollup_present=0
+              if [ "$rollup_present" -eq 0 ]; then
+                return 1
+              fi
               rollup_details=$(jq -r --arg n "$entry_name" '
                 .statusCheckRollup[]
                 | select((.name // .context) == $n)
                 | (.detailsUrl // .targetUrl // "")' "$entry_json" \
                 2>/dev/null) || rollup_details=""
-              if [ -z "$rollup_details" ]; then
-                return 1
-              fi
+              rollup_details=${rollup_details:-__no_url__}
               check_runs_json=$(timeout "${provider_seconds}s" gh api \
                 "repos/$repo/commits/$expected_head/check-runs?per_page=100" \
                 --paginate --slurp \
@@ -1701,12 +1707,10 @@ agent_tools_subagents:
               while IFS= read -r rollup_detail; do
                 [ -n "$rollup_detail" ] || continue
                 if printf '%s' "$check_runs_json" | jq -e \
-                  --arg d "$rollup_detail" --arg w "$entry_workflow" \
-                  --arg n "$entry_name" '
+                  --arg w "$entry_workflow" --arg n "$entry_name" '
                   ([.[].check_runs[]]
                     | map(select(.name == $n
-                        and (.app.slug == $w or .app.name == $w)
-                        and (.html_url == $d or .details_url == $d)))) as $rows
+                        and (.app.slug == $w or .app.name == $w)))) as $rows
                   | (($rows | map(select(.status == "completed")) | length) > 0)
                     and (($rows | map(select(.status != "completed")) | length) == 0)
                   ' >/dev/null 2>&1; then
@@ -1737,13 +1741,11 @@ agent_tools_subagents:
               while IFS= read -r rollup_detail; do
                 [ -n "$rollup_detail" ] || continue
                 if printf '%s' "$statuses_json" | jq -e \
-                  --arg d "$rollup_detail" --arg w "$entry_workflow" \
-                  --arg n "$entry_name" '
+                  --arg w "$entry_workflow" --arg n "$entry_name" '
                   [.[][]]
                   | sort_by(.created_at) | reverse
                   | group_by(.context) | map(.[0]) | .[]
                   | select(.context == $n and .creator.login == $w
-                      and .target_url == $d
                       and (.state == "success" or .state == "failure"
                         or .state == "error"))' >/dev/null 2>&1; then
                   return 0
