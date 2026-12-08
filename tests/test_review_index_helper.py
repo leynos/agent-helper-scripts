@@ -1287,6 +1287,140 @@ def test_repeated_recovery_keeps_evidence_entries_stable() -> None:
     assert third.findings[0].github_evidence == ("one; two", "banner")
 
 
+def test_cli_keeps_list_only_evidence_conflicted(tmp_path: Path) -> None:
+    """A pair held only in github_confirmations still needs reconciliation."""
+    unavailable = _write(
+        tmp_path,
+        "unavailable.json",
+        [[{"id": 7, "body": _index(
+            7,
+            rows=(
+                _row(
+                    disposition="fixed",
+                    evidence="",
+                    confirmation="unavailable",
+                ),
+            ),
+        ).body}]],
+    )
+    findings = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "disposition": "fixed",
+                "confirmation": "unavailable",
+                "github_confirmations": [
+                    {
+                        "url": CONFIRMATION,
+                        "candidate": {"base": BASE, "head": HEAD},
+                    }
+                ],
+            }
+        ],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings),
+        str(unavailable),
+    )
+    assert first.returncode == 0, first.stderr
+    result = json.loads(first.stdout)
+    assert any(
+        "supplied auxiliary" in conflict for conflict in result["conflicts"]
+    )
+    assert result["findings"][0]["conflicted"] is True
+    handoff = _write(tmp_path, "handoff.json", result)
+    matching = _write(
+        tmp_path,
+        "matching.json",
+        [[{"id": 7, "body": _index(
+            7,
+            rows=(
+                _row(
+                    disposition="fixed",
+                    evidence="",
+                    confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}",
+                ),
+            ),
+        ).body}]],
+    )
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff),
+        str(matching),
+    )
+    assert second.returncode == 0, second.stderr
+    ledger_path = _write(tmp_path, "ledger.json", json.loads(second.stdout))
+    state = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(ledger_path)
+    )
+    assert state.returncode == 0, state.stderr
+    assert json.loads(state.stdout)[0]["state"] == review_index.CONFLICTED
+
+
+def test_cli_round_trips_an_auxiliary_state(tmp_path: Path) -> None:
+    """An auxiliary state such as pending is not encoded as a pair URL."""
+    pages = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(
+            7,
+            rows=(
+                _row(
+                    disposition="fixed",
+                    evidence="",
+                    confirmation="pending",
+                ),
+            ),
+        ).body}]],
+    )
+    findings = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "disposition": "fixed",
+                "confirmation": "pending",
+                "github_confirmation": "pending",
+            }
+        ],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings),
+        str(pages),
+    )
+    assert first.returncode == 0, first.stderr
+    result = json.loads(first.stdout)
+    assert result["findings"][0]["github_confirmations"] == []
+    handoff = _write(tmp_path, "handoff.json", result)
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff),
+        str(pages),
+    )
+    assert second.returncode == 0, second.stderr
+    assert (
+        json.loads(second.stdout)["findings"][0]["github_confirmation"]
+        == "pending"
+    )
+
+
 @pytest.mark.parametrize(
     "confirmation",
     [f"{CONFIRMATION} (not confirmed)", "http-not-a-url"],
@@ -1743,6 +1877,11 @@ def test_handoff_preserves_conflicting_dispositions_across_an_index_change() -> 
     first = review_index.rebuild_ledger(_found(fixed), (), (), supplied)
     assert first.findings[0].disposition == "fixed"
     assert first.findings[0].github_dispositions == ("rejected",)
+    same = review_index.rebuild_ledger(_found(fixed), (), (), first.findings)
+    assert same.findings[0].github_dispositions == ("rejected",)
+    assert any(
+        "supplied disposition" in conflict for conflict in same.conflicts
+    )
     second = review_index.rebuild_ledger(
         _found(unknown), (), (), first.findings
     )
@@ -1755,6 +1894,9 @@ def test_handoff_preserves_conflicting_dispositions_across_an_index_change() -> 
         _found(unknown), (), (), second.findings
     )
     assert third.findings[0].github_dispositions == ("rejected", "fixed")
+    assert any(
+        "supplied disposition" in conflict for conflict in third.conflicts
+    )
 
 
 def test_handoff_preserves_competing_request_links() -> None:
@@ -1766,6 +1908,10 @@ def test_handoff_preserves_competing_request_links() -> None:
     assert first.findings[0].github_requests == (f"{REQUEST}-2",)
     second = review_index.rebuild_ledger(_found(row), (), (), first.findings)
     assert second.findings[0].github_requests == (f"{REQUEST}-2",)
+    assert any(
+        "competing request links" in conflict
+        for conflict in second.conflicts
+    )
     changed = _index(
         7, rows=(_row(confirmation=f"pending: {REQUEST}-3"),)
     )

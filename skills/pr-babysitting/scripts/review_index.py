@@ -577,16 +577,36 @@ def _unavailable_conflict(
                 supplied_candidate=finding.confirmed_candidate,
             ),
         )
+    records: list[_Conflict] = []
+    seen: set[tuple[str, Candidate | None]] = set()
     if finding.github_confirmed_candidate is not None:
-        return (
+        supplied = (
+            finding.github_confirmation,
+            finding.github_confirmed_candidate,
+        )
+        seen.add(supplied)
+        records.append(
             _Conflict(
                 finding,
                 "unavailable-aux",
-                supplied=finding.github_confirmation,
-                supplied_candidate=finding.github_confirmed_candidate,
-            ),
+                supplied=supplied[0],
+                supplied_candidate=supplied[1],
+            )
         )
-    return ()
+    for retained in finding.github_confirmations:
+        key = (retained.url, retained.candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        records.append(
+            _Conflict(
+                finding,
+                "unavailable-aux",
+                supplied=retained.url,
+                supplied_candidate=retained.candidate,
+            )
+        )
+    return tuple(records)
 
 
 def _differing_conflict(row: Finding, finding: Finding) -> tuple[_Conflict, ...]:
@@ -648,26 +668,41 @@ def _competing_supplied_conflict(
 def _retained_aux_conflict(
     row: Finding, finding: Finding, supplied_confirmation: str
 ) -> tuple[_Conflict, ...]:
-    """Report a retained auxiliary pair the published row does not confirm."""
+    """Report retained pairs the published row does not confirm."""
     if supplied_confirmation or not _bound(row):
         return ()
-    if not finding.github_confirmation:
-        return ()
-    if not (
-        finding.github_confirmation != row.confirmation
-        or finding.github_confirmed_candidate != row.confirmed_candidate
-    ):
-        return ()
-    return (
-        _Conflict(
-            finding,
-            "retained-aux",
-            supplied=finding.github_confirmation,
-            supplied_candidate=finding.github_confirmed_candidate,
-            published=row.confirmation,
-            published_candidate=row.confirmed_candidate,
-        ),
-    )
+    pairs: list[ConfirmationPair] = []
+    if finding.github_confirmation:
+        pairs.append(
+            ConfirmationPair(
+                finding.github_confirmation,
+                finding.github_confirmed_candidate,
+            )
+        )
+    pairs.extend(finding.github_confirmations)
+    records: list[_Conflict] = []
+    seen: set[tuple[str, Candidate | None]] = set()
+    for pair in pairs:
+        key = (pair.url, pair.candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if (
+            pair.url == row.confirmation
+            and pair.candidate == row.confirmed_candidate
+        ):
+            continue
+        records.append(
+            _Conflict(
+                finding,
+                "retained-aux",
+                supplied=pair.url,
+                supplied_candidate=pair.candidate,
+                published=row.confirmation,
+                published_candidate=row.confirmed_candidate,
+            )
+        )
+    return tuple(records)
 
 
 def _retained_confirmations(
@@ -679,7 +714,10 @@ def _retained_confirmations(
     observed = list(finding.github_confirmations)
     if supplied_confirmation:
         observed.append(ConfirmationPair(supplied_confirmation, supplied_candidate))
-    if finding.github_confirmation:
+    if (
+        finding.github_confirmation
+        and _RESPONSE_URL.fullmatch(finding.github_confirmation) is not None
+    ):
         observed.append(
             ConfirmationPair(
                 finding.github_confirmation,
@@ -726,19 +764,31 @@ def _merge_disposition(
 ) -> tuple[tuple[_Conflict, ...], tuple[str, ...]]:
     """Reconcile a supplied disposition without overwriting the published one."""
     observed = tuple(finding.github_dispositions)
-    if finding.disposition == UNKNOWN or finding.disposition == row.disposition:
-        return (), observed
-    return (
-        (
-            _Conflict(
-                finding,
-                "disposition",
-                supplied=finding.disposition,
-                published=row.disposition,
-            ),
-        ),
-        tuple(dict.fromkeys((*observed, finding.disposition))),
+    retained = tuple(
+        dict.fromkeys(
+            (*observed, finding.disposition)
+            if finding.disposition != UNKNOWN
+            and finding.disposition != row.disposition
+            else observed
+        )
     )
+    supplied = tuple(
+        dict.fromkeys(
+            value
+            for value in (finding.disposition, *observed)
+            if value != UNKNOWN and value != row.disposition
+        )
+    )
+    records = tuple(
+        _Conflict(
+            finding,
+            "disposition",
+            supplied=value,
+            published=row.disposition,
+        )
+        for value in supplied
+    )
+    return records, retained
 
 
 def _merge_notes(
@@ -784,19 +834,32 @@ def _merge_request(
 ) -> tuple[tuple[_Conflict, ...], tuple[str, ...]]:
     """Reconcile request links without losing the competing supplied link."""
     observed = tuple(finding.github_requests)
-    if row.request and finding.request and row.request != finding.request:
-        return (
-            (
-                _Conflict(
-                    finding,
-                    "request",
-                    supplied=finding.request,
-                    published=row.request,
-                ),
-            ),
-            tuple(dict.fromkeys((*observed, finding.request))),
+    retained = tuple(
+        dict.fromkeys(
+            (*observed, finding.request)
+            if row.request
+            and finding.request
+            and finding.request != row.request
+            else observed
         )
-    return (), observed
+    )
+    supplied = tuple(
+        dict.fromkeys(
+            value
+            for value in (finding.request, *observed)
+            if row.request and value and value != row.request
+        )
+    )
+    records = tuple(
+        _Conflict(
+            finding,
+            "request",
+            supplied=value,
+            published=row.request,
+        )
+        for value in supplied
+    )
+    return records, retained
 
 
 def _merge_pair(
