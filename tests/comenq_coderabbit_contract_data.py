@@ -19,7 +19,10 @@ FAILURE_MODES_LINK = (
 EVIDENCE_LINK = (
     "../skills/comenq-coderabbit/references/evidence-and-rehearsal.md"
 )
-CI_WAIT_LINK = "../pr-babysitting/references/operations.md#wait-for-pr-ci"
+CI_WAIT_LINK = (
+    "https://github.com/leynos/agent-helper-scripts/blob/main/"
+    "skills/pr-babysitting/references/operations.md#wait-for-pr-ci"
+)
 
 REQUIRED_ROUTING_CASES = (
     "review requests",
