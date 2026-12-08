@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
-from review_index_domain import (
+from review_index_messages import format_conflict
+from review_index_states import confirmation_state_text
+from review_index_types import (
     UNAVAILABLE,
     UNKNOWN,
     Candidate,
@@ -14,12 +16,11 @@ from review_index_domain import (
     IndexLookup,
     LocalEvidence,
     RecoveredLedger,
-    _RESPONSE_URL,
-    _confirmation_state_text,
+    is_response_url,
 )
 
 
-def _comment_pages(payload: object) -> tuple[tuple[Comment, ...], ...]:
+def comment_pages(payload: object) -> tuple[tuple[Comment, ...], ...]:
     """Convert a slurped paginated listing or a flat listing into pages.
 
     Raises
@@ -51,7 +52,7 @@ def _comment_pages(payload: object) -> tuple[tuple[Comment, ...], ...]:
     return tuple(converted)
 
 
-def _drafts(payload: object) -> tuple[Draft, ...]:
+def drafts_from_payload(payload: object) -> tuple[Draft, ...]:
     """Convert a JSON list of draft records into drafts.
 
     Raises
@@ -65,16 +66,21 @@ def _drafts(payload: object) -> tuple[Draft, ...]:
     for item in payload:
         if not isinstance(item, dict):
             raise ValueError("draft record is not a JSON object")
+        published = item.get("published_url")
+        if published == "":
+            published = None
+        if published is not None and not isinstance(published, str):
+            raise ValueError("published_url is not a string or null")
         drafts.append(
             Draft(
                 body=str(item.get("body", "")),
-                published_url=item.get("published_url"),
+                published_url=published,
             )
         )
     return tuple(drafts)
 
 
-def _evidence(payload: object) -> tuple[LocalEvidence, ...]:
+def evidence_from_payload(payload: object) -> tuple[LocalEvidence, ...]:
     """Convert a JSON list of evidence records into local evidence.
 
     Raises
@@ -97,7 +103,7 @@ def _evidence(payload: object) -> tuple[LocalEvidence, ...]:
     return tuple(evidence)
 
 
-def _conflicts(payload: object) -> tuple[str, ...]:
+def conflicts_from_payload(payload: object) -> tuple[str, ...]:
     """Return any prior conflict records carried by a handoff document.
 
     Raises
@@ -115,7 +121,7 @@ def _conflicts(payload: object) -> tuple[str, ...]:
     return tuple(raw)
 
 
-def _candidate_field(item: dict[str, object], key: str) -> Candidate | None:
+def candidate_field(item: dict[str, object], key: str) -> Candidate | None:
     """Read a base/head candidate field, rejecting malformed values."""
     value = item.get(key)
     if value is None:
@@ -133,19 +139,19 @@ def _confirmation_field(
 ) -> str:
     """Read a validated published confirmation string."""
     confirmation = str(item.get("confirmation", UNAVAILABLE))
-    state = _confirmation_state_text(confirmation)
+    state = confirmation_state_text(confirmation)
     if state is not None and confirmed is not None:
         raise ValueError("contradictory confirmation state and candidate")
     if (
         confirmation
         and state is None
-        and _RESPONSE_URL.fullmatch(confirmation) is None
+        and not is_response_url(confirmation)
     ):
         raise ValueError("confirmation is not a supported response URL")
     return confirmation
 
 
-def _notes_field(item: dict[str, object]) -> tuple[str, ...]:
+def notes_field(item: dict[str, object]) -> tuple[str, ...]:
     """Read confirmation notes, accepting the earlier single-note field."""
     raw_notes = item.get("confirmation_notes")
     if raw_notes is None:
@@ -164,12 +170,15 @@ def _github_confirmation_field(
     item: dict[str, object], supplied_candidate: Candidate | None
 ) -> str:
     """Read a validated auxiliary confirmation string."""
-    github_confirmation = str(item.get("github_confirmation", ""))
-    state = _confirmation_state_text(github_confirmation)
+    raw_confirmation = item.get("github_confirmation", "")
+    if not isinstance(raw_confirmation, str):
+        raise ValueError("github_confirmation is not a string")
+    github_confirmation = raw_confirmation
+    state = confirmation_state_text(github_confirmation)
     if (
         github_confirmation
         and state is None
-        and _RESPONSE_URL.fullmatch(github_confirmation) is None
+        and not is_response_url(github_confirmation)
     ):
         raise ValueError("supplied confirmation is not a supported response URL")
     if state is not None and supplied_candidate is not None:
@@ -214,14 +223,17 @@ def _confirmation_pair(value: object) -> ConfirmationPair:
     """Convert one retained confirmation record into a pair."""
     if not isinstance(value, dict):
         raise ValueError("github_confirmations entry is not a JSON object")
-    url = str(value.get("url", ""))
-    if _RESPONSE_URL.fullmatch(url) is None:
+    raw_url = value.get("url", "")
+    if not isinstance(raw_url, str):
+        raise ValueError("github_confirmations url is not a string")
+    url = raw_url
+    if not is_response_url(url):
         raise ValueError(
             "github_confirmations url is not a supported response URL"
         )
     return ConfirmationPair(
         url=url,
-        candidate=_candidate_field(value, "candidate"),
+        candidate=candidate_field(value, "candidate"),
     )
 
 
@@ -237,30 +249,46 @@ def _github_confirmations_field(
 
 def _finding_record(item: dict[str, object]) -> Finding:
     """Convert one JSON finding record, validating every auxiliary field."""
-    confirmed = _candidate_field(item, "confirmed_candidate")
-    supplied_candidate = _candidate_field(item, "github_confirmed_candidate")
+    confirmed = candidate_field(item, "confirmed_candidate")
+    supplied_candidate = candidate_field(item, "github_confirmed_candidate")
     confirmation = _confirmation_field(item, confirmed)
     github_confirmation = _github_confirmation_field(item, supplied_candidate)
+    disposition = item.get("disposition", UNKNOWN)
+    if not isinstance(disposition, str):
+        raise ValueError("disposition is not a string")
+    evidence = item.get("evidence", "")
+    if not isinstance(evidence, str):
+        raise ValueError("evidence is not a string")
+    request = item.get("request")
+    if request is not None and not isinstance(request, str):
+        raise ValueError("request is not a string or null")
+    conflicted = item.get("conflicted", False)
+    if not isinstance(conflicted, bool):
+        raise ValueError("conflicted is not a JSON Boolean")
+    missing = item.get("missing_index_row", False)
+    if not isinstance(missing, bool):
+        raise ValueError("missing_index_row is not a JSON Boolean")
     return Finding(
         source=str(item.get("source", "")),
         label=str(item.get("label", "")),
-        disposition=str(item.get("disposition", UNKNOWN)),
-        evidence=str(item.get("evidence", "")),
+        disposition=disposition,
+        evidence=evidence,
         confirmation=confirmation,
         confirmed_candidate=confirmed,
-        request=item.get("request"),
-        confirmation_notes=_notes_field(item),
+        request=request,
+        confirmation_notes=notes_field(item),
         github_evidence=_github_evidence_field(item),
         github_dispositions=_github_dispositions_field(item),
         github_requests=_github_requests_field(item),
         github_confirmations=_github_confirmations_field(item),
         github_confirmation=github_confirmation,
         github_confirmed_candidate=supplied_candidate,
-        conflicted=bool(item.get("conflicted", False)),
+        conflicted=conflicted,
+        missing_index_row=missing,
     )
 
 
-def _findings(payload: object) -> tuple[Finding, ...]:
+def findings_from_payload(payload: object) -> tuple[Finding, ...]:
     """Convert a recovered-ledger JSON result into findings.
 
     Raises
@@ -281,7 +309,7 @@ def _findings(payload: object) -> tuple[Finding, ...]:
     return tuple(findings)
 
 
-def _lookup_payload(lookup: IndexLookup) -> dict[str, object]:
+def lookup_payload(lookup: IndexLookup) -> dict[str, object]:
     """Render one lookup as the JSON result the command prints."""
     return {
         "state": lookup.state,
@@ -291,7 +319,7 @@ def _lookup_payload(lookup: IndexLookup) -> dict[str, object]:
     }
 
 
-def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
+def ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
     """Render one recovered ledger as the JSON result the command prints."""
     return {
         "findings": [
@@ -304,6 +332,7 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
                 "confirmation_notes": list(finding.confirmation_notes),
                 "request": finding.request,
                 "conflicted": finding.conflicted,
+                "missing_index_row": finding.missing_index_row,
                 "github_evidence": list(finding.github_evidence),
                 "github_dispositions": list(finding.github_dispositions),
                 "github_requests": list(finding.github_requests),
@@ -352,5 +381,15 @@ def _ledger_payload(ledger: RecoveredLedger) -> dict[str, object]:
             {"body": draft.body, "published_url": draft.published_url}
             for draft in ledger.posted_drafts
         ],
-        "conflicts": list(ledger.conflicts),
+        "conflicts": list(
+            dict.fromkeys(
+                [
+                    *ledger.prior_conflicts,
+                    *(
+                        format_conflict(conflict)
+                        for conflict in ledger.conflicts
+                    ),
+                ]
+            )
+        ),
     }

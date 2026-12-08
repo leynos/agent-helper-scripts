@@ -21,22 +21,54 @@ from review_index_test_support import (
     _row,
     _run_helper,
     _write,
-    review_index,
+)
+
+from review_index_types import (
+    ABSENT,
+    AGREED_MISSING,
+    COMPETING,
+    CONFIRMED,
+    COORDINATE,
+    CREATE,
+    FOUND,
+    PENDING,
+    STALE,
+    UNAVAILABLE,
+    UPDATE,
+    Candidate,
+    Finding,
+)
+
+from review_index_domain import (
+    confirmation_state,
+)
+
+from review_index_parser import (
+    cells,
+    parse_index_table,
+)
+
+from review_index_github import (
+    find_index,
+)
+
+from review_index_recovery import (
+    rebuild_ledger,
 )
 
 
 @pytest.mark.parametrize(
     ("pages", "state", "action"),
     [
-        ((), review_index.ABSENT, review_index.CREATE),
+        ((), ABSENT, CREATE),
         (
             ([_comment(1, "an ordinary comment")],),
-            review_index.ABSENT,
-            review_index.CREATE,
+            ABSENT,
+            CREATE,
         ),
-        (([], [_index(7)]), review_index.FOUND, review_index.UPDATE),
-        (([_index(7), _index(8)],), review_index.COMPETING, review_index.COORDINATE),
-        (([_index(7)], [_index(8)]), review_index.COMPETING, review_index.COORDINATE),
+        (([], [_index(7)]), FOUND, UPDATE),
+        (([_index(7), _index(8)],), COMPETING, COORDINATE),
+        (([_index(7)], [_index(8)]), COMPETING, COORDINATE),
     ],
     ids=[
         "no-pages",
@@ -50,51 +82,51 @@ def test_find_index_across_paginated_pages(
     pages: tuple[tuple[object, ...], ...], state: str, action: str
 ) -> None:
     """Zero, one and multiple markers behave the same on any page."""
-    lookup = review_index.find_index(pages, 326)
+    lookup = find_index(pages, 326)
     assert (lookup.state, lookup.action) == (state, action)
 
 
 def test_index_identity_uses_only_its_own_metadata() -> None:
     """A row link to another PR cannot identify the index as that PR's."""
-    assert review_index.find_index(((_index(7, 999),),), 326).state == (
-        review_index.ABSENT
+    assert find_index(((_index(7, 999),),), 326).state == (
+        ABSENT
     )
     prefix = _comment(8, "<!-- pr-review-index -->\n\nPR: #3260\n")
-    assert review_index.find_index(((prefix,),), 326).state == review_index.ABSENT
+    assert find_index(((prefix,),), 326).state == ABSENT
     conflicting = _comment(
         9,
         "<!-- pr-review-index -->\n\nPR: #3260\n\n"
         f"| Finding | Disposition | Evidence | Confirmation |\n"
         f"| --- | --- | --- | --- |\n| {SOURCE} | fixed | e | pending |\n",
     )
-    assert review_index.find_index(((conflicting,),), 326).state == (
-        review_index.ABSENT
+    assert find_index(((conflicting,),), 326).state == (
+        ABSENT
     )
     cross_link = _index(
         10,
         rows=(_row(source="https://github.com/o/r/pull/3260#issuecomment-5"),),
     )
-    assert review_index.find_index(((cross_link,),), 326).state == (
-        review_index.FOUND
+    assert find_index(((cross_link,),), 326).state == (
+        FOUND
     )
 
 
 def test_agreed_comment_id_resolves_competing_markers() -> None:
     """The agreed ID selects the maintained index instead of duplicating it."""
-    lookup = review_index.find_index(
+    lookup = find_index(
         ((_index(7), _index(8)),), 326, agreed_comment_id=8
     )
-    assert (lookup.state, lookup.action) == (review_index.FOUND, review_index.UPDATE)
+    assert (lookup.state, lookup.action) == (FOUND, UPDATE)
     assert lookup.comment is not None
     assert lookup.comment.id == 8
 
 
 def test_uneditable_index_is_coordinated_not_duplicated() -> None:
     """An identity that cannot edit the index must not create a rival one."""
-    lookup = review_index.find_index(((_index(7),),), 326, can_edit=False)
+    lookup = find_index(((_index(7),),), 326, can_edit=False)
     assert (lookup.state, lookup.action) == (
-        review_index.FOUND,
-        review_index.COORDINATE,
+        FOUND,
+        COORDINATE,
     )
 
 
@@ -115,14 +147,14 @@ def test_parse_index_table_reads_dispositions_and_confirmations() -> None:
             ),
         ),
     ).body
-    findings = review_index.parse_index_table(body)
+    findings = parse_index_table(body)
     assert [finding.disposition for finding in findings] == [
         "fixed",
         "unknown",
         "rejected",
     ]
     assert findings[0].evidence == "commit abc123"
-    assert findings[0].confirmation == review_index.PENDING
+    assert findings[0].confirmation == PENDING
     assert findings[2].source == f"{SOURCE}-3"
 
 
@@ -130,7 +162,7 @@ def test_parse_index_table_keeps_distinct_findings_from_one_source() -> None:
     """Several findings from one banner stay distinct by their labels."""
     labels = ("(Testing (Overall))", "(Testing (Unit))", "(Docs)")
     body = _index(7, rows=tuple(_row(label=label) for label in labels)).body
-    findings = review_index.parse_index_table(body)
+    findings = parse_index_table(body)
     assert [finding.label for finding in findings] == list(labels)
     assert len({finding.key for finding in findings}) == 3
 
@@ -139,7 +171,7 @@ def test_parse_index_table_rejects_a_repeated_identity() -> None:
     """The same source and label twice is a malformed identity, not two rows."""
     body = _index(7, rows=(_row(label="(Same)"), _row(label="(Same)"))).body
     with pytest.raises(ValueError, match="repeats finding identity"):
-        review_index.parse_index_table(body)
+        parse_index_table(body)
 
 
 def test_parse_index_table_accepts_rows_without_a_trailing_pipe() -> None:
@@ -151,7 +183,7 @@ def test_parse_index_table_accepts_rows_without_a_trailing_pipe() -> None:
         f"| {SOURCE} (first) | fixed | one | pending\n"
         f"| {SOURCE} (second) | rejected | two | unavailable\n"
     )
-    findings = review_index.parse_index_table(body)
+    findings = parse_index_table(body)
     assert [finding.label for finding in findings] == ["(first)", "(second)"]
     assert [finding.disposition for finding in findings] == ["fixed", "rejected"]
 
@@ -165,14 +197,14 @@ def test_parse_index_table_accepts_a_table_without_leading_pipes() -> None:
         f"{SOURCE} (first) | fixed | one | pending\n"
         f"{SOURCE} (second) | rejected | two | unavailable\n"
     )
-    findings = review_index.parse_index_table(body)
+    findings = parse_index_table(body)
     assert [finding.label for finding in findings] == ["(first)", "(second)"]
     assert [finding.disposition for finding in findings] == ["fixed", "rejected"]
 
 
 def test_parse_index_table_accepts_a_labelled_markdown_link() -> None:
     """A Markdown source link may carry a label after the closing bracket."""
-    finding = review_index.parse_index_table(
+    finding = parse_index_table(
         _index(7, rows=(f"| [Finding]({SOURCE}) (Check) | fixed | e | pending |",)).body
     )[0]
     assert finding.source == SOURCE
@@ -182,17 +214,17 @@ def test_parse_index_table_accepts_a_labelled_markdown_link() -> None:
 def test_markdown_linked_pending_request_is_preserved() -> None:
     """A pending cell keeps a Markdown-linked request URL."""
     cell = f"pending: [request]({CONFIRMATION}) for {BASE}..{HEAD}"
-    finding = review_index.parse_index_table(
+    finding = parse_index_table(
         _index(7, rows=(_row(confirmation=cell),)).body
     )[0]
-    assert finding.confirmation == review_index.PENDING
+    assert finding.confirmation == PENDING
     assert finding.request == CONFIRMATION
 
 
 def test_pending_autolink_request_drops_the_angle_bracket() -> None:
     """A Markdown autolink request recovers the exact URL."""
     cell = f"pending: <{CONFIRMATION}> for {BASE}..{HEAD}"
-    finding = review_index.parse_index_table(
+    finding = parse_index_table(
         _index(7, rows=(_row(confirmation=cell),)).body
     )[0]
     assert finding.request == CONFIRMATION
@@ -200,7 +232,7 @@ def test_pending_autolink_request_drops_the_angle_bracket() -> None:
 
 def test_parse_index_table_preserves_unrelated_backslashes() -> None:
     """Only table escapes are decoded; Windows paths survive unchanged."""
-    finding = review_index.parse_index_table(
+    finding = parse_index_table(
         _index(7, rows=(_row(evidence=r"C:\temp\gates.json"),)).body
     )[0]
     assert finding.evidence == r"C:\temp\gates.json"
@@ -213,7 +245,7 @@ def test_link_caption_is_not_the_finding_label() -> None:
         f"| {SOURCE} | fixed | e | pending |",
     )
     with pytest.raises(ValueError, match="repeats finding identity"):
-        review_index.parse_index_table(_index(7, rows=rows).body)
+        parse_index_table(_index(7, rows=rows).body)
 
 
 def test_fenced_index_examples_are_ignored() -> None:
@@ -223,8 +255,8 @@ def test_fenced_index_examples_are_ignored() -> None:
         "```text\n<!-- pr-review-index -->\nPR: #326\n```\n",
     )
     real = _index(7)
-    lookup = review_index.find_index(((fenced, real),), 326)
-    assert lookup.state == review_index.FOUND
+    lookup = find_index(((fenced, real),), 326)
+    assert lookup.state == FOUND
     assert lookup.comment is not None and lookup.comment.id == 7
 
 
@@ -233,7 +265,7 @@ def test_parse_index_table_ignores_fenced_rows() -> None:
     body = _index(7, rows=(_row(),)).body + (
         "\n```text\n| " + SOURCE + " | fixed | e | pending |\n```\n"
     )
-    assert len(review_index.parse_index_table(body)) == 1
+    assert len(parse_index_table(body)) == 1
 
 
 @pytest.mark.parametrize(
@@ -250,11 +282,11 @@ def test_parse_index_table_ignores_fenced_rows() -> None:
 def test_other_fence_forms_are_ignored(fenced_body: str) -> None:
     """Tilde and indented fences do not create a competing index."""
     fenced = _comment(1, fenced_body)
-    lookup = review_index.find_index(((fenced, _index(7)),), 326)
-    assert lookup.state == review_index.FOUND
+    lookup = find_index(((fenced, _index(7)),), 326)
+    assert lookup.state == FOUND
     assert lookup.comment is not None and lookup.comment.id == 7
     body = _index(7, rows=(_row(),)).body + fenced_body
-    assert len(review_index.parse_index_table(body)) == 1
+    assert len(parse_index_table(body)) == 1
 
 
 def test_fence_removal_preserves_the_table_boundary() -> None:
@@ -269,7 +301,7 @@ def test_fence_removal_preserves_the_table_boundary() -> None:
             "| --- | --- |\n"
             "| one | two |\n"
         )
-        findings = review_index.parse_index_table(body)
+        findings = parse_index_table(body)
         assert len(findings) == 1
         assert findings[0].source == SOURCE
 
@@ -282,32 +314,32 @@ def test_empty_index_boundary_returns_an_empty_index() -> None:
         "| --- | --- |\n"
         "| one | two |\n"
     )
-    assert review_index.parse_index_table(body) == ()
+    assert parse_index_table(body) == ()
 
 
 def test_confirmation_note_preserves_literal_pipes() -> None:
     """A literal pipe in a note is not a note separator."""
     index = _index(7, rows=(_row(confirmation="one \\|\\| one"),))
-    finding = review_index.parse_index_table(index.body)[0]
+    finding = parse_index_table(index.body)[0]
     assert finding.confirmation_notes == ("one || one",)
     github = (
-        review_index.Finding(
+        Finding(
             SOURCE,
-            confirmation=review_index.UNAVAILABLE,
+            confirmation=UNAVAILABLE,
             confirmation_notes=("handoff note",),
         ),
     )
-    first = review_index.rebuild_ledger(_found(index), (), (), github)
+    first = rebuild_ledger(_found(index), (), (), github)
     notes = first.findings[0].confirmation_notes
     assert "one || one" in notes
     assert "handoff note" in notes
-    second = review_index.rebuild_ledger(
+    second = rebuild_ledger(
         _found(index),
         (),
         (),
-        (review_index.Finding(
+        (Finding(
             SOURCE,
-            confirmation=review_index.UNAVAILABLE,
+            confirmation=UNAVAILABLE,
             confirmation_notes=notes,
         ),),
     )
@@ -320,12 +352,12 @@ def test_fence_content_after_an_inner_delimiter_is_ignored() -> None:
         "````text\n```\n<!-- pr-review-index -->\nPR: #326\n"
         f"| {SOURCE} | fixed | e | pending |\n````\n"
     )
-    lookup = review_index.find_index(
+    lookup = find_index(
         ((_comment(1, fenced), _index(7)),), 326
     )
-    assert lookup.state == review_index.FOUND
+    assert lookup.state == FOUND
     body = _index(7, rows=(_row(),)).body + fenced
-    assert len(review_index.parse_index_table(body)) == 1
+    assert len(parse_index_table(body)) == 1
 
 
 def test_parse_index_table_preserves_escaped_pipes() -> None:
@@ -333,7 +365,7 @@ def test_parse_index_table_preserves_escaped_pipes() -> None:
     body = _index(
         7, rows=(_row(evidence="one \\| two", disposition="fixed"),)
     ).body
-    finding = review_index.parse_index_table(body)[0]
+    finding = parse_index_table(body)[0]
     assert finding.evidence == "one | two"
     assert finding.disposition == "fixed"
 
@@ -349,23 +381,23 @@ def test_parse_index_table_preserves_escaped_pipes() -> None:
 def test_parse_index_table_rejects_malformed_rows(row: str) -> None:
     """A malformed row is reported rather than silently dropped."""
     with pytest.raises(ValueError, match="index row"):
-        review_index.parse_index_table(_index(7, rows=(row,)).body)
+        parse_index_table(_index(7, rows=(row,)).body)
 
 
 def test_pending_request_link_is_not_a_confirmation() -> None:
     """A pending cell keeps its URL but cannot report a bound confirmation."""
     cell = f"pending: {CONFIRMATION} for {BASE}..{HEAD}"
-    finding = review_index.parse_index_table(
+    finding = parse_index_table(
         _index(7, rows=(_row(confirmation=cell),)).body
     )[0]
-    assert finding.confirmation == review_index.PENDING
+    assert finding.confirmation == PENDING
     assert finding.request == CONFIRMATION
     assert finding.confirmed_candidate is None
     assert (
-        review_index.confirmation_state(
-            finding, review_index.Candidate(BASE, HEAD)
+        confirmation_state(
+            finding, Candidate(BASE, HEAD)
         )
-        == review_index.PENDING
+        == PENDING
     )
 
 
@@ -375,55 +407,55 @@ def test_only_the_documented_confirmation_form_binds_a_candidate() -> None:
         CONFIRMATION,
         f"confirmed: {CONFIRMATION} for {BASE}..{HEAD}",
     ):
-        finding = review_index.parse_index_table(
+        finding = parse_index_table(
             _index(7, rows=(_row(confirmation=cell),)).body
         )[0]
         assert finding.confirmed_candidate is None
         assert (
-            review_index.confirmation_state(
-                finding, review_index.Candidate(BASE, HEAD)
+            confirmation_state(
+                finding, Candidate(BASE, HEAD)
             )
-            == review_index.UNAVAILABLE
+            == UNAVAILABLE
         )
 
 
 def test_confirmation_cell_binds_the_base_and_head() -> None:
     """A confirmation cell carries the candidate pair it covered."""
-    finding = review_index.parse_index_table(
+    finding = parse_index_table(
         _index(
             7, rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),)
         ).body
     )[0]
     assert finding.confirmation == CONFIRMATION
-    assert finding.confirmed_candidate == review_index.Candidate(BASE, HEAD)
+    assert finding.confirmed_candidate == Candidate(BASE, HEAD)
     assert (
-        review_index.confirmation_state(
-            finding, review_index.Candidate(BASE, HEAD)
+        confirmation_state(
+            finding, Candidate(BASE, HEAD)
         )
-        == review_index.CONFIRMED
+        == CONFIRMED
     )
     assert (
-        review_index.confirmation_state(
-            finding, review_index.Candidate(OTHER_BASE, HEAD)
+        confirmation_state(
+            finding, Candidate(OTHER_BASE, HEAD)
         )
-        == review_index.STALE
+        == STALE
     )
 
 
 def test_confirmed_cell_retains_the_request_link() -> None:
     """A confirmed cell carries the response, candidate and request links."""
     cell = f"{CONFIRMATION} for {BASE}..{HEAD}; request: {REQUEST}"
-    finding = review_index.parse_index_table(
+    finding = parse_index_table(
         _index(7, rows=(_row(confirmation=cell),)).body
     )[0]
     assert finding.confirmation == CONFIRMATION
-    assert finding.confirmed_candidate == review_index.Candidate(BASE, HEAD)
+    assert finding.confirmed_candidate == Candidate(BASE, HEAD)
     assert finding.request == REQUEST
     assert (
-        review_index.confirmation_state(
-            finding, review_index.Candidate(BASE, HEAD)
+        confirmation_state(
+            finding, Candidate(BASE, HEAD)
         )
-        == review_index.CONFIRMED
+        == CONFIRMED
     )
 
 
@@ -436,20 +468,65 @@ def test_parse_index_table_rejects_an_unrecognized_header() -> None:
         f"| {SOURCE} | fixed | evidence | pending |\n"
     )
     with pytest.raises(ValueError, match="header not recognized"):
-        review_index.parse_index_table(body)
+        parse_index_table(body)
 
 
 def test_parse_index_table_accepts_a_recognized_empty_table() -> None:
     """A recognized header with no rows is an empty index, not a failure."""
-    assert review_index.parse_index_table(_index(7).body) == ()
+    assert parse_index_table(_index(7).body) == ()
 
 
 def test_find_reports_a_missing_agreed_id() -> None:
     """An agreed ID that is absent requires coordination, not a fallback."""
-    lookup = review_index.find_index(
+    lookup = find_index(
         ((_index(7),),), 326, agreed_comment_id=99
     )
     assert (lookup.state, lookup.action) == (
-        review_index.AGREED_MISSING,
-        review_index.COORDINATE,
+        AGREED_MISSING,
+        COORDINATE,
     )
+
+
+def test_index_marker_must_be_a_standalone_line() -> None:
+    """An inline quotation of the marker is not an index."""
+    quoted = _comment(
+        1,
+        "See `<!-- pr-review-index -->` in the docs.\nPR: #326\n",
+    )
+    assert find_index(((quoted,),), 326).state == ABSENT
+    real = _index(2)
+    mixed = _comment(
+        3,
+        "Quoted `<!-- pr-review-index -->`.\nPR: #326\n",
+    )
+    lookup = find_index(((mixed, real),), 326)
+    assert lookup.state == FOUND
+    assert lookup.comment == real
+
+
+def test_cells_preserves_an_escaped_trailing_pipe() -> None:
+    """A final escaped pipe is a cell character, not a closing delimiter."""
+    assert cells("| a | b | c | note \\|") == ["a", "b", "c", "note |"]
+
+
+def test_parse_index_table_rejects_a_non_url_source() -> None:
+    """A bare source token must be a complete URL."""
+    body = _index(
+        7, rows=("| http-not-a-link | fixed | evidence | pending |",)
+    ).body
+    with pytest.raises(ValueError, match="no source permalink"):
+        parse_index_table(body)
+
+
+def test_confirmed_cell_rejects_a_malformed_response_url() -> None:
+    """A captured URL with a trailing angle bracket becomes a note."""
+    cell = (
+        f"https://example.test/pull/326#issuecomment-2>"
+        f" for {BASE}..{HEAD}"
+    )
+    finding = parse_index_table(
+        _index(7, rows=(_row(confirmation=cell),)).body
+    )[0]
+    assert finding.confirmation == UNAVAILABLE
+    assert finding.confirmation_notes
+    assert ">" in finding.confirmation_notes[0]

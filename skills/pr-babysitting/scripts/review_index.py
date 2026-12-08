@@ -14,11 +14,11 @@ new serialization. The helper never posts or edits anything. Feed it the
 output of ``gh api --paginate --slurp .../issues/<n>/comments`` and apply the
 result through the documented comment routes.
 
-The Markdown and GitHub adaptation lives in :mod:`review_index_github`, the
-JSON records in :mod:`review_index_records`, the reconciliation policy in
-:mod:`review_index_domain`, and conflict messages in
-:mod:`review_index_messages`. The names below are re-exported so callers and
-tests keep one import surface.
+The command accepts a full-ledger handoff as the ``--github-findings`` input:
+its ``findings`` list is reconciled and its ``conflicts`` list is carried as
+prior conflict messages. A separate ``--prior-conflicts`` input supplies those
+messages without a findings list. The other modules own parsing, recovery,
+policy, rendering and JSON conversion.
 """
 
 from __future__ import annotations
@@ -29,114 +29,19 @@ import json
 from pathlib import Path
 import sys
 
-from review_index_domain import (
-    ABSENT,
-    AGREED_MISSING,
-    COMPETING,
-    CONFIRMED,
-    CONFLICTED,
-    COORDINATE,
-    CREATE,
-    FOUND,
-    PENDING,
-    STALE,
-    UNAVAILABLE,
-    UNKNOWN,
-    UPDATE,
-    Candidate,
-    Comment,
-    ConfirmationPair,
-    Draft,
-    Finding,
-    IndexLookup,
-    LocalEvidence,
-    RecoveredLedger,
-    _competing_supplied_conflict,
-    _differing_conflict,
-    _merge_confirmation,
-    _merge_disposition,
-    _merge_evidence,
-    _merge_notes,
-    _merge_pair,
-    _merge_request,
-    _retained_aux_conflict,
-    _supplied_pair,
-    _unavailable_conflict,
-    confirmation_state,
-    merge_findings,
-)
-from review_index_github import (
-    _cells,
-    _row_finding,
-    find_index,
-    parse_index_table,
-    rebuild_ledger,
-)
-from review_index_messages import _format_conflict
+from review_index_domain import confirmation_state
+from review_index_github import find_index
 from review_index_records import (
-    _candidate_field,
-    _comment_pages,
-    _conflicts,
-    _drafts,
-    _evidence,
-    _findings,
-    _ledger_payload,
-    _lookup_payload,
-    _notes_field,
+    comment_pages,
+    conflicts_from_payload,
+    drafts_from_payload,
+    evidence_from_payload,
+    findings_from_payload,
+    ledger_payload,
+    lookup_payload,
 )
-
-# Re-exported helper surface for callers and tests.
-__all__ = (
-    "ABSENT",
-    "AGREED_MISSING",
-    "COMPETING",
-    "CONFIRMED",
-    "CONFLICTED",
-    "COORDINATE",
-    "CREATE",
-    "FOUND",
-    "PENDING",
-    "STALE",
-    "UNAVAILABLE",
-    "UNKNOWN",
-    "UPDATE",
-    "Candidate",
-    "Comment",
-    "ConfirmationPair",
-    "Draft",
-    "Finding",
-    "IndexLookup",
-    "LocalEvidence",
-    "RecoveredLedger",
-    "_candidate_field",
-    "_cells",
-    "_comment_pages",
-    "_competing_supplied_conflict",
-    "_conflicts",
-    "_differing_conflict",
-    "_drafts",
-    "_evidence",
-    "_findings",
-    "_format_conflict",
-    "_ledger_payload",
-    "_lookup_payload",
-    "_merge_confirmation",
-    "_merge_disposition",
-    "_merge_evidence",
-    "_merge_notes",
-    "_merge_pair",
-    "_merge_request",
-    "_notes_field",
-    "_retained_aux_conflict",
-    "_row_finding",
-    "_supplied_pair",
-    "_unavailable_conflict",
-    "confirmation_state",
-    "find_index",
-    "merge_findings",
-    "parse_index_table",
-    "rebuild_ledger",
-)
+from review_index_recovery import rebuild_ledger
+from review_index_types import Candidate
 
 
 def _read_json(source: str) -> object:
@@ -166,6 +71,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rebuild.add_argument("--drafts")
     rebuild.add_argument("--evidence")
     rebuild.add_argument("--github-findings")
+    rebuild.add_argument("--prior-conflicts")
     rebuild.add_argument("pages", nargs="?", default="-")
 
     confirm = commands.add_parser(
@@ -185,11 +91,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "label": finding.label,
                     "state": confirmation_state(finding, candidate),
                 }
-                for finding in _findings(_read_json(arguments.findings))
+                for finding in findings_from_payload(_read_json(arguments.findings))
             ]
             print(json.dumps(states, indent=2, sort_keys=True))
             return 0
-        pages = _comment_pages(_read_json(arguments.pages))
+        pages = comment_pages(_read_json(arguments.pages))
         if arguments.command == "find":
             lookup = find_index(
                 pages,
@@ -197,16 +103,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 agreed_comment_id=arguments.agreed_id,
                 can_edit=not arguments.no_edit,
             )
-            print(json.dumps(_lookup_payload(lookup), indent=2, sort_keys=True))
+            print(json.dumps(lookup_payload(lookup), indent=2, sort_keys=True))
             return 0
         lookup = find_index(
             pages, arguments.pr, agreed_comment_id=arguments.agreed_id
         )
         drafts = (
-            _drafts(_read_json(arguments.drafts)) if arguments.drafts else ()
+            drafts_from_payload(_read_json(arguments.drafts)) if arguments.drafts else ()
         )
         evidence = (
-            _evidence(_read_json(arguments.evidence))
+            evidence_from_payload(_read_json(arguments.evidence))
             if arguments.evidence
             else ()
         )
@@ -216,15 +122,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             else None
         )
         github_findings = (
-            _findings(github_payload)
+            findings_from_payload(github_payload)
             if github_payload is not None
             else ()
         )
         prior_conflicts = (
-            _conflicts(github_payload)
-            if github_payload is not None
+            conflicts_from_payload(_read_json(arguments.prior_conflicts))
+            if arguments.prior_conflicts
             else ()
         )
+        if github_payload is not None:
+            prior_conflicts = (*conflicts_from_payload(github_payload), *prior_conflicts)
         ledger = rebuild_ledger(
             lookup,
             drafts,
@@ -232,8 +140,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             github_findings,
             prior_conflicts,
         )
-        payload = _ledger_payload(ledger)
-        payload["lookup"] = _lookup_payload(lookup)
+        payload = ledger_payload(ledger)
+        payload["lookup"] = lookup_payload(lookup)
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
     except (ValueError, OSError) as error:

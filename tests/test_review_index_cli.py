@@ -21,7 +21,25 @@ from review_index_test_support import (
     _row,
     _run_helper,
     _write,
-    review_index,
+    REQUEST_ALT,
+    REQUEST_THIRD,
+)
+
+from review_index_types import (
+    AGREED_MISSING,
+    CONFIRMED,
+    CONFLICTED,
+    COORDINATE,
+    FOUND,
+    PENDING,
+    STALE,
+    UNAVAILABLE,
+    UNKNOWN,
+    UPDATE,
+)
+
+from review_index_parser import (
+    parse_index_table,
 )
 
 
@@ -35,8 +53,8 @@ def test_unrecognized_confirmation_becomes_unavailable_with_a_note(
             _row(confirmation=f"confirmed: {CONFIRMATION} for {BASE}..{HEAD}"),
         ),
     ).body
-    finding = review_index.parse_index_table(body)[0]
-    assert finding.confirmation == review_index.UNAVAILABLE
+    finding = parse_index_table(body)[0]
+    assert finding.confirmation == UNAVAILABLE
     assert finding.confirmation_notes[0].startswith("confirmed:")
     pages_path = _write(
         tmp_path, "pages.json", [[{"id": 7, "body": body}]]
@@ -44,7 +62,7 @@ def test_unrecognized_confirmation_becomes_unavailable_with_a_note(
     rebuilt = _run_helper("rebuild", "--pr", "326", str(pages_path))
     assert rebuilt.returncode == 0, rebuilt.stderr
     result = json.loads(rebuilt.stdout)
-    assert result["findings"][0]["confirmation"] == review_index.UNAVAILABLE
+    assert result["findings"][0]["confirmation"] == UNAVAILABLE
     assert result["findings"][0]["confirmation_notes"][0].startswith("confirmed:")
     confirmation = _run_helper(
         "confirmation",
@@ -56,7 +74,7 @@ def test_unrecognized_confirmation_becomes_unavailable_with_a_note(
     )
     assert confirmation.returncode == 0, confirmation.stderr
     assert json.loads(confirmation.stdout)[0]["state"] == (
-        review_index.UNAVAILABLE
+        UNAVAILABLE
     )
 
 
@@ -75,7 +93,7 @@ def test_legacy_confirmation_note_is_read(tmp_path: Path) -> None:
         [
             {
                 "source": SOURCE,
-                "confirmation": review_index.UNAVAILABLE,
+                "confirmation": UNAVAILABLE,
                 "confirmation_note": "legacy note",
             }
         ],
@@ -111,7 +129,7 @@ def test_differing_notes_are_stable_across_handoffs(tmp_path: Path) -> None:
         [
             {
                 "source": SOURCE,
-                "confirmation": review_index.UNAVAILABLE,
+                "confirmation": UNAVAILABLE,
                 "confirmation_notes": ["handoff note"],
             }
         ],
@@ -193,10 +211,10 @@ def test_cli_find_reports_the_paginated_lookup() -> None:
     assert done.returncode == 0, done.stderr
     result = json.loads(done.stdout)
     assert result == {
-        "action": review_index.UPDATE,
+        "action": UPDATE,
         "comment_id": 7,
         "matches": [7],
-        "state": review_index.FOUND,
+        "state": FOUND,
     }
 
 
@@ -211,7 +229,7 @@ def test_cli_find_passes_the_agreed_id_and_no_edit() -> None:
     uneditable = _run_helper(
         "find", "--pr", "326", "--no-edit", stdin=json.dumps([[{"id": 7, "body": _index(7).body}]])
     )
-    assert json.loads(uneditable.stdout)["action"] == review_index.COORDINATE
+    assert json.loads(uneditable.stdout)["action"] == COORDINATE
 
 
 def test_cli_rebuild_reports_pending_drafts(tmp_path: Path) -> None:
@@ -231,9 +249,9 @@ def test_cli_rebuild_reports_pending_drafts(tmp_path: Path) -> None:
     )
     assert done.returncode == 0, done.stderr
     result = json.loads(done.stdout)
-    assert result["findings"][0]["disposition"] == review_index.UNKNOWN
+    assert result["findings"][0]["disposition"] == UNKNOWN
     assert result["pending_drafts"] == [{"body": "unposted"}]
-    assert result["lookup"]["state"] == review_index.FOUND
+    assert result["lookup"]["state"] == FOUND
 
 
 def test_cli_rebuild_passes_the_evidence_file(tmp_path: Path) -> None:
@@ -273,7 +291,7 @@ def test_cli_rebuild_uses_the_agreed_id_and_reports_competing(tmp_path: Path) ->
     missing = _run_helper(
         "find", "--pr", "326", "--agreed-id", "99", str(pages_path)
     )
-    assert json.loads(missing.stdout)["state"] == review_index.AGREED_MISSING
+    assert json.loads(missing.stdout)["state"] == AGREED_MISSING
     missing_rebuild = _run_helper(
         "rebuild", "--pr", "326", "--agreed-id", "99", str(pages_path)
     )
@@ -296,13 +314,13 @@ def test_cli_confirmation_reports_each_state(tmp_path: Path) -> None:
     )
     assert confirmed.returncode == 0, confirmed.stderr
     assert [item["state"] for item in json.loads(confirmed.stdout)] == [
-        review_index.CONFIRMED,
-        review_index.PENDING,
+        CONFIRMED,
+        PENDING,
     ]
     retargeted = _run_helper(
         "confirmation", "--base", OTHER_BASE, "--head", HEAD, stdin=rebuilt.stdout
     )
-    assert json.loads(retargeted.stdout)[0]["state"] == review_index.STALE
+    assert json.loads(retargeted.stdout)[0]["state"] == STALE
 
 
 def test_cli_confirmation_reports_a_conflict(tmp_path: Path) -> None:
@@ -332,7 +350,7 @@ def test_cli_confirmation_reports_a_conflict(tmp_path: Path) -> None:
         str(findings_path),
     )
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)[0]["state"] == review_index.CONFLICTED
+    assert json.loads(done.stdout)[0]["state"] == CONFLICTED
 
 
 def test_cli_confirmation_reads_retained_evidence_directly(tmp_path: Path) -> None:
@@ -343,7 +361,7 @@ def test_cli_confirmation_reads_retained_evidence_directly(tmp_path: Path) -> No
         [
             {
                 "source": SOURCE,
-                "confirmation": review_index.UNAVAILABLE,
+                "confirmation": UNAVAILABLE,
                 "github_confirmations": [
                     {
                         "url": CONFIRMATION,
@@ -357,17 +375,17 @@ def test_cli_confirmation_reads_retained_evidence_directly(tmp_path: Path) -> No
         "confirmation", "--base", BASE, "--head", HEAD, str(found)
     )
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)[0]["state"] == review_index.CONFLICTED
+    assert json.loads(done.stdout)[0]["state"] == CONFLICTED
     plain = _write(
         tmp_path,
         "plain.json",
-        [{"source": SOURCE, "confirmation": review_index.UNAVAILABLE}],
+        [{"source": SOURCE, "confirmation": UNAVAILABLE}],
     )
     done = _run_helper(
         "confirmation", "--base", BASE, "--head", HEAD, str(plain)
     )
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)[0]["state"] == review_index.UNAVAILABLE
+    assert json.loads(done.stdout)[0]["state"] == UNAVAILABLE
     exact = _write(
         tmp_path,
         "exact.json",
@@ -389,7 +407,7 @@ def test_cli_confirmation_reads_retained_evidence_directly(tmp_path: Path) -> No
         "confirmation", "--base", BASE, "--head", HEAD, str(exact)
     )
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)[0]["state"] == review_index.CONFIRMED
+    assert json.loads(done.stdout)[0]["state"] == CONFIRMED
 
 
 def test_cli_confirmation_outputs_the_label(tmp_path: Path) -> None:
@@ -413,12 +431,12 @@ def test_cli_confirmation_outputs_the_label(tmp_path: Path) -> None:
         {
             "source": SOURCE,
             "label": "(alpha)",
-            "state": review_index.CONFIRMED,
+            "state": CONFIRMED,
         },
         {
             "source": SOURCE,
             "label": "(beta)",
-            "state": review_index.PENDING,
+            "state": PENDING,
         },
     ]
 
@@ -650,7 +668,7 @@ def test_cli_keeps_list_only_evidence_conflicted(tmp_path: Path) -> None:
         "confirmation", "--base", BASE, "--head", HEAD, str(ledger_path)
     )
     assert state.returncode == 0, state.stderr
-    assert json.loads(state.stdout)[0]["state"] == review_index.CONFLICTED
+    assert json.loads(state.stdout)[0]["state"] == CONFLICTED
 
 
 def test_cli_round_trips_an_auxiliary_state(tmp_path: Path) -> None:
@@ -775,7 +793,7 @@ def test_unavailable_index_does_not_restore_an_old_confirmation(
     assert rebuilt.returncode == 0, rebuilt.stderr
     result = json.loads(rebuilt.stdout)
     finding = result["findings"][0]
-    assert finding["confirmation"] == review_index.UNAVAILABLE
+    assert finding["confirmation"] == UNAVAILABLE
     assert finding["github_confirmation"] == CONFIRMATION
     assert finding["conflicted"] is True
     confirmation = _run_helper(
@@ -788,7 +806,7 @@ def test_unavailable_index_does_not_restore_an_old_confirmation(
     )
     assert confirmation.returncode == 0, confirmation.stderr
     assert json.loads(confirmation.stdout)[0]["state"] == (
-        review_index.CONFLICTED
+        CONFLICTED
     )
 
 
@@ -839,7 +857,7 @@ def test_auxiliary_conflict_survives_an_index_update(tmp_path: Path) -> None:
     )
     assert second.returncode == 0, second.stderr
     result2 = json.loads(second.stdout)
-    assert result2["findings"][0]["confirmation"] == review_index.UNAVAILABLE
+    assert result2["findings"][0]["confirmation"] == UNAVAILABLE
     assert result2["findings"][0]["conflicted"] is True
     assert any(
         "supplied auxiliary" in conflict for conflict in result2["conflicts"]
@@ -873,7 +891,7 @@ def test_auxiliary_conflict_survives_an_index_update(tmp_path: Path) -> None:
     )
     assert confirmation.returncode == 0, confirmation.stderr
     assert json.loads(confirmation.stdout)[0]["state"] == (
-        review_index.CONFLICTED
+        CONFLICTED
     )
 
 
@@ -939,7 +957,7 @@ def test_confirmation_conflict_survives_an_index_update(tmp_path: Path) -> None:
     )
     assert confirmation.returncode == 0, confirmation.stderr
     assert json.loads(confirmation.stdout)[0]["state"] == (
-        review_index.CONFLICTED
+        CONFLICTED
     )
 
 
@@ -955,7 +973,7 @@ def test_handoff_preserves_competing_request_conflicts(tmp_path: Path) -> None:
     findings_path = _write(
         tmp_path,
         "findings.json",
-        [{"source": SOURCE, "request": f"{REQUEST}-2"}],
+        [{"source": SOURCE, "request": REQUEST_ALT}],
     )
     first = _run_helper(
         "rebuild",
@@ -1007,7 +1025,7 @@ def test_handoff_retains_an_unbound_response(tmp_path: Path) -> None:
     assert first.returncode == 0, first.stderr
     result = json.loads(first.stdout)
     finding = result["findings"][0]
-    assert finding["confirmation"] == review_index.PENDING
+    assert finding["confirmation"] == PENDING
     assert finding["github_confirmation"] == CONFIRMATION
     assert finding["github_confirmed_candidate"] is None
     handoff_path = _write(tmp_path, "handoff.json", result)
@@ -1079,7 +1097,7 @@ def test_handoff_reports_competing_supplied_confirmations(
 
 @pytest.mark.parametrize(
     "confirmation",
-    ["", review_index.PENDING, f"pending: {REQUEST}"],
+    ["", PENDING, f"pending: {REQUEST}"],
     ids=["empty", "pending", "pending-with-request"],
 )
 def test_cli_rejects_a_contradictory_confirmation(
@@ -1133,3 +1151,75 @@ def test_cli_rejects_a_non_list_drafts_file(tmp_path: Path) -> None:
     )
     assert done.returncode == 2
     assert "expected a JSON list of drafts" in done.stderr
+
+
+def test_cli_confirmation_ignores_an_auxiliary_pending_state(
+    tmp_path: Path,
+) -> None:
+    """A pending auxiliary state beside a bound response still confirms."""
+    findings = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+                "github_confirmation": PENDING,
+            }
+        ],
+    )
+    done = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(findings)
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)[0]["state"] == CONFIRMED
+    pages = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(
+            7,
+            rows=(
+                _row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),
+            ),
+        ).body}]],
+    )
+    rebuilt = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings),
+        str(pages),
+    )
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    ledger_path = _write(
+        tmp_path, "ledger.json", json.loads(rebuilt.stdout)
+    )
+    again = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(ledger_path)
+    )
+    assert again.returncode == 0, again.stderr
+    assert json.loads(again.stdout)[0]["state"] == CONFIRMED
+
+
+def test_cli_find_and_confirmation_do_not_write(tmp_path: Path) -> None:
+    """The read-only commands create no output files."""
+    pages = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(7).body}]],
+    )
+    findings = _write(
+        tmp_path,
+        "findings.json",
+        [{"source": SOURCE, "confirmation": "unavailable"}],
+    )
+    before = set(tmp_path.iterdir())
+    found = _run_helper("find", "--pr", "326", str(pages))
+    assert found.returncode == 0, found.stderr
+    confirmed = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(findings)
+    )
+    assert confirmed.returncode == 0, confirmed.stderr
+    assert set(tmp_path.iterdir()) == before

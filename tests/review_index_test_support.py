@@ -14,10 +14,20 @@ from pathlib import Path
 import subprocess
 import sys
 from types import ModuleType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from review_index_types import Comment, IndexLookup
 
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "skills" / "pr-babysitting" / "scripts" / "review_index.py"
+SCRIPT_DIR = str(HELPER.parent)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from review_index_github import find_index  # noqa: E402
+from review_index_types import FOUND, Comment, IndexLookup  # noqa: E402
 
 
 def load_helper() -> ModuleType:
@@ -57,21 +67,23 @@ CONFIRMATION = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecom
 
 
 REQUEST = "https://github.com/leynos/agent-helper-scripts/pull/326#issuecomment-request"
+REQUEST_ALT = "https://example.test/issues/request-alt"
+REQUEST_THIRD = "https://example.test/issues/request-third"
 
 
 ROW = "| {source} | {disposition} | {evidence} | {confirmation} |"
 
 
-def _comment(comment_id: int, body: str) -> object:
+def _comment(comment_id: int, body: str) -> Comment:
     """Build one discussion comment."""
-    return review_index.Comment(id=comment_id, body=body)
+    return Comment(id=comment_id, body=body)
 
 
 def _index(
     comment_id: int,
     pr_number: int = 326,
     rows: tuple[str, ...] = (),
-) -> object:
+) -> Comment:
     """Build a published index comment with the documented metadata block."""
     table = (
         "| Finding | Disposition | Evidence or follow-up | Confirmation |\n"
@@ -103,10 +115,10 @@ def _row(
     )
 
 
-def _found(index: object) -> object:
+def _found(index: Comment) -> IndexLookup:
     """Return the found lookup for one index comment."""
-    lookup = review_index.find_index(((index,),), 326)
-    assert lookup.state == review_index.FOUND
+    lookup = find_index(((index,),), 326)
+    assert lookup.state == FOUND
     return lookup
 
 

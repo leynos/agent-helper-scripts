@@ -990,24 +990,29 @@ The review-index workflow has an executable half.
 `skills/pr-babysitting/scripts/review_index.py` is the installed entry point:
 it locates one published index across paginated issue-comment pages, reports
 create/update/coordinate, rebuilds a lost ledger without promoting drafts, and
-binds confirmations to a base/head pair. The Markdown and GitHub adaptation
-lives in `review_index_github.py`, JSON records in `review_index_records.py`,
-the reconciliation policy in `review_index_domain.py`, and conflict messages in
-`review_index_messages.py`. `find` and `rebuild` read the slurped paginated
-issue-comment pages that `gh api --paginate --slurp` prints; `confirmation`
-reads recovered finding records or a rebuilt ledger. None of the commands
-writes to GitHub. `rebuild` also accepts GitHub findings that are not yet in
-the index. It keeps them, marked conflicted, with a supplied disposition such as
-`fixed` left in the finding's `disposition` field; an omitted disposition
-stays unknown. When a finding matches a published row, a differing known
-supplied disposition is retained separately in `github_dispositions`.
-`tests/review_index_test_support.py` loads the shipped entry point by path and
-holds the shared builders. `tests/test_review_index_parsing.py` covers lookup
-and Markdown parsing; `tests/test_review_index_reconciliation.py` covers
-recovery, merging and confirmation; `tests/test_review_index_cli.py` covers the
-commands and handoff round trips; `tests/test_review_index_units.py` covers the
-reconciliation rules directly. `tests/test_review_index_properties.py` checks
-page-partition, candidate-binding and draft invariants;
+binds confirmations to a base/head pair. Immutable records live in
+`review_index_types.py`; Markdown parsing in `review_index_parser.py`; comment
+selection in `review_index_github.py`; recovery in `review_index_recovery.py`;
+JSON conversion and payloads in `review_index_records.py`; state interpretation
+in `review_index_states.py`; reconciliation policy in `review_index_domain.py`;
+and conflict messages in `review_index_messages.py`. `find` and `rebuild` read
+the slurped paginated issue-comment pages that `gh api --paginate --slurp`
+prints; `confirmation` reads recovered finding records or a rebuilt ledger. A
+full-ledger handoff supplies both findings and prior conflicts through
+`--github-findings`; `--prior-conflicts` supplies prior conflict messages on
+their own. None of the commands writes to GitHub. `rebuild` also accepts GitHub
+findings that are not yet in the index. It keeps them, marked conflicted, with
+a supplied disposition such as `fixed` left in the finding's `disposition`
+field; an omitted disposition stays unknown. When a finding matches a published
+row, a differing known supplied disposition is retained separately in
+`github_dispositions`. `tests/review_index_test_support.py` loads the shipped
+entry point by path and holds the shared builders.
+`tests/test_review_index_parsing.py` covers lookup and Markdown parsing;
+`tests/test_review_index_reconciliation.py` covers recovery, merging and
+confirmation; `tests/test_review_index_cli.py` covers the commands and handoff
+round trips; `tests/test_review_index_units.py` covers the reconciliation rules
+directly. `tests/test_review_index_properties.py` checks page-partition,
+candidate-binding and draft invariants;
 `tests/test_review_index_gh_boundary.py` drives a recorded `gh` stand-in and
 feeds its paginated output to the helper.
 `tests/pr_review_index_contract_support.py` holds the section-local rule table
