@@ -142,8 +142,10 @@ case "$1 $2" in
     fi
     if [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
       printf 'Makefile gates\tpass\t1s\t\t\nMakefile gates\tpending\t0\t\t\n'
+      exit 8
     elif [ "$pending" -eq 1 ]; then
       printf 'Makefile gates\tpending\t0\t\t\n'
+      exit 8
     else
       printf 'Makefile gates\tpass\t1s\t\t\n'
     fi

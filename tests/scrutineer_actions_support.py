@@ -577,10 +577,11 @@ class GhDouble:
                     {
                         "pull_requests": [
                             {
+                                "number": int(self.assignment.pr_number),
                                 "base": {
                                     "sha": self.run_base
                                     or self.assignment.base_oid
-                                }
+                                },
                             }
                         ]
                     }

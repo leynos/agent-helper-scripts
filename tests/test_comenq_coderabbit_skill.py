@@ -145,7 +145,9 @@ def validate_skill_contract(skill: str, failure_modes: str, evidence: str) -> No
     for example in QUEUE_EXAMPLES:
         assert example in skill, f"the skill must document `{example}`"
 
-    unfenced = re.sub(r"```.*?```", "", skill, flags=re.DOTALL)
+    unfenced = re.sub(
+        r"(?ms)^(?:```|~~~).*?^(?:```|~~~)\s*$", "", skill
+    )
     link_targets = re.findall(r"\]\(([^)]+)\)", unfenced)
     assert CI_WAIT_LINK in link_targets, (
         "the skill must link the CI wait to the canonical pr-babysitting "
@@ -374,12 +376,13 @@ def test_contract_rejects_missing_required_rule(rule: str) -> None:
         validate_skill_contract(skill, read(FAILURE_MODES_PATH), read(EVIDENCE_PATH))
 
 
-def test_contract_rejects_a_link_confined_to_a_fence() -> None:
-    """A canonical link hidden in an example does not satisfy discovery."""
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_contract_rejects_a_link_confined_to_a_fence(fence: str) -> None:
+    """A canonical link hidden in either fence form does not count."""
     skill = read(SKILL_PATH).replace(
         f"]({CI_WAIT_LINK})", "](https://example.com)"
     )
-    skill += f"\n\n```text\n[CI wait]({CI_WAIT_LINK})\n```\n"
+    skill += f"\n\n{fence}text\n[CI wait]({CI_WAIT_LINK})\n{fence}\n"
 
     with pytest.raises(AssertionError, match="link the CI wait"):
         validate_skill_contract(

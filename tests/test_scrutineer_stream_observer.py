@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from scrutineer_actions_support import (
     MISSING_PREREQUISITES,
+    assert_gh_is_doubled,
     shared_rate_limit_snippet,
     snippet_containing,
 )
@@ -246,6 +247,9 @@ def _run_composed(
         (bundle / "expected-checks.txt").write_text(
             options.expected_checks + "\n", encoding="utf-8"
         )
+    environment = _environment(tmp_path, bundle, options)
+    bin_dir = tmp_path / "bin"
+    assert_gh_is_doubled(environment, bin_dir)
     started = time.monotonic()
     completed = subprocess.run(  # noqa: S603 - fixed arguments.
         [
@@ -256,7 +260,7 @@ def _run_composed(
             + "\n"
             + "\n".join(snippet_containing(needle) for needle in needles),
         ],
-        env=_environment(tmp_path, bundle, options),
+        env=environment,
         text=True,
         capture_output=True,
         check=False,
@@ -937,6 +941,10 @@ def test_provider_second_page_is_bounded_by_the_call_deadline(
     assert len(pages) == 1
     assert not (call / "provider.json").exists()
     assert "after=cursor-1" in (tmp_path / "invocations.log").read_text()
+    assert outcome.elapsed < 8, (
+        "the second page must be bounded by the call deadline, not a fresh "
+        f"ten-second request: {outcome.elapsed:.1f}s"
+    )
 
 
 def test_newer_provider_pending_check_keeps_the_wait_open(

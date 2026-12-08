@@ -719,6 +719,7 @@ def test_status_only_discovered_run_is_verified(
     runs = (bundle / "candidate-runs.txt").read_text().split()
     assert runs
     discovered = runs[0]
+    assert discovered == discovered_run
     if confirmation_exits is not None:
         assert len(double.calls("pr", "view")) >= 4, (
             "the failed confirmation must be followed by a successful retry"
