@@ -7,8 +7,9 @@ a small wrapper only to materialize catalogue clones.
 
 from __future__ import annotations
 
-import os
+from dataclasses import dataclass
 from pathlib import Path
+import os
 import shlex
 import shutil
 import subprocess
@@ -20,46 +21,103 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_get_python_tooling_installs_the_adr_sweep_launcher(
-    tmp_path: Path,
-) -> None:
-    """The Python tooling helper symlinks adr-serial-sweep into ~/.local/bin."""
-    helper_checkout = tmp_path / "helpers"
-    helper_checkout.mkdir()
-    source = helper_checkout / "adr-serial-sweep"
+@dataclass(frozen=True, slots=True)
+class BootstrapCase:
+    """Directories shared by the get-python-tooling delivery tests."""
+
+    tmp_path: Path
+    checkout: Path
+    bin_directory: Path
+    home: Path
+
+    def run(
+        self,
+        script: str,
+        *,
+        environment: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run one helper from ``REPO_ROOT`` against this case's checkout.
+
+        Parameters
+        ----------
+        script
+            Helper script name under ``REPO_ROOT``.
+        environment
+            Extra environment entries merged after the standard isolation.
+
+        Returns
+        -------
+        subprocess.CompletedProcess[str]
+            Captured output and exit status.
+        """
+        env = {
+            "HOME": self.home.as_posix(),
+            "PATH": f"{self.bin_directory}:{os.defpath}",
+            "HELPER_TOOLS_REPO_DIR": self.checkout.as_posix(),
+        }
+        if environment:
+            env.update(environment)
+        return subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
+            ["bash", "--norc", "--noprofile", str(REPO_ROOT / script)],
+            cwd=self.tmp_path,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+
+@pytest.fixture
+def bootstrap_case(tmp_path: Path) -> BootstrapCase:
+    """Create a helper checkout with the launcher, bin directory, and home."""
+    checkout = tmp_path / "helpers"
+    checkout.mkdir()
+    source = checkout / "adr-serial-sweep"
     source.write_text(REPO_ROOT.joinpath("adr-serial-sweep").read_text())
     source.chmod(0o755)
-    scripts_directory = helper_checkout / "scripts"
+    scripts_directory = checkout / "scripts"
     scripts_directory.mkdir()
     (scripts_directory / "adr_serial_sweep_cli.py").write_text("# cli\n")
+    (scripts_directory / "adr_serial_sweep_parse.py").write_text("# parse\n")
     bin_directory = tmp_path / "bin"
     bin_directory.mkdir()
-    uv_log = tmp_path / "uv.log"
-    uv_shim = bin_directory / "uv"
-    uv_shim.write_text(
-        "#!/usr/bin/env bash\n"
-        'printf "%s\\n" "$*" >> "${UV_LOG}"\n'
-        "exit 0\n"
-    )
-    uv_shim.chmod(0o755)
     home = tmp_path / "home"
     home.mkdir()
+    return BootstrapCase(tmp_path, checkout, bin_directory, home)
 
-    result = subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
-        ["bash", "--norc", "--noprofile", str(REPO_ROOT / "get-python-tooling")],
-        cwd=tmp_path,
-        env={
-            "HOME": home.as_posix(),
-            "PATH": f"{bin_directory}:{os.defpath}",
-            "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
-            "UV_LOG": uv_log.as_posix(),
-        },
-        text=True,
-        capture_output=True,
-        check=False,
+
+def _write_uv_shim(
+    bin_directory: Path,
+    *,
+    log: Path | None = None,
+    fail_warmup: bool = False,
+) -> None:
+    """Write a uv shim that optionally logs or fails the script warm-up."""
+    body = "#!/usr/bin/env bash\n"
+    if log is not None:
+        body += f'printf "%s\\n" "$*" >> {shlex.quote(log.as_posix())}\n'
+    if fail_warmup:
+        body += 'case "$*" in\n  run\\ --script*) exit 1 ;;\n  *) exit 0 ;;\nesac\n'
+    else:
+        body += "exit 0\n"
+    shim = bin_directory / "uv"
+    shim.write_text(body)
+    shim.chmod(0o755)
+
+
+def test_get_python_tooling_installs_the_adr_sweep_launcher(
+    bootstrap_case: BootstrapCase,
+) -> None:
+    """The Python tooling helper symlinks adr-serial-sweep into ~/.local/bin."""
+    uv_log = bootstrap_case.tmp_path / "uv.log"
+    _write_uv_shim(bootstrap_case.bin_directory, log=uv_log)
+
+    result = bootstrap_case.run(
+        "get-python-tooling", environment={"UV_LOG": uv_log.as_posix()}
     )
 
-    destination = home / ".local" / "bin" / "adr-serial-sweep"
+    destination = bootstrap_case.home / ".local" / "bin" / "adr-serial-sweep"
+    source = bootstrap_case.checkout / "adr-serial-sweep"
     assert result.returncode == 0, result.stderr
     assert destination.is_symlink(), result.stdout + result.stderr
     assert destination.resolve() == source.resolve()
@@ -72,44 +130,20 @@ def test_get_python_tooling_installs_the_adr_sweep_launcher(
 
 
 def test_get_python_tooling_propagates_a_failed_launcher_install(
-    tmp_path: Path,
+    bootstrap_case: BootstrapCase,
 ) -> None:
     """A direct invocation fails when the launcher symlink cannot be created."""
-    helper_checkout = tmp_path / "helpers"
-    helper_checkout.mkdir()
-    source = helper_checkout / "adr-serial-sweep"
-    source.write_text("#!/usr/bin/env bash\nexit 0\n")
-    source.chmod(0o755)
-    scripts_directory = helper_checkout / "scripts"
-    scripts_directory.mkdir()
-    (scripts_directory / "adr_serial_sweep_cli.py").write_text("# cli\n")
-    bin_directory = tmp_path / "bin"
-    bin_directory.mkdir()
-    for name, body in (
-        ("uv", "#!/usr/bin/env bash\nexit 0\n"),
-        ("ln", "#!/usr/bin/env bash\nexit 1\n"),
-    ):
-        shim = bin_directory / name
-        shim.write_text(body)
-        shim.chmod(0o755)
-    home = tmp_path / "home"
-    home.mkdir()
+    _write_uv_shim(bootstrap_case.bin_directory)
+    ln_shim = bootstrap_case.bin_directory / "ln"
+    ln_shim.write_text("#!/usr/bin/env bash\nexit 1\n")
+    ln_shim.chmod(0o755)
 
-    result = subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
-        ["bash", "--norc", "--noprofile", str(REPO_ROOT / "get-python-tooling")],
-        cwd=tmp_path,
-        env={
-            "HOME": home.as_posix(),
-            "PATH": f"{bin_directory}:{os.defpath}",
-            "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
-        },
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    result = bootstrap_case.run("get-python-tooling")
 
     assert result.returncode != 0, result.stdout + result.stderr
-    assert not (home / ".local" / "bin" / "adr-serial-sweep").exists()
+    assert not (
+        bootstrap_case.home / ".local" / "bin" / "adr-serial-sweep"
+    ).exists()
 
 
 def _write_restoring_git_shim(
@@ -141,63 +175,29 @@ def _write_restoring_git_shim(
     shim.chmod(0o755)
 
 
-def _run_get_python_tooling_with_shims(
-    tmp_path: Path,
-    helper_checkout: Path,
-    bin_directory: Path,
-    *,
-    extra_env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    """Run get-python-tooling with the checkout and shim directory provided."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = {
-        "HOME": home.as_posix(),
-        "PATH": f"{bin_directory}:{os.defpath}",
-        "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
-    }
-    if extra_env:
-        env.update(extra_env)
-    return subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
-        ["bash", "--norc", "--noprofile", str(REPO_ROOT / "get-python-tooling")],
-        cwd=tmp_path,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-
-def test_get_python_tooling_restores_the_sweep_cli(tmp_path: Path) -> None:
-    """A rerun restores the sparse selection before warming the CLI."""
-    helper_checkout = tmp_path / "helpers"
-    helper_checkout.mkdir()
+def _init_checkout(checkout: Path) -> None:
+    """Initialize a real Git repository at ``checkout``."""
     subprocess.run(  # noqa: S603 - fixed git argv, no shell.
-        ["git", "init", "--quiet", str(helper_checkout)],
+        ["git", "init", "--quiet", str(checkout)],
         check=True,
         capture_output=True,
     )
-    source = helper_checkout / "adr-serial-sweep"
-    source.write_text("#!/usr/bin/env bash\nexit 0\n")
-    source.chmod(0o755)
-    bin_directory = tmp_path / "bin"
-    bin_directory.mkdir()
-    git_log = tmp_path / "git.log"
-    _write_restoring_git_shim(bin_directory, git_log, create_cli=True)
-    uv_log = tmp_path / "uv.log"
-    uv_shim = bin_directory / "uv"
-    uv_shim.write_text(
-        "#!/usr/bin/env bash\n"
-        'printf "%s\\n" "$*" >> "${UV_LOG}"\n'
-        "exit 0\n"
-    )
-    uv_shim.chmod(0o755)
 
-    result = _run_get_python_tooling_with_shims(
-        tmp_path,
-        helper_checkout,
-        bin_directory,
-        extra_env={"UV_LOG": uv_log.as_posix()},
+
+def test_get_python_tooling_restores_the_sweep_cli(
+    bootstrap_case: BootstrapCase,
+) -> None:
+    """A rerun restores the sparse selection before warming the CLI."""
+    _init_checkout(bootstrap_case.checkout)
+    git_log = bootstrap_case.tmp_path / "git.log"
+    _write_restoring_git_shim(
+        bootstrap_case.bin_directory, git_log, create_cli=True
+    )
+    uv_log = bootstrap_case.tmp_path / "uv.log"
+    _write_uv_shim(bootstrap_case.bin_directory, log=uv_log)
+
+    result = bootstrap_case.run(
+        "get-python-tooling", environment={"UV_LOG": uv_log.as_posix()}
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
@@ -207,7 +207,9 @@ def test_get_python_tooling_restores_the_sweep_cli(tmp_path: Path) -> None:
         and "scripts/adr_serial_sweep_cli.py" in line
         for line in sparse_calls
     ), sparse_calls
-    assert (helper_checkout / "scripts" / "adr_serial_sweep_cli.py").is_file()
+    assert (
+        bootstrap_case.checkout / "scripts" / "adr_serial_sweep_cli.py"
+    ).is_file()
     uv_calls = uv_log.read_text().splitlines()
     assert any(
         call.startswith("run --script ")
@@ -217,33 +219,55 @@ def test_get_python_tooling_restores_the_sweep_cli(tmp_path: Path) -> None:
 
 
 def test_get_python_tooling_reports_a_cli_missing_after_restore(
-    tmp_path: Path,
+    bootstrap_case: BootstrapCase,
 ) -> None:
     """A restore that still omits the CLI fails with a named diagnostic."""
-    helper_checkout = tmp_path / "helpers"
-    helper_checkout.mkdir()
-    subprocess.run(  # noqa: S603 - fixed git argv, no shell.
-        ["git", "init", "--quiet", str(helper_checkout)],
-        check=True,
-        capture_output=True,
+    _init_checkout(bootstrap_case.checkout)
+    (bootstrap_case.checkout / "scripts" / "adr_serial_sweep_cli.py").unlink()
+    git_log = bootstrap_case.tmp_path / "git.log"
+    _write_restoring_git_shim(
+        bootstrap_case.bin_directory, git_log, create_cli=False
     )
-    source = helper_checkout / "adr-serial-sweep"
-    source.write_text("#!/usr/bin/env bash\nexit 0\n")
-    source.chmod(0o755)
-    bin_directory = tmp_path / "bin"
-    bin_directory.mkdir()
-    git_log = tmp_path / "git.log"
-    _write_restoring_git_shim(bin_directory, git_log, create_cli=False)
-    uv_shim = bin_directory / "uv"
-    uv_shim.write_text("#!/usr/bin/env bash\nexit 0\n")
-    uv_shim.chmod(0o755)
+    _write_uv_shim(bootstrap_case.bin_directory)
 
-    result = _run_get_python_tooling_with_shims(
-        tmp_path, helper_checkout, bin_directory
-    )
+    result = bootstrap_case.run("get-python-tooling")
 
     assert result.returncode != 0, result.stdout + result.stderr
     assert "CLI is missing" in result.stderr, result.stderr
+
+
+def test_get_python_tooling_makes_the_launcher_symlink_absolute(
+    bootstrap_case: BootstrapCase,
+) -> None:
+    """A relative helper checkout produces an absolute installed symlink."""
+    _write_uv_shim(bootstrap_case.bin_directory)
+
+    result = bootstrap_case.run(
+        "get-python-tooling",
+        environment={"HELPER_TOOLS_REPO_DIR": "helpers", "CDPATH": "."},
+    )
+
+    destination = bootstrap_case.home / ".local" / "bin" / "adr-serial-sweep"
+    source = bootstrap_case.checkout / "adr-serial-sweep"
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert destination.is_symlink()
+    target = os.readlink(destination)
+    assert target.startswith("/"), target
+    assert Path(target).resolve() == source.resolve()
+
+
+def test_get_python_tooling_does_not_install_when_warmup_fails(
+    bootstrap_case: BootstrapCase,
+) -> None:
+    """A failed environment warm-up leaves no launcher behind."""
+    _write_uv_shim(bootstrap_case.bin_directory, fail_warmup=True)
+
+    result = bootstrap_case.run("get-python-tooling")
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert not (
+        bootstrap_case.home / ".local" / "bin" / "adr-serial-sweep"
+    ).exists()
 
 
 def _populate_sequence_checkout(checkout: Path) -> None:
@@ -433,88 +457,3 @@ def test_the_home_installer_sequence_keeps_the_sweep_launcher(
         check=False,
     )
     assert help_result.returncode == 0, help_result.stderr
-
-
-def test_get_python_tooling_makes_the_launcher_symlink_absolute(
-    tmp_path: Path,
-) -> None:
-    """A relative helper checkout produces an absolute installed symlink."""
-    helper_checkout = tmp_path / "helpers"
-    helper_checkout.mkdir()
-    source = helper_checkout / "adr-serial-sweep"
-    source.write_text("#!/usr/bin/env bash\nexit 0\n")
-    source.chmod(0o755)
-    scripts_directory = helper_checkout / "scripts"
-    scripts_directory.mkdir()
-    (scripts_directory / "adr_serial_sweep_cli.py").write_text("# cli\n")
-    bin_directory = tmp_path / "bin"
-    bin_directory.mkdir()
-    uv_shim = bin_directory / "uv"
-    uv_shim.write_text("#!/usr/bin/env bash\nexit 0\n")
-    uv_shim.chmod(0o755)
-    home = tmp_path / "home"
-    home.mkdir()
-
-    result = subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
-        ["bash", "--norc", "--noprofile", str(REPO_ROOT / "get-python-tooling")],
-        cwd=tmp_path,
-        env={
-            "HOME": home.as_posix(),
-            "PATH": f"{bin_directory}:{os.defpath}",
-            "HELPER_TOOLS_REPO_DIR": "helpers",
-            "CDPATH": ".",
-        },
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-    destination = home / ".local" / "bin" / "adr-serial-sweep"
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert destination.is_symlink()
-    target = os.readlink(destination)
-    assert target.startswith("/"), target
-    assert Path(target).resolve() == source.resolve()
-
-
-def test_get_python_tooling_does_not_install_when_warmup_fails(
-    tmp_path: Path,
-) -> None:
-    """A failed environment warm-up leaves no launcher behind."""
-    helper_checkout = tmp_path / "helpers"
-    helper_checkout.mkdir()
-    source = helper_checkout / "adr-serial-sweep"
-    source.write_text("#!/usr/bin/env bash\nexit 0\n")
-    source.chmod(0o755)
-    scripts_directory = helper_checkout / "scripts"
-    scripts_directory.mkdir()
-    (scripts_directory / "adr_serial_sweep_cli.py").write_text("# cli\n")
-    bin_directory = tmp_path / "bin"
-    bin_directory.mkdir()
-    uv_shim = bin_directory / "uv"
-    uv_shim.write_text(
-        "#!/usr/bin/env bash\n"
-        'case "$*" in\n'
-        "  run\\ --script*) exit 1 ;;\n"
-        "  *) exit 0 ;;\n"
-        "esac\n"
-    )
-    uv_shim.chmod(0o755)
-    home = tmp_path / "home"
-    home.mkdir()
-
-    result = subprocess.run(  # noqa: S603 - fixed bash argv, no shell.
-        ["bash", "--norc", "--noprofile", str(REPO_ROOT / "get-python-tooling")],
-        cwd=tmp_path,
-        env={
-            "HOME": home.as_posix(),
-            "PATH": f"{bin_directory}:{os.defpath}",
-            "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
-        },
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-    assert result.returncode != 0, result.stdout + result.stderr
-    assert not (home / ".local" / "bin" / "adr-serial-sweep").exists()

@@ -167,6 +167,7 @@ def create_helper_checkout(
     *,
     include_ai: bool = False,
     git_as_file: bool = False,
+    include_sweep_cli: bool = True,
 ) -> None:
     """Create a mock managed helper checkout.
 
@@ -178,6 +179,8 @@ def create_helper_checkout(
         Include a mock ``get-ai-tooling`` helper when true.
     git_as_file : bool, optional
         Write ``.git`` as a file to emulate Git worktree checkouts.
+    include_sweep_cli : bool, optional
+        Write the sweep CLI and parser modules when true.
 
     Returns
     -------
@@ -203,9 +206,11 @@ def create_helper_checkout(
             path / helper_name,
             f'printf "%s\\n" "{helper_name}" >> "${{RUN_LOG:?}}"',
         )
-    scripts_directory = path / "scripts"
-    scripts_directory.mkdir()
-    (scripts_directory / "adr_serial_sweep_cli.py").write_text("# cli\n")
+    if include_sweep_cli:
+        scripts_directory = path / "scripts"
+        scripts_directory.mkdir()
+        (scripts_directory / "adr_serial_sweep_cli.py").write_text("# cli\n")
+        (scripts_directory / "adr_serial_sweep_parse.py").write_text("# parse\n")
 
 
 def create_system_helper_checkout(path: Path) -> None:
@@ -502,6 +507,126 @@ def test_home_phase_runs_selected_helpers_without_system_commands(
         "home phase should not invoke system commands: "
         f"forbidden calls were {forbidden_calls!r}"
     )
+
+
+def git_home_recording_handler(run_log: Path):
+    """Build a git stub that records sparse-checkout calls to ``run_log``."""
+
+    def handler(invocation: Invocation) -> tuple[str, str, int]:
+        """Handle one home-phase git invocation."""
+        if invocation.args == ["version"]:
+            return ("git version 2.45.0\n", "", 0)
+        if invocation.args and invocation.args[0] == "sparse-checkout":
+            with run_log.open("a") as handle:
+                handle.write(f"git {' '.join(invocation.args)}\n")
+        if "rev-parse" in invocation.args:
+            return ("true\n", "", 0)
+        return ("", "", 0)
+
+    return handler
+
+
+def kopia_recording_handler(kopia_log: Path):
+    """Build a kopia stub that records its subcommands."""
+
+    def handler(invocation: Invocation) -> tuple[str, str, int]:
+        """Record one kopia invocation."""
+        with kopia_log.open("a") as handle:
+            handle.write(f"{' '.join(invocation.args)}\n")
+        return ("", "", 0)
+
+    return handler
+
+
+def test_home_phase_fails_before_kopia_when_the_sweep_cli_is_missing(
+    tmp_path: Path,
+) -> None:
+    """A missing sweep CLI stops the home phase before any Kopia snapshot."""
+    copy_entrypoint_files(
+        tmp_path,
+        "bootstrap-adapters",
+        "bootstrap-common",
+        "rust-entrypoint-home",
+    )
+    home = tmp_path / "home"
+    helper_checkout = tmp_path / "helpers"
+    run_log = tmp_path / "run.log"
+    kopia_log = tmp_path / "kopia.log"
+    home.mkdir()
+    create_helper_checkout(
+        helper_checkout, git_as_file=True, include_sweep_cli=False
+    )
+
+    with CmdMox() as mox:
+        mox.stub("git").runs(git_home_handler)
+        mox.stub("uv").returns()
+        mox.stub("bun").returns()
+        mox.stub("rustup").returns()
+        mox.stub("kopia").runs(kopia_recording_handler(kopia_log))
+        mox.replay()
+        result = run_bash(
+            str(tmp_path / "rust-entrypoint-home"),
+            cwd=tmp_path,
+            env={
+                "HOME": home.as_posix(),
+                "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
+                "RUN_LOG": run_log.as_posix(),
+                "KOPIA_BUCKET": "test-bucket",
+            },
+        )
+
+    assert result.exit_code != 0, (result.exit_code, result.stderr)
+    assert "adr-serial-sweep CLI is missing" in result.stderr, result.stderr
+    assert (
+        not kopia_log.exists()
+        or "snapshot create" not in kopia_log.read_text()
+    )
+
+
+def test_home_phase_reapplies_the_shared_sparse_selection(
+    tmp_path: Path,
+) -> None:
+    """The home phase restores the shared selection after the helpers run."""
+    copy_entrypoint_files(
+        tmp_path,
+        "bootstrap-adapters",
+        "bootstrap-common",
+        "rust-entrypoint-home",
+    )
+    home = tmp_path / "home"
+    helper_checkout = tmp_path / "helpers"
+    run_log = tmp_path / "run.log"
+    home.mkdir()
+    create_helper_checkout(helper_checkout, git_as_file=True)
+
+    with CmdMox() as mox:
+        mox.stub("git").runs(git_home_recording_handler(run_log))
+        mox.stub("uv").returns()
+        mox.stub("bun").returns()
+        mox.stub("rustup").returns()
+        mox.replay()
+        result = run_bash(
+            str(tmp_path / "rust-entrypoint-home"),
+            cwd=tmp_path,
+            env={
+                "HOME": home.as_posix(),
+                "HELPER_TOOLS_REPO_DIR": helper_checkout.as_posix(),
+                "RUN_LOG": run_log.as_posix(),
+            },
+        )
+
+    assert result.exit_code == 0, (result.exit_code, result.stderr)
+    lines = run_log.read_text().splitlines()
+    sparse_lines = [
+        index
+        for index, line in enumerate(lines)
+        if line.startswith("git sparse-checkout set")
+    ]
+    assert sparse_lines, lines
+    assert lines.index("install-sub-agents") < sparse_lines[-1], lines
+    restore = lines[sparse_lines[-1]]
+    assert "scripts/adr_serial_sweep_cli.py" in restore, restore
+    assert "scripts/adr_serial_sweep_parse.py" in restore, restore
 
 
 def test_system_phase_uses_temporary_checkout_and_installs_system_packages(
