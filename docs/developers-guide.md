@@ -1436,7 +1436,10 @@ Verification records one of five `candidate-identity.txt` states — `verified`,
 `headSha` while GitHub actually builds a synthetic merge of that head into the
 base. A `base-mismatch` is a successful live read that differs from the
 assigned base and marks the evidence superseded; `base-unverified` is a failed
-or empty read and holds the candidate for another check. Neither base state
+or empty read and holds the candidate for another check. A PR-scoped run with
+no association for the assigned PR, or no base SHA in that association, is
+`base-unverified` and is rejected with the reason recorded; a fork run without
+a run-bound base falls in that class and is not watched. Neither base state
 permits the candidate to enter the watch. `gh run watch` does not pin an
 attempt, so the latest attempt and candidate identity are rechecked before
 hand-off; superseded evidence is retained and reported as stale rather than

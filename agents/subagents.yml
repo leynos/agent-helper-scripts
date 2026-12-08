@@ -993,7 +993,10 @@ agent_tools_subagents:
           recovery_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
           recovery_file="$recovery_dir/status-check.recovery-due"
           [ -f "$recovery_file" ] || return 0
-          recovery_resource=$(cat "$recovery_file" 2>/dev/null || echo core)
+          recovery_resource=$(sed -n '1p' "$recovery_file" 2>/dev/null \
+            || echo core)
+          recovery_not_before=$(sed -n '2p' "$recovery_file" 2>/dev/null \
+            || echo 0)
           recovery_seconds=${1:-5}
           if [ "$recovery_seconds" -gt 5 ]; then recovery_seconds=5; fi
           if [ "$recovery_seconds" -le 0 ]; then return 1; fi
@@ -1009,6 +1012,9 @@ agent_tools_subagents:
           existing_backoff=$(cat \
             "$recovery_dir/status-check.backoff" 2>/dev/null || echo 0)
           if [ -n "$recovery_reset" ] && [ "$recovery_reset" -gt 0 ]; then
+            if [ "${recovery_not_before:-0}" -gt "$recovery_reset" ]; then
+              recovery_reset=$recovery_not_before
+            fi
             if [ "$existing_backoff" -gt "$recovery_reset" ]; then
               recovery_reset=$existing_backoff
             fi
@@ -1064,8 +1070,10 @@ agent_tools_subagents:
             if [ "$rate_deadline" -gt 0 ]; then
               rate_remaining=$(( rate_deadline - now ))
               if [ "$rate_remaining" -le 0 ]; then
-                printf '%s\n' "$rate_resource" \
-                  > "$status_state_dir/status-check.recovery-due"
+                {
+                  printf '%s\n' "$rate_resource"
+                  printf '%s\n' "$(( now + 60 ))"
+                } > "$status_state_dir/status-check.recovery-due"
                 printf 'recovery due in a new call\n' \
                   > "$status_state_dir/status-check.deferred"
                 return 0
@@ -1190,7 +1198,7 @@ agent_tools_subagents:
               fi
               if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
                   "$provider_state_dir/provider-graphql.stderr" 2>/dev/null \
-                || grep -qiE 'retry-after|x-ratelimit-reset' \
+                || grep -qiE 'retry-after|x-ratelimit-remaining: *0' \
                   "$provider_headers_file" 2>/dev/null; then
                 provider_rate_limited=1
                 return 2
@@ -1326,7 +1334,19 @@ agent_tools_subagents:
             || provider_fetch_result=$?
           provider_used=1
           case "$provider_fetch_result" in
-            0) return 0 ;;
+            0)
+              if jq -e '
+                [.nodes[] | select(
+                  (.__typename == "CheckRun" and .status != "COMPLETED")
+                  or (.__typename == "StatusContext"
+                    and (.state == "PENDING" or .state == "EXPECTED"))
+                )] | length > 0
+              ' "$provider_snapshot_dir/provider.json" >/dev/null 2>&1; then
+                provider_incomplete=1
+                return 1
+              fi
+              return 0
+              ;;
             2)
               provider_rate_limited=1
               return 1
@@ -1635,7 +1655,7 @@ agent_tools_subagents:
             record_rate_limit "$view_rate_stderr" graphql
           fi
           if [ "$checks_rate_limited" -eq 1 ]; then
-            record_rate_limit "$checks_rate_stderr"
+            record_rate_limit "$checks_rate_stderr" graphql
           fi
           if [ "${provider_rate_limited:-0}" -eq 1 ]; then
             record_rate_limit "$provider_rate_stderr" graphql
@@ -1986,6 +2006,7 @@ agent_tools_subagents:
 
         ```bash
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        recover_rate_limit_if_due 5 || :
         if status_gate_active; then
           printf 'resolution deferred: backoff or block\n' \
             > "$bundle_dir/resolution.deferred"
@@ -2007,7 +2028,7 @@ agent_tools_subagents:
               || checks_status=$?
             if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$bundle_dir/pr-checks.stderr" 2>/dev/null; then
-              record_rate_limit "$bundle_dir/pr-checks.stderr"
+              record_rate_limit "$bundle_dir/pr-checks.stderr" graphql
             fi
           fi
           grep -oE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
@@ -2194,7 +2215,7 @@ agent_tools_subagents:
                   > "$runs_tsv" 2> "$runs_stderr" || runs_code=$?
                 if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
                   "$runs_stderr" 2>/dev/null; then
-                  record_rate_limit "$runs_stderr"
+                  record_rate_limit "$runs_stderr" graphql
                   if [ -f "$status_blocked_file" ]; then
                     status_only_stop=blocked
                     break
@@ -2478,6 +2499,7 @@ agent_tools_subagents:
 
         ```bash
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        recover_rate_limit_if_due 5 || :
         if status_gate_active; then
           printf 'resolution deferred: backoff or block\n' \
             > "$bundle_dir/resolution.deferred"
@@ -2509,7 +2531,10 @@ agent_tools_subagents:
         or evidence steps below; only verified run identities may proceed.
         Record the workflow name, event, headSha, URL, run ID and attempt, and
         verify the expected commit SHA. Never substitute the latest run on a
-        branch for the assigned candidate. A `pull_request` run reports the PR
+        branch for the assigned candidate. A PR-scoped run must expose the
+        association for the assigned PR and its base SHA; when that association
+        is absent, the run is `base-unverified` and is rejected with the reason
+        recorded, so a fork run without a run-bound base is not watched. A `pull_request` run reports the PR
         head as its `headSha` while GitHub actually builds a synthetic merge of
         that head into the base, so record the association rather than claiming
         the run built the head commit itself. Keep post-merge integration
@@ -2517,6 +2542,7 @@ agent_tools_subagents:
 
         ```bash
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+        recover_rate_limit_if_due 5 || :
         if status_gate_active; then
           printf 'verification deferred: backoff or block\n' \
             > "$bundle_dir/verification.deferred"
@@ -2694,7 +2720,7 @@ agent_tools_subagents:
             : > "$status_due_file"
             if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
               "$status_stderr" 2>/dev/null; then
-              record_rate_limit "$status_stderr"
+              record_rate_limit "$status_stderr" graphql
               if [ -f "$status_blocked_file" ]; then
                 printf '\nrate limited without a usable reset\n' \
                   >> "$status_error"
@@ -2857,8 +2883,16 @@ agent_tools_subagents:
           fi
           run_json_stage="$run_json.next"
           rm -f "$run_json_stage"
-          gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
-            --json status,conclusion,headSha,attempt,jobs,url \
+          view_seconds=$(( ${call_deadline:-${deadline_epoch:-$(now_epoch)}} \
+            - $(now_epoch) ))
+          view_cap=${reconcile_timeout_seconds:-30}
+          if [ "$view_seconds" -gt "$view_cap" ]; then
+            view_seconds=$view_cap
+          fi
+          if [ "$view_seconds" -lt 1 ]; then view_seconds=1; fi
+          timeout "${view_seconds}s" \
+            gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
+              --json status,conclusion,headSha,attempt,jobs,url \
             > "$run_json_stage" 2> "$view_stderr" || view_status=$?
           if [ "$view_status" -eq 0 ]; then
             mv "$run_json_stage" "$run_json"
@@ -2909,8 +2943,16 @@ agent_tools_subagents:
             cat "$deferred_file" 2>/dev/null || true
           } > "$bundle_dir/recheck.deferred"
         else
-          gh run view "$run_id" --repo "$repo" \
-            --json attempt,status,conclusion,headSha \
+          recheck_seconds=$(( ${call_deadline:-${deadline_epoch:-$(now_epoch)}} \
+            - $(now_epoch) ))
+          recheck_cap=${reconcile_timeout_seconds:-30}
+          if [ "$recheck_seconds" -gt "$recheck_cap" ]; then
+            recheck_seconds=$recheck_cap
+          fi
+          if [ "$recheck_seconds" -lt 1 ]; then recheck_seconds=1; fi
+          timeout "${recheck_seconds}s" \
+            gh run view "$run_id" --repo "$repo" \
+              --json attempt,status,conclusion,headSha \
             > "$bundle_dir/recheck.json" 2> "$bundle_dir/recheck.stderr" \
             || recheck_status=$?
           if [ "$recheck_status" -ne 0 ]; then
@@ -3094,7 +3136,10 @@ agent_tools_subagents:
         deferred by an active backoff writes `watch.bound` and a deferral
         marker without a `watch.log` or a new snapshot. That distinction
         separates a deferred observation from missing evidence. Each refreshed
-        commit-status view is retained as `status-check-<timestamp>.tsv`.
+        commit-status view is retained as
+        `status-check-<watch-call-tag>-<timestamp>.tsv` for a watcher refresh,
+        or `status-check-status-only-<timestamp>.tsv` for status-only
+        discovery.
         `failed.log` and `failed-log.stderr` are conditional: they exist only
         for a run that reached `status=completed` with a non-success
         conclusion. A successful, still-pending, missing, or inaccessible run
