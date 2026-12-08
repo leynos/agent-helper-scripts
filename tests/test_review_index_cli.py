@@ -23,6 +23,7 @@ from review_index_test_support import (
     _write,
     REQUEST_ALT,
     REQUEST_THIRD,
+    review_index,
 )
 
 from review_index_types import (
@@ -1215,11 +1216,207 @@ def test_cli_find_and_confirmation_do_not_write(tmp_path: Path) -> None:
         "findings.json",
         [{"source": SOURCE, "confirmation": "unavailable"}],
     )
-    before = set(tmp_path.iterdir())
+    def snapshot() -> dict[str, tuple[int, bytes]]:
+        return {
+            path.name: (path.stat().st_mtime_ns, path.read_bytes())
+            for path in tmp_path.iterdir()
+        }
+
+    before = snapshot()
     found = _run_helper("find", "--pr", "326", str(pages))
     assert found.returncode == 0, found.stderr
     confirmed = _run_helper(
         "confirmation", "--base", BASE, "--head", HEAD, str(findings)
     )
     assert confirmed.returncode == 0, confirmed.stderr
-    assert set(tmp_path.iterdir()) == before
+    assert snapshot() == before
+
+
+def test_cli_serialised_handoff_clears_a_missing_row(
+    tmp_path: Path,
+) -> None:
+    """A clean missing-row finding confirms after the exact row returns."""
+    empty = _write(
+        tmp_path,
+        "empty.json",
+        [[{"id": 7, "body": _index(7).body}]],
+    )
+    findings = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            }
+        ],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings),
+        str(empty),
+    )
+    assert first.returncode == 0, first.stderr
+    first_result = json.loads(first.stdout)
+    assert first_result["findings"][0]["missing_index_row"] is True
+    handoff = _write(
+        tmp_path, "handoff.json", {"findings": first_result["findings"]}
+    )
+    restored = _write(
+        tmp_path,
+        "restored.json",
+        [[{"id": 7, "body": _index(
+            7,
+            rows=(
+                _row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),
+            ),
+        ).body}]],
+    )
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff),
+        str(restored),
+    )
+    assert second.returncode == 0, second.stderr
+    second_result = json.loads(second.stdout)
+    assert second_result["findings"][0]["missing_index_row"] is False
+    assert second_result["findings"][0]["conflicted"] is False
+    ledger_path = _write(tmp_path, "ledger.json", second_result)
+    state = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(ledger_path)
+    )
+    assert state.returncode == 0, state.stderr
+    assert json.loads(state.stdout)[0]["state"] == CONFIRMED
+
+
+def test_cli_serialised_handoff_keeps_a_persisted_conflict(
+    tmp_path: Path,
+) -> None:
+    """A persisted conflict survives a missing row and restored exact pair."""
+    unavailable = _write(
+        tmp_path,
+        "unavailable.json",
+        [[{"id": 7, "body": _index(
+            7,
+            rows=(_row(confirmation="unavailable"),),
+        ).body}]],
+    )
+    findings = _write(
+        tmp_path,
+        "findings.json",
+        [
+            {
+                "source": SOURCE,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            }
+        ],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings),
+        str(unavailable),
+    )
+    assert first.returncode == 0, first.stderr
+    first_result = json.loads(first.stdout)
+    assert first_result["findings"][0]["conflicted"] is True
+    handoff = _write(
+        tmp_path, "handoff.json", {"findings": first_result["findings"]}
+    )
+    empty = _write(
+        tmp_path,
+        "empty.json",
+        [[{"id": 7, "body": _index(7).body}]],
+    )
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff),
+        str(empty),
+    )
+    assert second.returncode == 0, second.stderr
+    second_result = json.loads(second.stdout)
+    assert second_result["findings"][0]["missing_index_row"] is True
+    assert second_result["findings"][0]["conflicted"] is True
+    handoff2 = _write(
+        tmp_path, "handoff2.json", {"findings": second_result["findings"]}
+    )
+    restored = _write(
+        tmp_path,
+        "restored.json",
+        [[{"id": 7, "body": _index(
+            7,
+            rows=(
+                _row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),
+            ),
+        ).body}]],
+    )
+    third = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff2),
+        str(restored),
+    )
+    assert third.returncode == 0, third.stderr
+    third_result = json.loads(third.stdout)
+    assert third_result["findings"][0]["missing_index_row"] is False
+    assert third_result["findings"][0]["conflicted"] is True
+    assert third_result["conflicts"] == []
+    ledger_path = _write(tmp_path, "ledger.json", third_result)
+    state = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(ledger_path)
+    )
+    assert state.returncode == 0, state.stderr
+    assert json.loads(state.stdout)[0]["state"] == CONFLICTED
+
+
+def test_in_process_read_commands_make_no_network_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: object
+) -> None:
+    """The in-process find and confirmation commands open no socket."""
+    import socket
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("network call attempted")
+
+    monkeypatch.setattr(socket, "socket", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    pages = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(7).body}]],
+    )
+    findings = _write(
+        tmp_path,
+        "findings.json",
+        [{"source": SOURCE, "confirmation": "unavailable"}],
+    )
+    assert review_index.main(["find", "--pr", "326", str(pages)]) == 0
+    assert (
+        review_index.main(
+            [
+                "confirmation",
+                "--base",
+                BASE,
+                "--head",
+                HEAD,
+                str(findings),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()

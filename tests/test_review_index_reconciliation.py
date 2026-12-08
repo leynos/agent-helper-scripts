@@ -991,3 +991,25 @@ def test_persisted_confirmation_conflict_survives_a_missing_row() -> None:
         )
         == CONFLICTED
     )
+
+
+def test_pending_auxiliary_state_survives_a_pending_rebuild() -> None:
+    """An auxiliary pending state survives a pending rebuild."""
+    pending_row = _index(7, rows=(_row(confirmation="pending"),))
+    finding = Finding(
+        SOURCE, confirmation=PENDING, github_confirmation=PENDING
+    )
+    first = rebuild_ledger(_found(pending_row), (), (), (finding,))
+    assert first.findings[0].github_confirmation == PENDING
+    bound = _index(
+        7,
+        rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),),
+    )
+    second = rebuild_ledger(
+        _found(bound), (), (), first.findings
+    )
+    assert second.findings[0].conflicted is False
+    assert (
+        confirmation_state(second.findings[0], Candidate(BASE, HEAD))
+        == CONFIRMED
+    )
