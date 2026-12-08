@@ -805,11 +805,30 @@ def test_status_only_provider_pending_run_keeps_the_wait_open(
     _, bundle = _run_fallback(
         tmp_path,
         {
-            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "status_check_rollup": [
+                {
+                    "__typename": "CheckRun",
+                    "name": "Build",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "workflowName": "",
+                    "detailsUrl": "https://app.example/build",
+                }
+            ],
             "pr_checks": _STATUS_ONLY_CHECKS,
             "check_runs": [
-                {"name": "Build", "status": "completed", "app": {"slug": "app-a"}},
-                {"name": "Build", "status": "in_progress", "app": {"slug": "app-a"}},
+                {
+                    "name": "Build",
+                    "status": "completed",
+                    "app": {"slug": "app-a"},
+                    "html_url": "https://app.example/build",
+                },
+                {
+                    "name": "Build",
+                    "status": "in_progress",
+                    "app": {"slug": "app-a"},
+                    "html_url": "https://app.example/build",
+                },
             ],
         },
         bundle=bundle,

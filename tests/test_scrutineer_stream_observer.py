@@ -99,8 +99,14 @@ case "$1 $2" in
       pending=1
     fi
     if [ "${FAKE_EXTERNAL_PROVIDERS:-0}" = 1 ]; then
-      rollup='[{"__typename":"StatusContext","context":"Build",\
-"state":"SUCCESS"}]'
+      if [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
+        rollup='[{"__typename":"StatusContext","context":"Build",\
+"state":"SUCCESS","targetUrl":"https://status.example/build"}]'
+      else
+        rollup='[{"__typename":"CheckRun","name":"Build","status":"COMPLETED",\
+"conclusion":"SUCCESS","workflowName":"",\
+"detailsUrl":"https://app.example/build"}]'
+      fi
     elif [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ]; then
       if [ "$count" -eq 1 ]; then
         rollup='[{"__typename":"StatusContext","context":"legacy-status",\
@@ -207,24 +213,28 @@ case "$1 $2" in
   "api repos/"*"/check-runs?per_page=100")
     if [ "${FAKE_PROVIDER_PENDING_AND_COMPLETE:-0}" = 1 ]; then
       printf '[{"total_count":2,"check_runs":[\
-{"name":"Build","status":"completed","app":{"slug":"app-a","name":"App A"}},\
-{"name":"Build","status":"in_progress","app":{"slug":"app-a","name":"App A"}}]}]\\n'
+{"name":"Build","status":"completed","app":{"slug":"app-a","name":"App A"},\
+"html_url":"https://app.example/build"},\
+{"name":"Build","status":"in_progress","app":{"slug":"app-a","name":"App A"},\
+"html_url":"https://app.example/build"}]}]\\n'
     elif [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
       printf '[{"total_count":0,"check_runs":[]}]\\n'
     elif [ "${FAKE_PROVIDER_PENDING:-0}" = 1 ]; then
       printf '[{"total_count":1,"check_runs":[{"name":"Build","status":"in_progress",\
-"app":{"slug":"app-a","name":"App A"}}]}]\\n'
+"app":{"slug":"app-a","name":"App A"},"html_url":"https://app.example/build"}]}]\\n'
     else
       printf '[{"total_count":1,"check_runs":[{"name":"Build","status":"completed",\
-"app":{"slug":"app-a","name":"App A"}}]}]\\n'
+"app":{"slug":"app-a","name":"App A"},"html_url":"https://app.example/build"}]}]\\n'
     fi
     ;;
   "api repos/"*"/statuses?per_page=100")
     if [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
       printf '[[{"context":"Build","state":"success",\
-"creator":{"login":"app-b"},"created_at":"2026-01-02T00:00:00Z"},\
+"creator":{"login":"app-b"},"created_at":"2026-01-02T00:00:00Z",\
+"target_url":"https://status.example/build"},\
 {"context":"Build","state":"success","creator":{"login":"app-a"},\
-"created_at":"2026-01-01T00:00:00Z"}]]\\n'
+"created_at":"2026-01-01T00:00:00Z",\
+"target_url":"https://status.example/build"}]]\\n'
     else
       printf '[[]]\\n'
     fi
