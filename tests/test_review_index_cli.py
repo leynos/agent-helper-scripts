@@ -1233,7 +1233,7 @@ def test_cli_find_and_confirmation_do_not_write(tmp_path: Path) -> None:
     assert snapshot() == before
 
 
-def test_cli_serialised_handoff_clears_a_missing_row(
+def test_cli_serialized_handoff_clears_a_missing_row(
     tmp_path: Path,
 ) -> None:
     """A clean missing-row finding confirms after the exact row returns."""
@@ -1297,7 +1297,7 @@ def test_cli_serialised_handoff_clears_a_missing_row(
     assert json.loads(state.stdout)[0]["state"] == CONFIRMED
 
 
-def test_cli_serialised_handoff_keeps_a_persisted_conflict(
+def test_cli_serialized_handoff_keeps_a_persisted_conflict(
     tmp_path: Path,
 ) -> None:
     """A persisted conflict survives a missing row and restored exact pair."""
