@@ -1006,7 +1006,12 @@ agent_tools_subagents:
             --jq ".resources.${recovery_resource}.reset" 2>/dev/null) \
             || recovery_reset=""
           rm -f "$recovery_file"
+          existing_backoff=$(cat \
+            "$recovery_dir/status-check.backoff" 2>/dev/null || echo 0)
           if [ -n "$recovery_reset" ] && [ "$recovery_reset" -gt 0 ]; then
+            if [ "$existing_backoff" -gt "$recovery_reset" ]; then
+              recovery_reset=$existing_backoff
+            fi
             printf '%s\n' "$recovery_reset" \
               > "$recovery_dir/status-check.backoff"
             printf 'backoff until %s\n' "$recovery_reset" \
@@ -1091,6 +1096,11 @@ agent_tools_subagents:
             if [ "$secondary_floor" -gt "$rate_backoff" ]; then
               rate_backoff=$secondary_floor
             fi
+          fi
+          existing_backoff=$(cat \
+            "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
+          if [ "$existing_backoff" -gt "$rate_backoff" ]; then
+            rate_backoff=$existing_backoff
           fi
           if [ "$rate_backoff" -gt "$now" ]; then
             printf '%s\n' "$rate_backoff" \
@@ -1397,6 +1407,7 @@ agent_tools_subagents:
             return 0
           fi
           if [ "$dc_confirm_result" != ok ]; then
+            checkpoint_decision=observation-error
             return 0
           fi
           if [ -z "$dc_confirm_head" ] || [ -z "$dc_confirm_base" ]; then
