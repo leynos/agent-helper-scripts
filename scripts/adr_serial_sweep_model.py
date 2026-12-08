@@ -91,6 +91,27 @@ class SweepWarning(StrEnum):
     SHALLOW_HISTORY = "shallow-history"
 
 
+class SweepOperation(StrEnum):
+    """Domain operation whose failure is recorded as structured evidence."""
+
+    #: Reading introduction commits.
+    INTRODUCTIONS = "introductions"
+
+    #: Reading a committed title.
+    TITLE = "title"
+
+    #: Comparing introduction ancestry.
+    ANCESTRY = "ancestry"
+
+
+@dataclass(frozen=True, slots=True)
+class SweepFailure:
+    """A typed domain failure with the adapter diagnostic as its detail."""
+
+    operation: SweepOperation
+    detail: str
+
+
 class TieBreakReason(StrEnum):
     """Structured reasons that can affect the tie-break outcome."""
 
@@ -127,6 +148,9 @@ class TieBreakReason(StrEnum):
     #: The introduction commits are incomparable.
     INCOMPARABLE_COMMITS = "incomparable-commits"
 
+    #: Each introduction commit is an ancestor of the other.
+    MUTUAL_ANCESTRY = "mutual-ancestry"
+
     #: Comparing the introduction commits failed.
     COMPARISON_ERROR = "comparison-error"
 
@@ -142,8 +166,8 @@ class TieBreakReasonDetail:
     paths: tuple[str, ...] = ()
     commits: tuple[str, ...] = ()
     titles: tuple[str, ...] = ()
-    message: str | None = None
-    pair: bool = False
+    failure: SweepFailure | None = None
+    pair_paths: tuple[str, ...] = ()
 
 
 class SweepError(RuntimeError):
@@ -258,8 +282,8 @@ class PathEvidence:
     introductions: tuple[IntroductionEvidence, ...]
     title: str
     title_from_heading: bool = False
-    error: str | None = None
-    title_error: str | None = None
+    error: SweepFailure | None = None
+    title_error: SweepFailure | None = None
 
     @property
     def determinate(self) -> bool:

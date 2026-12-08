@@ -366,6 +366,8 @@ def same_commit_case(tmp_path: Path):
         *,
         first_name: str = "alpha",
         second_name: str = "beta",
+        omit_first_file: bool = False,
+        omit_second_file: bool = False,
     ) -> tuple[FakeReader, str, str]:
         """Build a reader and the two canonical ADR paths.
 
@@ -379,6 +381,10 @@ def same_commit_case(tmp_path: Path):
             Slug used for the first path.
         second_name
             Slug used for the second path.
+        omit_first_file
+            Leave the first path out of the file mapping.
+        omit_second_file
+            Leave the second path out of the file mapping.
 
         Returns
         -------
@@ -389,6 +395,11 @@ def same_commit_case(tmp_path: Path):
         intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
         first_path = f"docs/adrs/adr-0084-{first_name}.md"
         second_path = f"docs/adrs/adr-0084-{second_name}.md"
+        files = {}
+        if not omit_first_file:
+            files[(commit, first_path)] = first_heading + "\n"
+        if not omit_second_file:
+            files[(commit, second_path)] = second_heading + "\n"
         reader = make_fake_reader(
             tmp_path,
             refs={"refs/heads/main": commit},
@@ -397,10 +408,7 @@ def same_commit_case(tmp_path: Path):
                 (commit, first_path): (intro,),
                 (commit, second_path): (intro,),
             },
-            files={
-                (commit, first_path): first_heading + "\n",
-                (commit, second_path): second_heading + "\n",
-            },
+            files=files,
         )
         return reader, first_path, second_path
 
@@ -555,6 +563,114 @@ def test_same_commit_equal_titles_are_ambiguous(same_commit_case) -> None:
     assert report.status is sweep.SweepStatus.COLLISION
 
 
+@pytest.mark.parametrize(
+    ("omit_first", "omit_second", "failing_index"),
+    (
+        (True, False, 0),
+        (False, True, 1),
+    ),
+    ids=("first-path", "second-path"),
+)
+def test_same_commit_title_read_failure_names_the_failing_path(
+    same_commit_case,
+    omit_first: bool,
+    omit_second: bool,
+    failing_index: int,
+) -> None:
+    """A same-commit title read failure identifies the unreadable path."""
+    reader, first_path, second_path = same_commit_case(
+        "# ADR 0084: Alpha",
+        "# ADR 0084: Beta",
+        omit_first_file=omit_first,
+        omit_second_file=omit_second,
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    errors = [
+        reason
+        for reason in collision.tie_break.reasons
+        if reason.code is sweep.TieBreakReason.SAME_COMMIT_TITLE_ERROR
+    ]
+    assert len(errors) == 1
+    failing_path = (first_path, second_path)[failing_index]
+    assert errors[0].paths == (failing_path,)
+    assert errors[0].failure is not None
+    assert failing_path in errors[0].failure.detail
+    assert "git show" in errors[0].failure.detail
+    assert report.status is sweep.SweepStatus.INCOMPLETE
+    assert report.errors
+    rendered = sweep.format_report(report)
+    title_line = next(
+        line for line in rendered.splitlines() if "title: unavailable" in line
+    )
+    assert failing_path in title_line
+
+
+def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:
+    """Three claimants require the maintainers to choose the retained document."""
+    paths = (
+        "docs/adrs/adr-0084-alpha.md",
+        "docs/adrs/adr-0084-beta.md",
+        "docs/adrs/adr-0084-gamma.md",
+    )
+    commit = "3333333333333333333333333333333333333333"
+    intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": commit},
+        trees={commit: paths},
+        introductions={(commit, path): (intro,) for path in paths},
+        files={
+            (commit, path): f"# ADR 0084: {path[-9:-3]}\n" for path in paths
+        },
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    assert (
+        sweep.TieBreakReason.MAINTAINER_CHOICE
+        in _reason_codes(collision.tie_break.reasons)
+    )
+
+
+def test_three_paths_with_an_indeterminate_claimant_explain_both_reasons(
+    tmp_path: Path,
+) -> None:
+    """Evidence gaps do not hide the maintainer choice required for three paths."""
+    paths = (
+        "docs/adrs/adr-0084-alpha.md",
+        "docs/adrs/adr-0084-beta.md",
+        "docs/adrs/adr-0084-gamma.md",
+    )
+    tip = "3" * 40
+    first_alpha = "1" * 40
+    second_alpha = "2" * 40
+    single = commit_info(tip, "2026-11-20T00:00:00+00:00")
+    reader = make_fake_reader(
+        tmp_path,
+        refs={"refs/heads/main": tip},
+        trees={tip: paths},
+        introductions={
+            (tip, paths[0]): (
+                commit_info(first_alpha, "2026-11-19T00:00:00+00:00"),
+                commit_info(second_alpha, "2026-11-20T00:00:00+00:00"),
+            ),
+            (tip, paths[1]): (single,),
+            (tip, paths[2]): (single,),
+        },
+    )
+    report = sweep.sweep(reader)
+
+    codes = _reason_codes(report.collisions[0].tie_break.reasons)
+    assert sweep.TieBreakReason.MULTIPLE_INTRODUCTIONS in codes
+    assert sweep.TieBreakReason.MAINTAINER_CHOICE in codes
+
+
 def test_multiple_introductions_are_ambiguous(tmp_path: Path) -> None:
     """A path with more than one visible addition cannot be ordered safely."""
     duplicate = commit_info(
@@ -650,3 +766,16 @@ def test_evidence_failure_makes_the_report_incomplete(tmp_path: Path) -> None:
     assert report.errors
     assert report.status is sweep.SweepStatus.INCOMPLETE
     assert "errors:" in sweep.format_report(report)
+    failing = next(
+        evidence
+        for evidence in report.collisions[0].paths
+        if evidence.adr.path.endswith("beta.md")
+    )
+    assert isinstance(failing.error, sweep.SweepFailure)
+    assert failing.error.operation is sweep.SweepOperation.INTRODUCTIONS
+    reason = next(
+        reason
+        for reason in report.collisions[0].tie_break.reasons
+        if reason.code is sweep.TieBreakReason.INTRODUCTION_ERROR
+    )
+    assert isinstance(reason.failure, sweep.SweepFailure)

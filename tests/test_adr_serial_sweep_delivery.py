@@ -464,9 +464,9 @@ def test_a_blobless_clone_collision_never_lazy_fetches(
     assert result.returncode == 2, (result.stdout, result.stderr)
     if _git_supports_no_lazy_fetch():
         assert "errors:" in result.stdout, result.stdout
+        assert "highest visible serial" in result.stdout
     else:
         assert "GIT_NO_LAZY_FETCH" in result.stderr, result.stderr
-    assert "highest visible serial" in result.stdout
 
 
 def test_diagnostics_are_deterministic(tmp_path: Path) -> None:

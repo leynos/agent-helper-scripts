@@ -159,7 +159,10 @@ def _format_evidence(evidence: PathEvidence) -> list[str]:
 def _format_introduction(evidence: PathEvidence) -> list[str]:
     """Render the introduction-evidence lines for one path."""
     if evidence.error is not None:
-        return [f"      introduction: unavailable ({evidence.error})"]
+        return [
+            "      introduction: unavailable "
+            f"({evidence.adr.path}: {evidence.error.detail})"
+        ]
     if not evidence.introductions:
         return [
             "      introduction: not determinable from the visible history"
@@ -187,7 +190,10 @@ def _format_introduction(evidence: PathEvidence) -> list[str]:
 def _format_title(evidence: PathEvidence) -> list[str]:
     """Render a missing or unreadable title note, when applicable."""
     if evidence.title_error is not None:
-        return [f"      title: unavailable ({evidence.title_error})"]
+        return [
+            "      title: unavailable "
+            f"({evidence.title_error.detail})"
+        ]
     if not evidence.title_from_heading:
         return ["      title: not determinable (no level-one heading)"]
     return []
@@ -226,71 +232,142 @@ def _tie_break_reason_text(reason: TieBreakReasonDetail) -> str:
     AssertionError
         If the domain adds a reason code without a renderer mapping.
     """
-    code = reason.code
-    if code is TieBreakReason.SHALLOW_HISTORY:
-        body = (
-            "the repository has a shallow history, so introduction "
-            "commits are incomplete; run git fetch --unshallow and "
-            "repeat the sweep"
+    try:
+        renderer = _TIE_BREAK_RENDERERS[reason.code]
+    except KeyError as error:
+        raise AssertionError(
+            f"unmapped tie-break reason: {reason.code!r}"
+        ) from error
+    body = renderer(reason)
+    if reason.pair_paths:
+        return (
+            f"{reason.pair_paths[0]} and {reason.pair_paths[1]}: {body}"
         )
-    elif code is TieBreakReason.INTRODUCTION_ERROR:
-        body = reason.message or ""
-    elif code is TieBreakReason.NO_INTRODUCTION:
-        body = f"{reason.paths[0]}: no introduction commit is visible"
-    elif code is TieBreakReason.MULTIPLE_INTRODUCTIONS:
-        commits = ", ".join(reason.commits)
-        body = (
-            f"{reason.paths[0]}: multiple introduction commits are "
-            f"visible ({commits})"
-        )
-    elif code is TieBreakReason.MAINTAINER_CHOICE:
-        body = (
-            "three or more ADR paths share this serial; the naming "
-            "convention requires maintainers to choose the retained "
-            "document"
-        )
-    elif code is TieBreakReason.SAME_COMMIT_TITLE_ERROR:
-        body = (
-            f"cannot read the title of {reason.paths[0]}: "
-            f"{reason.message}"
-        )
-    elif code is TieBreakReason.SAME_COMMIT_TITLE_MISSING:
-        body = (
-            "one or both paths have no level-one title heading; the title "
-            "tie-break cannot order them"
-        )
-    elif code is TieBreakReason.SAME_COMMIT_TITLE_DUPLICATE:
-        body = (
-            f"both paths were introduced in {reason.commits[0]} with the "
-            f"same title {reason.titles[0]!r}; the title tie-break cannot "
-            "order them"
-        )
-    elif code is TieBreakReason.SAME_COMMIT_TITLE_ORDER:
-        body = (
-            f"both paths were introduced in {reason.commits[0]}; title "
-            f"{reason.titles[0]!r} sorts before {reason.titles[1]!r}"
-        )
-    elif code is TieBreakReason.ANCESTOR_ORDER:
-        body = (
-            f"introduction commit {reason.commits[0]} is an ancestor of "
-            f"{reason.commits[1]}"
-        )
-    elif code is TieBreakReason.INCOMPARABLE_COMMITS:
-        body = reason.message or (
-            "the introduction commits are incomparable; the canonical "
-            "precedence rule requires introducing-PR or stack facts, which "
-            "the sweep cannot recover offline (author dates are reported as "
-            "evidence only)"
-        )
-    elif code is TieBreakReason.COMPARISON_ERROR:
-        body = f"cannot compare introduction commits: {reason.message}"
-    elif code is TieBreakReason.TOTAL_ORDER_FAILURE:
-        body = (
-            f"{reason.paths[0]} and {reason.paths[1]} are not totally "
-            "ordered by the available ancestry and title evidence"
-        )
-    else:
-        raise AssertionError(f"unmapped tie-break reason: {code!r}")
-    if reason.pair:
-        return f"{reason.paths[0]} and {reason.paths[1]}: {body}"
     return body
+
+
+def _render_shallow_history(reason: TieBreakReasonDetail) -> str:
+    """Render the shallow-history reason."""
+    return (
+        "the repository has a shallow history, so introduction "
+        "commits are incomplete; run git fetch --unshallow and "
+        "repeat the sweep"
+    )
+
+
+def _render_introduction_error(reason: TieBreakReasonDetail) -> str:
+    """Render a recorded introduction lookup failure."""
+    detail = reason.failure.detail if reason.failure is not None else ""
+    return f"{reason.paths[0]}: {detail}"
+
+
+def _render_no_introduction(reason: TieBreakReasonDetail) -> str:
+    """Render a path with no visible introduction commit."""
+    return f"{reason.paths[0]}: no introduction commit is visible"
+
+
+def _render_multiple_introductions(reason: TieBreakReasonDetail) -> str:
+    """Render a path with more than one visible introduction commit."""
+    commits = ", ".join(reason.commits)
+    return (
+        f"{reason.paths[0]}: multiple introduction commits are "
+        f"visible ({commits})"
+    )
+
+
+def _render_maintainer_choice(reason: TieBreakReasonDetail) -> str:
+    """Render the three-or-more maintainer decision."""
+    return (
+        "three or more ADR paths share this serial; the naming "
+        "convention requires maintainers to choose the retained "
+        "document"
+    )
+
+
+def _render_same_commit_title_error(reason: TieBreakReasonDetail) -> str:
+    """Render a failed same-commit title read."""
+    detail = reason.failure.detail if reason.failure is not None else ""
+    return f"cannot read the title of {reason.paths[0]}: {detail}"
+
+
+def _render_same_commit_title_missing(reason: TieBreakReasonDetail) -> str:
+    """Render a missing same-commit title heading."""
+    return (
+        "one or both paths have no level-one title heading; the title "
+        "tie-break cannot order them"
+    )
+
+
+def _render_same_commit_title_duplicate(reason: TieBreakReasonDetail) -> str:
+    """Render duplicate same-commit titles."""
+    return (
+        f"both paths were introduced in {reason.commits[0]} with the "
+        f"same title {reason.titles[0]!r}; the title tie-break cannot "
+        "order them"
+    )
+
+
+def _render_same_commit_title_order(reason: TieBreakReasonDetail) -> str:
+    """Render the same-commit title order."""
+    return (
+        f"both paths were introduced in {reason.commits[0]}; title "
+        f"{reason.titles[0]!r} sorts before {reason.titles[1]!r}"
+    )
+
+
+def _render_ancestor_order(reason: TieBreakReasonDetail) -> str:
+    """Render an ancestry decision."""
+    return (
+        f"introduction commit {reason.commits[0]} is an ancestor of "
+        f"{reason.commits[1]}"
+    )
+
+
+def _render_incomparable_commits(reason: TieBreakReasonDetail) -> str:
+    """Render incomparable introduction commits."""
+    return (
+        "the introduction commits are incomparable; the canonical "
+        "precedence rule requires introducing-PR or stack facts, which "
+        "the sweep cannot recover offline (author dates are reported as "
+        "evidence only)"
+    )
+
+
+def _render_mutual_ancestry(reason: TieBreakReasonDetail) -> str:
+    """Render the impossible mutual-ancestry outcome."""
+    return "each introduction commit is an ancestor of the other"
+
+
+def _render_comparison_error(reason: TieBreakReasonDetail) -> str:
+    """Render a failed ancestry comparison."""
+    detail = reason.failure.detail if reason.failure is not None else ""
+    return f"cannot compare introduction commits: {detail}"
+
+
+def _render_total_order_failure(reason: TieBreakReasonDetail) -> str:
+    """Render a failure to form a total order."""
+    return (
+        f"{reason.paths[0]} and {reason.paths[1]} are not totally "
+        "ordered by the available ancestry and title evidence"
+    )
+
+
+#: One renderer per structured tie-break reason code.
+_TIE_BREAK_RENDERERS = {
+    TieBreakReason.SHALLOW_HISTORY: _render_shallow_history,
+    TieBreakReason.INTRODUCTION_ERROR: _render_introduction_error,
+    TieBreakReason.NO_INTRODUCTION: _render_no_introduction,
+    TieBreakReason.MULTIPLE_INTRODUCTIONS: _render_multiple_introductions,
+    TieBreakReason.MAINTAINER_CHOICE: _render_maintainer_choice,
+    TieBreakReason.SAME_COMMIT_TITLE_ERROR: _render_same_commit_title_error,
+    TieBreakReason.SAME_COMMIT_TITLE_MISSING: _render_same_commit_title_missing,
+    TieBreakReason.SAME_COMMIT_TITLE_DUPLICATE: (
+        _render_same_commit_title_duplicate
+    ),
+    TieBreakReason.SAME_COMMIT_TITLE_ORDER: _render_same_commit_title_order,
+    TieBreakReason.ANCESTOR_ORDER: _render_ancestor_order,
+    TieBreakReason.INCOMPARABLE_COMMITS: _render_incomparable_commits,
+    TieBreakReason.MUTUAL_ANCESTRY: _render_mutual_ancestry,
+    TieBreakReason.COMPARISON_ERROR: _render_comparison_error,
+    TieBreakReason.TOTAL_ORDER_FAILURE: _render_total_order_failure,
+}

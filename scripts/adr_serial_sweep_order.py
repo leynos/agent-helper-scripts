@@ -20,6 +20,8 @@ from adr_serial_sweep_model import (
     IntroductionEvidence,
     PathEvidence,
     SweepError,
+    SweepFailure,
+    SweepOperation,
     TieBreak,
     TieBreakReason,
     TieBreakReasonDetail,
@@ -40,12 +42,19 @@ def gather_evidence(
 
     introductions: dict[str, IntroductionEvidence] = {}
     introduction_errors: list[str] = []
+    introduction_failures: list[SweepFailure] = []
     title_errors: list[str] = []
     for commit in sorted(refs_by_commit):
         try:
             found = reader.introductions(commit, holder.adr.path)
         except SweepError as error:
             introduction_errors.append(f"{holder.adr.path}: {error}")
+            introduction_failures.append(
+                SweepFailure(
+                    operation=SweepOperation.INTRODUCTIONS,
+                    detail=str(error),
+                )
+            )
             continue
         for info in found:
             refs = tuple(sorted(refs_by_commit[commit]))
@@ -71,7 +80,7 @@ def gather_evidence(
 
     title = holder.adr.slug
     title_from_heading = False
-    title_error: str | None = None
+    title_error: SweepFailure | None = None
     if ordered:
         revision = ordered[0].commit
     else:
@@ -84,8 +93,11 @@ def gather_evidence(
             title = extracted
             title_from_heading = True
     except SweepError as error:
-        title_error = str(error)
-        title_errors.append(f"{holder.adr.path}: {title_error}")
+        title_error = SweepFailure(
+            operation=SweepOperation.TITLE,
+            detail=str(error),
+        )
+        title_errors.append(f"{holder.adr.path}: {title_error.detail}")
 
     evidence = PathEvidence(
         adr=holder.adr,
@@ -93,7 +105,9 @@ def gather_evidence(
         introductions=ordered,
         title=title,
         title_from_heading=title_from_heading,
-        error=introduction_errors[0] if introduction_errors else None,
+        error=(
+            introduction_failures[0] if introduction_failures else None
+        ),
         title_error=title_error,
     )
     return evidence, tuple([*introduction_errors, *title_errors])
@@ -164,14 +178,7 @@ def decide_tie_break(
     ]
     if ambiguous_pairs:
         reasons = tuple(
-            TieBreakReasonDetail(
-                code=reason.code,
-                paths=(first, second),
-                commits=reason.commits,
-                titles=reason.titles,
-                message=reason.message,
-                pair=True,
-            )
+            replace(reason, pair_paths=(first, second))
             for first, second, reason in ambiguous_pairs
         )
         return _unresolved(paths, reasons), tuple(errors)
@@ -217,7 +224,7 @@ def _indeterminate_reasons(
                 TieBreakReasonDetail(
                     code=TieBreakReason.INTRODUCTION_ERROR,
                     paths=(evidence.adr.path,),
-                    message=evidence.error,
+                    failure=evidence.error,
                 )
             )
         elif not evidence.introductions:
@@ -340,9 +347,9 @@ def _compare_same_commit(
             TieBreakReasonDetail(
                 code=TieBreakReason.SAME_COMMIT_TITLE_ERROR,
                 paths=(first.adr.path,),
-                message=first.title_error,
+                failure=first.title_error,
             ),
-            first.title_error,
+            first.title_error.detail,
         )
     if second.title_error is not None:
         return (
@@ -350,9 +357,9 @@ def _compare_same_commit(
             TieBreakReasonDetail(
                 code=TieBreakReason.SAME_COMMIT_TITLE_ERROR,
                 paths=(second.adr.path,),
-                message=second.title_error,
+                failure=second.title_error,
             ),
-            second.title_error,
+            second.title_error.detail,
         )
     if not first.title_from_heading or not second.title_from_heading:
         return (
@@ -420,7 +427,10 @@ def _compare_distinct_commits(
             None,
             TieBreakReasonDetail(
                 code=TieBreakReason.COMPARISON_ERROR,
-                message=str(error),
+                failure=SweepFailure(
+                    operation=SweepOperation.ANCESTRY,
+                    detail=str(error),
+                ),
             ),
             str(error),
         )
@@ -429,8 +439,7 @@ def _compare_distinct_commits(
         return (
             None,
             TieBreakReasonDetail(
-                code=TieBreakReason.INCOMPARABLE_COMMITS,
-                message="each introduction commit is an ancestor of the other",
+                code=TieBreakReason.MUTUAL_ANCESTRY
             ),
             None,
         )
