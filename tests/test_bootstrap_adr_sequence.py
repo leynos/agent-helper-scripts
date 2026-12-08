@@ -189,6 +189,7 @@ def test_get_python_tooling_restores_the_sweep_cli(
 ) -> None:
     """A rerun restores the sparse selection before warming the CLI."""
     _init_checkout(bootstrap_case.checkout)
+    (bootstrap_case.checkout / "scripts" / "adr_serial_sweep_cli.py").unlink()
     git_log = bootstrap_case.tmp_path / "git.log"
     _write_restoring_git_shim(
         bootstrap_case.bin_directory, git_log, create_cli=True
