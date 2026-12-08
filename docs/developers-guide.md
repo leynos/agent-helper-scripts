@@ -993,8 +993,9 @@ rebuilds a lost ledger without promoting drafts, and binds confirmations to a
 base/head pair. `find` and `rebuild` read the slurped paginated issue-comment
 pages that `gh api --paginate --slurp` prints; `confirmation` reads recovered
 finding records or a rebuilt ledger. None of the commands writes to GitHub.
-`rebuild` also accepts GitHub findings that are not yet in the index and
-preserves them with an unknown disposition rather than dropping them.
+`rebuild` also accepts GitHub findings that are not yet in the index. It keeps
+them, marked conflicted: a supplied disposition such as `fixed` is preserved in
+the auxiliary record, while an omitted disposition stays unknown.
 `tests/review_index_test_support.py` loads the shipped file by path.
 `tests/test_review_index_helper.py` covers lookup, recovery and confirmation;
 `tests/test_review_index_properties.py` checks page-partition,
