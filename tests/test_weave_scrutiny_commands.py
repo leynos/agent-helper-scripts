@@ -160,3 +160,28 @@ def test_completed_rebase_comparison_matches_a_clean_replay(
     assert "<" not in result.stdout and ">" not in result.stdout, (
         "the comparison must find no difference for a clean replay"
     )
+
+
+HINT = "# weave: run 'weave explain a.txt' for details"
+
+
+@pytest.mark.parametrize(
+    ("staged", "reported"),
+    [
+        pytest.param(f"one\nTWO\nthree\n{HINT}\n", True, id="hint-staged"),
+        pytest.param("one\nTWO\nthree\n", False, id="clean"),
+    ],
+)
+def test_staged_hint_check_reports_only_an_added_hint_line(
+    repository: Path,
+    tmp_path: Path,
+    staged: str,
+    reported: bool,  # noqa: FBT001 - pytest parameter.
+) -> None:
+    """A staged resolution that still carries the hint line is reported."""
+    (repository / "a.txt").write_text(staged, encoding="utf-8")
+    git(repository, "add", "a.txt")
+
+    result = _run(repository, tmp_path, documented_block("weave: run 'weave explain"))
+
+    assert (HINT in result.stdout) is reported, result.stderr

@@ -37,9 +37,12 @@ enhanced marker box, naming the guard that declined to auto-merge. Since 0.6.0
 the pointer to `weave explain <path>` for per-hunk detail and to `weave check`
 for verification rides on the closing marker line of the first box, so
 resolving that box removes it; before 0.6.0 it was a trailing comment line that
-survived resolution. That hint is the whole findings channel; the
-`.weave-findings.json` sidecar is written only with `WEAVE_FINDINGS=1`, and the
-per-entity audit sidecar only with `--audit` or `WEAVE_AUDIT=1`.
+survived resolution (upstream commit `151e644`, first released in 0.6.0; the
+`teach_on_marker` documentation in `conflict.rs` explains the move). Lines that
+older drivers left behind stay in committed files until removed. That hint is
+the whole findings channel; the `.weave-findings.json` sidecar is written only
+with `WEAVE_FINDINGS=1`, and the per-entity audit sidecar only with `--audit` or
+`WEAVE_AUDIT=1`.
 
 The contract above describes what the driver reports, not what Git or an agent
 may safely infer. A return code of `0` means the driver accepted the bytes it

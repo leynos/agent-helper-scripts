@@ -1123,3 +1123,26 @@ def test_every_rebase_example_runs_the_gated_procedure() -> None:
         assert "--no-update-refs" in line, f"{name}: {line.strip()}"
         assert '--onto "$TARGET" "$BRANCH_BASE"' in line, f"{name}: {line.strip()}"
         assert '--exec "$REPLAY_STEP"' in line, f"{name}: {line.strip()}"
+
+
+def test_skill_handles_pre_060_hint_residue() -> None:
+    """The trailing hint of older drivers is removed, and old residue kept apart."""
+    _, skill = _skill_frontmatter()
+    prose = _prose(skill)
+    behaviour = _prose(
+        (REPO_ROOT / "skills/weave-git-merge/references/behaviour.md").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert "Before 0.6.0 the driver appends the hint as a separate trailing" in prose
+    assert "delete it before `git add`" in prose
+    assert "weave's teach line is still in the file" in prose, (
+        "the skill must name the `weave check` finding for a leftover hint"
+    )
+    assert "`weave-driver --version`" in prose
+    assert "separate mechanical commit" in prose, (
+        "committed residue must not be folded into a resolution diff"
+    )
+    assert "git grep -n \"weave: run 'weave explain\"" in skill
+    assert "151e644" in behaviour, "the version history must cite the upstream fix"

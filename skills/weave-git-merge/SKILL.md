@@ -465,6 +465,27 @@ three index stages and reports the guard, confidence, and hunks per conflicted
 entity. `--summary` replaces the older `weave summary`, which still answers but
 is hidden.
 
+Before 0.6.0 the driver appends the hint as a separate trailing comment line,
+`weave: run 'weave explain <path>' ...` in the file's own comment syntax, and
+resolving the boxes leaves it in place: delete it before `git add`.
+`weave check` reports a leftover one as a `MARKERS` finding, "weave's teach
+line is still in the file". A host can still run an older driver until its pin
+is upgraded, so read `weave-driver --version` rather than assuming 0.6.0 or
+later. Before staging the resolution, confirm it adds no such line; `grep`
+prints any it finds and exits `1` when there are none:
+
+```bash
+git diff --cached -U0 --no-color --no-ext-diff --no-textconv |
+  grep -E "^\+.*weave: run 'weave explain"
+```
+
+The same line in tracked source outside an active conflict is residue that an
+older driver left in an earlier commit; upgrading the driver does not remove it.
+`git grep -n "weave: run 'weave explain"` finds it. Do not fold its removal
+into a merge resolution or an unrelated change: remove it in a separate
+mechanical commit, or leave it to the repository's own cleanup, so the
+resolution's diff shows only the resolution.
+
 Inspect the three index inputs without touching the working file:
 
 ```bash
