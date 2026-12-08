@@ -1484,10 +1484,11 @@ Evidence is written to a private `mktemp` directory under `/tmp` created with
 the polling fallback. For a stream wait, each call has a `stream-call-*`
 directory holding `event-stream.exit` (the stop reason, listener status, and
 timestamp) and the expected-checks input; `stream-latest` points at the newest
-call. `event-stream.jsonl`, `event-stream.stderr`, and each live reconciliation
-checkpoint as `reconcile-<n>.json`, `.tsv`, and `.status` are conditional: they
-exist only when a listener started and a reconciliation ran, so a call paused
-by shared backoff intentionally has only the exit record and expected-checks
+call. `event-stream.jsonl` and `event-stream.stderr` exist once the listener
+starts, so a preview denial before the first checkpoint leaves them for
+inspection; each live reconciliation checkpoint as `reconcile-<n>.json`,
+`.tsv`, and `.status` exists only when a reconciliation ran. A call paused by
+shared backoff intentionally has only the exit record and expected-checks
 input. Those artefacts are transport evidence; the run and attempt artefacts
 below belong to the polling fallback and to any post-event evidence capture. A
 rate-limited `gh pr view` skips that checkpoint's `gh pr checks` request; a

@@ -689,13 +689,25 @@ def test_status_only_discovered_run_is_verified(
     confirmation_exits: list[int] | None,
 ) -> None:
     """A discovered run survives confirmation and is verified next."""
+    terminal = {
+        "__typename": "CheckRun",
+        "name": "Makefile gates",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "workflowName": "CI",
+    }
+    discovered_run = "34537499940"
+    with_link = dict(terminal)
+    with_link["detailsUrl"] = (
+        f"https://github.com/octo/example/actions/runs/{discovered_run}/job/1"
+    )
     options: dict[str, typ.Any] = {
-        "status_check_rollup": list(TERMINAL_ROLLUP),
-        "pr_checks": PR_CHECKS_TSV,
+        "status_check_rollup_sequence": [[terminal], [with_link]],
+        "pr_checks": "legacy-status\tpass\t1s\t\t\n",
     }
     if confirmation_exits is not None:
         options["pr_view_exit_sequence"] = confirmation_exits
-    _, bundle = _run_fallback(
+    double, bundle = _run_fallback(
         tmp_path,
         options,
         budget=10,
@@ -707,6 +719,10 @@ def test_status_only_discovered_run_is_verified(
     runs = (bundle / "candidate-runs.txt").read_text().split()
     assert runs
     discovered = runs[0]
+    if confirmation_exits is not None:
+        assert len(double.calls("pr", "view")) >= 4, (
+            "the failed confirmation must be followed by a successful retry"
+        )
     verify, _ = _run_fallback(
         tmp_path,
         {"watch_exit": 1},

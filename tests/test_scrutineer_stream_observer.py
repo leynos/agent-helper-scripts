@@ -114,7 +114,11 @@ def _environment(
 ) -> dict[str, str]:
     """Return the child environment for the fake and the observer."""
     bin_dir = _write_fake_gh(tmp_path)
-    environment = os.environ.copy()
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("BASH_FUNC_")
+    }
     environment.pop("BASH_ENV", None)
     environment.update(
         {
@@ -223,34 +227,10 @@ def _run_observer(
     options: ObserverOptions | None = None,
 ) -> Outcome:
     """Run the published observer against the streaming fake `gh`."""
-    settings = options or ObserverOptions()
-    bundle = settings.bundle or (tmp_path / "bundle")
-    bundle.mkdir(parents=True, exist_ok=True)
-    if settings.expected_checks is not None:
-        (bundle / "expected-checks.txt").write_text(
-            settings.expected_checks + "\n", encoding="utf-8"
-        )
-    started = time.monotonic()
-    completed = subprocess.run(  # noqa: S603 - fixed arguments.
-        [
-            BASH,
-            "-c",
-            _preamble(settings)
-            + shared_rate_limit_snippet()
-            + "\n"
-            + snippet_containing("gh event listen"),
-        ],
-        env=_environment(tmp_path, bundle, settings),
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=60,
-        stdin=subprocess.DEVNULL,
-    )
-    return Outcome(
-        completed=completed,
-        elapsed=time.monotonic() - started,
-        bundle=bundle,
+    return _run_composed(
+        tmp_path,
+        ("gh event listen",),
+        options or ObserverOptions(),
     )
 
 
@@ -639,8 +619,10 @@ def test_confirm_rate_limit_records_shared_state(tmp_path: Path) -> None:
     assert (outcome.bundle / "status-check.backoff").is_file()
 
 
-def test_incomplete_checks_read_prevents_a_terminal_stop(tmp_path: Path) -> None:
-    """An exit-1 read with no table is incomplete, not a failed-check table."""
+def test_unexplained_empty_checks_read_is_an_observation_error(
+    tmp_path: Path,
+) -> None:
+    """An exit-1 read with no table and an error is a failed read."""
     outcome = _run_observer(
         tmp_path,
         ObserverOptions(
@@ -651,10 +633,10 @@ def test_incomplete_checks_read_prevents_a_terminal_stop(tmp_path: Path) -> None
         ),
     )
 
-    _assert_stop(tmp_path, outcome, reason="terminal")
+    _assert_stop(tmp_path, outcome, reason="observation-error")
     call = _latest_call(outcome.bundle)
     assert (call / "reconcile-0.tsv").read_text() == ""
-    assert (call / "confirm-1.json").is_file()
+    assert not (call / "confirm-0.json").exists()
 
 
 

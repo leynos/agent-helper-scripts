@@ -1023,7 +1023,7 @@ agent_tools_subagents:
             fi
           fi
           if [ "$rate_backoff" -le "$now" ] && [ -z "$rate_retry_after" ]; then
-            rate_deadline=${3:-${call_deadline:-${status_only_deadline:-0}}}
+            rate_deadline=${3:-${active_deadline:-0}}
             rate_probe_timeout=5
             if [ "$rate_deadline" -gt 0 ]; then
               rate_remaining=$(( rate_deadline - now ))
@@ -1105,6 +1105,7 @@ agent_tools_subagents:
               return 1
             fi
             if [ -n "$provider_cursor" ]; then
+              provider_page_status=0
               provider_page_raw=$(timeout "${provider_seconds}s" gh api graphql \
                 --include --hostname "$provider_host" \
                 -f query="$provider_query" \
@@ -1113,8 +1114,9 @@ agent_tools_subagents:
                 -f oid="$provider_oid" \
                 -f after="$provider_cursor" \
                 2> "$provider_state_dir/provider-graphql.stderr") \
-                || provider_page_raw=""
+                || provider_page_status=$?
             else
+              provider_page_status=0
               provider_page_raw=$(timeout "${provider_seconds}s" gh api graphql \
                 --include --hostname "$provider_host" \
                 -f query="$provider_query" \
@@ -1122,7 +1124,7 @@ agent_tools_subagents:
                 -f name="$provider_repo_name" \
                 -f oid="$provider_oid" \
                 2> "$provider_state_dir/provider-graphql.stderr") \
-                || provider_page_raw=""
+                || provider_page_status=$?
             fi
             provider_headers_file="$provider_state_dir/provider-graphql.headers"
             : > "$provider_headers_file"
@@ -1135,7 +1137,8 @@ agent_tools_subagents:
                 > "$provider_headers_file"
               provider_page_json=$provider_body
             fi
-            if [ -z "$provider_page_json" ]; then
+            if [ "$provider_page_status" -ne 0 ] \
+              || [ -z "$provider_page_json" ]; then
               provider_incomplete=1
               provider_rate_stderr="$provider_state_dir/provider-graphql.stderr"
               if [ -s "$provider_headers_file" ] \
@@ -1186,8 +1189,7 @@ agent_tools_subagents:
               entry_name=${entry#*::}
               jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
                 '.statusCheckRollup[] | select(
-                  (.workflowName == $w or .context == $w)
-                  and (.name == $n or .context == $n)
+                  .workflowName == $w and .name == $n
                 )' "$entry_json" >/dev/null 2>&1 && return 0
               return 3
               ;;
@@ -1235,6 +1237,27 @@ agent_tools_subagents:
               ;;
             *) return 1 ;;
           esac
+        }
+
+        live_candidate_matches() {
+          live_check_seconds=$1
+          live_check_stderr=${2:-/dev/null}
+          if [ "$live_check_seconds" -le 0 ]; then
+            return 2
+          fi
+          live_status=0
+          live_json=$(timeout "${live_check_seconds}s" gh pr view "$pr_number" \
+            --repo "$repo" --json headRefOid,baseRefOid \
+            2> "$live_check_stderr") || live_status=$?
+          if [ "$live_status" -ne 0 ]; then
+            return 2
+          fi
+          live_head_check=$(printf '%s' "$live_json" \
+            | jq -r '.headRefOid // ""' 2>/dev/null) || live_head_check=""
+          live_base_check=$(printf '%s' "$live_json" \
+            | jq -r '.baseRefOid // ""' 2>/dev/null) || live_base_check=""
+          [ "$live_head_check" = "$expected_head" ] \
+            && [ "$live_base_check" = "$expected_base" ]
         }
 
         provider_evidence() {
@@ -1343,6 +1366,7 @@ agent_tools_subagents:
         fi
         if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi
         call_deadline=$(( call_start + call_seconds ))
+        active_deadline=$call_deadline
         if [ "$call_seconds" -gt 0 ]; then
           status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
           stream_paused=0
@@ -1464,7 +1488,12 @@ agent_tools_subagents:
             || { [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 1 ] \
               && [ "$checks_status" -ne 8 ] && [ "$checks_status" -ne 124 ]; } \
             || grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-              "$checks_stderr_file" 2>/dev/null; then
+              "$checks_stderr_file" 2>/dev/null \
+            || { [ "$checks_status" -eq 1 ] \
+              && [ ! -s "$call_dir/reconcile-$(( checkpoint - 1 )).tsv" ] \
+              && [ -s "$checks_stderr_file" ] \
+              && ! grep -qiE 'no checks reported' \
+                "$checks_stderr_file" 2>/dev/null; }; then
             reconcile_result=failed
           fi
         }
@@ -1639,6 +1668,26 @@ agent_tools_subagents:
                 return 0
               fi
             done < "$call_expected_checks"
+          fi
+          if [ "${provider_used:-0}" -eq 1 ]; then
+            live_seconds=$(( call_deadline - $(now_epoch) ))
+            if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
+              live_seconds=$reconcile_timeout_seconds
+            fi
+            live_candidate_matches "$live_seconds" \
+              "$call_dir/confirm-live.stderr"
+            live_result=$?
+            if [ "$live_result" -eq 1 ]; then
+              stop_reason=superseded
+              return 1
+            elif [ "$live_result" -ne 0 ]; then
+              if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                "$call_dir/confirm-live.stderr" 2>/dev/null; then
+                record_rate_limit "$call_dir/confirm-live.stderr" graphql \
+                  "${call_deadline:-0}"
+              fi
+              return 0
+            fi
           fi
           stop_reason=terminal
           return 1
@@ -1869,6 +1918,7 @@ agent_tools_subagents:
         fi
         if [ "$status_only_seconds" -gt 1800 ]; then status_only_seconds=1800; fi
         status_only_deadline=$(( status_only_start + status_only_seconds ))
+        active_deadline=$status_only_deadline
         status_only_reads=0
         last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
         while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
@@ -2141,6 +2191,24 @@ agent_tools_subagents:
                   fi
                 fi
               fi
+              if [ "${provider_used:-0}" -eq 1 ] \
+                && [ "$status_only_hold" -eq 0 ]; then
+                live_seconds=$(( status_only_deadline - $(now_epoch) ))
+                if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
+                  live_seconds=$reconcile_timeout_seconds
+                fi
+                live_candidate_matches "$live_seconds" \
+                  "$bundle_dir/status-check-status-only-live.stderr"
+                case $? in
+                  1)
+                    printf 'superseded: live identity changed\n' \
+                      > "$bundle_dir/attempt.superseded"
+                    status_only_stop=superseded
+                    break
+                    ;;
+                  2) status_only_hold=1 ;;
+                esac
+              fi
               if [ "$expected_present" -eq 1 ] && [ "$all_terminal" -eq 1 ] \
                 && [ "$status_only_hold" -eq 0 ] \
                 && [ -s "$bundle_dir/status-check-status-only-confirm.json" ]; then
@@ -2378,6 +2446,7 @@ agent_tools_subagents:
           call_seconds=$remaining_assignment
         fi
         call_deadline=$(( fallback_start + call_seconds ))
+        active_deadline=$call_deadline
         watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
         call_tag=$(basename "$watch_call")
         status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}

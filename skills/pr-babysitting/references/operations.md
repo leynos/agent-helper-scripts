@@ -187,15 +187,18 @@ counts as a completed read; exit `1` is a failed check, not a read error. Any
 other failure preserves a `status-check-<call>-*.error`, leaves
 `status-check.due` set, and records `status-check.backoff` from the later of
 `x-ratelimit-reset` and `Retry-After`. If a rate-limit response names neither,
-`status-check.blocked` stops further API calls and the evidence is incomplete.
-The same shared state gates candidate resolution and verification, so a limit
-observed for one run is not bypassed by switching to another; a deferred step
-records `<step>.deferred` and reports incomplete evidence. A call under an
-active backoff or block skips the watcher and records the bounded-call
-checkpoint; it also writes `status-check.deferred`, which defers the attempt
-snapshot, latest-attempt recheck, and failure-log read so no further GitHub
-request is made until the backoff expires or a reset is available. Those
-deferred reads record `view.deferred`, `recheck.deferred`, or
+the recorder probes the applicable quota's reset within the call bound; a
+usable reset writes a timed backoff, and only when no usable reset is available
+does `status-check.blocked` stop further API calls. A read that fails without
+rate-limit evidence keeps `status-check.due` and its error file without
+starting a backoff. The same shared state gates candidate resolution and
+verification, so a limit observed for one run is not bypassed by switching to
+another; a deferred step records `<step>.deferred` and reports incomplete
+evidence. A call under an active backoff or block skips the watcher and records
+the bounded-call checkpoint; it also writes `status-check.deferred`, which
+defers the attempt snapshot, latest-attempt recheck, and failure-log read so no
+further GitHub request is made until the backoff expires or a reset is
+available. Those deferred reads record `view.deferred`, `recheck.deferred`, or
 `failed-log.deferred` and leave the evidence incomplete. A post-watcher refresh
 runs only when the watcher did not time out and the status checkpoint has
 elapsed again. A watcher that reaches the status checkpoint returns `124` and

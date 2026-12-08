@@ -1729,10 +1729,12 @@ status checkpoints; a suite completion is a prompt to refresh, not a verdict
 that all CI passed. It treats a listener timeout as an observation checkpoint
 and an intentional terminal stop as a separate outcome. When the stream is
 unavailable, a check or run is not represented in it, or the runtime cannot run
-the joined observer loop, bounded `gh run watch` polling remains the fallback.
-Stream observations are retained as listener output and reconciliation
-snapshots in the private evidence bundle, separate from run and attempt
-evidence.
+the joined observer loop, bounded polling remains the fallback: `gh run watch`
+for Actions runs, and direct status reads for a pull request whose only
+coverage is a commit status. For a pull request with both, the eligible stream
+stays active while periodic reads cover the uncovered status. Stream
+observations are retained as listener output and reconciliation snapshots in
+the private evidence bundle, separate from run and attempt evidence.
 
 The polling fallback correlates an explicit repository, expected commit SHA,
 run ID and attempt; PR-head, synthetic-merge and post-merge integration

@@ -652,7 +652,10 @@ class GhDouble:
         if self.bundle_dir is not None:
             (self.bundle_dir / self.event_marker).touch()
         if self.handshake_after_pending:
-            self.pending_served.wait(timeout=10)
+            if not self.pending_served.wait(timeout=10):
+                self.violations.append(
+                    "the pending read did not precede listener exit"
+                )
         elif self.event_delay:
             time.sleep(self.event_delay)
         notices = (
@@ -740,7 +743,12 @@ def child_environment(bundle_dir: Path, **extra: str) -> dict[str, str]:
     `BASH_ENV` is dropped deliberately: a startup file that edits `PATH` would
     shadow the shim with a real `gh`.
     """
-    environment = os.environ | {"BUNDLE_DIR": str(bundle_dir)} | extra
+    base = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("BASH_FUNC_")
+    }
+    environment = base | {"BUNDLE_DIR": str(bundle_dir)} | extra
     environment.pop("BASH_ENV", None)
     return environment
 
