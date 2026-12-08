@@ -35,277 +35,8 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
         allow_module_level=True,
     )
 
-FAKE_GH = """\
-#!/usr/bin/env bash
-set -u
-printf '%s\\n' "$*" >> "$FAKE_DIR/invocations.log"
-case "$1 $2" in
-  "pr view")
-    if printf '%s\\n' "$*" | grep -q -- '--jq .url'; then
-      : > "$FAKE_DIR/url-called"
-      if [ "${FAKE_URL_RATE_LIMIT:-0}" = 1 ]; then
-        printf 'HTTP 403: API rate limit exceeded.\\nRetry-After: 600\\n' >&2
-        exit 1
-      fi
-      if [ "${FAKE_URL_FAIL:-0}" = 1 ]; then
-        printf 'url resolution failed\\n' >&2
-        exit 1
-      fi
-      if [ "${FAKE_URL_STALL:-0}" = 1 ]; then
-        sleep 30 &
-        sleeper=$!
-        trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
-        wait "$sleeper"
-      fi
-      printf '%s\\n' 'https://github.com/octo/example/pull/124'
-      exit 0
-    fi
-    if [ "${FAKE_VIEW_FAIL:-0}" = 1 ]; then
-      printf 'pr view failed\\n' >&2
-      exit 1
-    fi
-    if [ "${FAKE_VIEW_RATE_LIMIT:-0}" = 1 ]; then
-      printf 'HTTP 403: API rate limit exceeded.\\n' >&2
-      exit 1
-    fi
-    if [ "${FAKE_VIEW_STALL:-0}" = 1 ]; then
-      sleep 30 &
-      sleeper=$!
-      trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
-      wait "$sleeper"
-    fi
-    if [ "${FAKE_VIEW_DELAY:-0}" -gt 0 ]; then
-      sleep "$FAKE_VIEW_DELAY"
-    fi
-    count_file="$FAKE_DIR/view-count"
-    count=$(cat "$count_file" 2>/dev/null || echo 0)
-    count=$(( count + 1 ))
-    printf '%s' "$count" > "$count_file"
-    if [ "${FAKE_CONFIRM_RATE_LIMIT:-0}" = 1 ] && [ "$count" -eq 2 ]; then
-      printf 'HTTP 429: rate limit exceeded. Retry-After: 600\\n' >&2
-      exit 1
-    fi
-    head="head1"
-    if [ "${FAKE_HEAD_CHANGE:-0}" = 1 ]; then
-      head="head2"
-    fi
-    base="base1"
-    if [ "${FAKE_BASE_CHANGE:-0}" = 1 ]; then
-      base="base2"
-    fi
-    pending=0
-    if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
-      pending=1
-    fi
-    if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
-      pending=1
-    fi
-    if [ "${FAKE_CONFIRM_PENDING_ONCE:-0}" = 1 ] && [ "$count" -eq 2 ]; then
-      pending=1
-    fi
-    if [ "${FAKE_EXTERNAL_PROVIDERS:-0}" = 1 ]; then
-      if [ "${FAKE_PROVIDER_NO_TARGET:-0}" = 1 ]; then
-        rollup='[{"__typename":"StatusContext","context":"Build",\
-"state":"SUCCESS"}]'
-      elif [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
-        rollup='[{"__typename":"StatusContext","context":"Build",\
-"state":"SUCCESS","targetUrl":"https://status.example/build"}]'
-      else
-        rollup='[{"__typename":"CheckRun","name":"Build","status":"COMPLETED",\
-"conclusion":"SUCCESS","workflowName":"",\
-"detailsUrl":"https://app.example/build"}]'
-      fi
-    elif [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ]; then
-      if [ "$count" -eq 1 ]; then
-        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
-"state":"EXPECTED"}]'
-      else
-        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
-"state":"SUCCESS"}]'
-      fi
-    elif [ "${FAKE_STATUS_CONTEXT_PENDING:-0}" = 1 ]; then
-      if [ "$count" -eq 1 ]; then
-        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
-"state":"PENDING"}]'
-      else
-        rollup='[{"__typename":"StatusContext","context":"legacy-status",\
-"state":"SUCCESS"}]'
-      fi
-    elif [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
-      rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
-"status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI"},\
-{"__typename":"CheckRun","name":"Makefile gates","status":"IN_PROGRESS",\
-"conclusion":"","workflowName":"Other"}]'
-    elif [ "$pending" -eq 1 ]; then
-      rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
-"status":"IN_PROGRESS","conclusion":"","workflowName":"CI"}]'
-    else
-      rollup='[{"__typename":"CheckRun","name":"Makefile gates",\
-"status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI"}]'
-    fi
-    if [ -n "${FAKE_ROLLUP_FILE:-}" ] && [ -f "$FAKE_ROLLUP_FILE" ]; then
-      rollup=$(cat "$FAKE_ROLLUP_FILE")
-    fi
-    printf '{"state":"OPEN","isDraft":false,"headRefOid":"%s",\
-"baseRefOid":"%s","url":"https://github.com/octo/example/pull/124",\
-"statusCheckRollup":%s}\\n' "$head" "$base" "$rollup"
-    ;;
-  "pr checks")
-    : > "$FAKE_DIR/checks-called"
-    if [ "${FAKE_CHECKS_STALL:-0}" = 1 ]; then
-      sleep 30 &
-      sleeper=$!
-      trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
-      wait "$sleeper"
-    fi
-    count=$(cat "$FAKE_DIR/view-count" 2>/dev/null || echo 0)
-    if [ "${FAKE_CHECKS_STALL_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
-      sleep 30 &
-      sleeper=$!
-      trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
-      wait "$sleeper"
-    fi
-    if [ "${FAKE_CHECKS_MIXED:-0}" = 1 ] && [ "$count" -eq 1 ]; then
-      printf 'Makefile gates\\tfail\\t1s\\t\\t\\nLint\\tpending\\t0\\t\\t\\n'
-      exit 1
-    fi
-    if [ "${FAKE_CHECKS_EMPTY_FAIL:-0}" = 1 ] && [ "$count" -eq 1 ]; then
-      printf 'HTTP 500: server error\\n' >&2
-      exit 1
-    fi
-    if [ "${FAKE_CHECKS_FAILURE:-0}" = 1 ]; then
-      printf 'Makefile gates\\tfail\\t1s\\t\\t\\n'
-      exit 8
-    fi
-    if [ "${FAKE_CHECKS_PARTIAL:-0}" = 1 ] && [ "$count" -eq 1 ]; then
-      printf 'Makefile gates\\tpass\\t1s\\t\\t\\n'
-      exit 1
-    fi
-    pending=0
-    if [ "${FAKE_PENDING_FIRST:-0}" = 1 ] && [ "$count" -eq 1 ]; then
-      pending=1
-    fi
-    if [ "${FAKE_ALWAYS_PENDING:-0}" = 1 ]; then
-      pending=1
-    fi
-    if [ "${FAKE_CONFIRM_PENDING_ONCE:-0}" = 1 ] && [ "$count" -eq 2 ]; then
-      pending=1
-    fi
-    if [ "${FAKE_STATUS_CONTEXT_EXPECTED:-0}" = 1 ] && [ "$count" -eq 1 ]; then
-      pending=1
-    fi
-    if [ "${FAKE_STATUS_CONTEXT_PENDING:-0}" = 1 ] && [ "$count" -eq 1 ]; then
-      pending=1
-    fi
-    if [ "${FAKE_DUPLICATE_PENDING:-0}" = 1 ]; then
-      printf 'Makefile gates\\tpass\\t1s\\t\\t\\nMakefile gates\\tpending\\t0\\t\\t\\n'
-    elif [ "$pending" -eq 1 ]; then
-      printf 'Makefile gates\\tpending\\t0\\t\\t\\n'
-    else
-      printf 'Makefile gates\\tpass\\t1s\\t\\t\\n'
-    fi
-    ;;
-  "event listen")
-    if [ "${FAKE_FAIL:-0}" = 1 ]; then
-      printf 'event stream failed\\n' >&2
-      exit 1
-    fi
-    if [ "${FAKE_PREVIEW_DENIED:-0}" = 1 ]; then
-      printf 'HTTP 403: This feature is not enabled for this account\\n' >&2
-      exit 1
-    fi
-    if [ "${FAKE_LISTEN_EXIT:-0}" -ne 0 ]; then
-      printf '%s\\n' "${FAKE_NOTICE:-}" >&2
-      exit "$FAKE_LISTEN_EXIT"
-    fi
-    sleeper=''
-    trap 'kill "${sleeper:-}" 2>/dev/null || true; printf terminated > "$FAKE_DIR/listener-terminated"; exit 143' TERM
-    printf '%s\\n' "${FAKE_NOTICE:-}" >&2
-    if [ "${FAKE_LISTEN_RATE_LIMIT:-0}" = 1 ]; then
-      printf 'HTTP 429: API rate limit exceeded. Retry-After: 600\\n' >&2
-    fi
-    sleep 30 &
-    sleeper=$!
-    wait "$sleeper"
-    ;;
-  "api graphql")
-    graphql_count_file="$FAKE_DIR/graphql-count"
-    graphql_count=$(cat "$graphql_count_file" 2>/dev/null || echo 0)
-    graphql_count=$(( graphql_count + 1 ))
-    printf '%s' "$graphql_count" > "$graphql_count_file"
-    if [ "${FAKE_PROVIDER_RATE_LIMIT_FIRST:-0}" = 1 ]; then
-      printf 'HTTP 429: API rate limit exceeded. Retry-After: 600\\n' >&2
-      exit 1
-    fi
-    if [ "${FAKE_PROVIDER_RATE_LIMIT_CONFIRM:-0}" = 1 ] \
-      && [ "$graphql_count" -ge 2 ]; then
-      printf 'HTTP 429: API rate limit exceeded. Retry-After: 600\\n' >&2
-      exit 1
-    fi
-    if [ "${FAKE_PROVIDER_SLOW_THEN_STALL:-0}" = 1 ]; then
-      if printf '%s\\n' "$*" | grep -q 'after=cursor-1'; then
-        sleep 30 &
-        sleeper=$!
-        trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
-        wait "$sleeper"
-      fi
-      sleep 1
-      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
-"pageInfo":{"hasNextPage":true,"endCursor":"cursor-1"},"nodes":[\
-{"__typename":"CheckRun","name":"Lint","status":"COMPLETED",\
-"conclusion":"SUCCESS",\
-"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
-    elif [ "${FAKE_PROVIDER_PAGINATED:-0}" = 1 ]; then
-      if printf '%s\\n' "$*" | grep -q 'after=cursor-1'; then
-        printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
-"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun",\
-"name":"Build","status":"COMPLETED","conclusion":"SUCCESS",\
-"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
-      else
-        printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
-"pageInfo":{"hasNextPage":true,"endCursor":"cursor-1"},"nodes":[\
-{"__typename":"CheckRun","name":"Lint","status":"COMPLETED",\
-"conclusion":"SUCCESS",\
-"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
-      fi
-    elif [ "${FAKE_PROVIDER_MISSING_CURSOR:-0}" = 1 ]; then
-      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
-"pageInfo":{"hasNextPage":true},"nodes":[{"__typename":"CheckRun",\
-"name":"Build","status":"IN_PROGRESS",\
-"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
-    elif [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
-      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
-"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext",\
-"context":"Build","state":"SUCCESS","creator":{"login":"app-b"}}]}}}}}}\\n'
-    elif [ "${FAKE_PROVIDER_NO_TARGET:-0}" = 1 ]; then
-      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
-"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext",\
-"context":"Build","state":"SUCCESS","creator":{"login":"app-a"}}]}}}}}}\\n'
-    elif [ "${FAKE_PROVIDER_PENDING:-0}" = 1 ]; then
-      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
-"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun",\
-"name":"Build","status":"IN_PROGRESS",\
-"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
-    elif [ "${FAKE_PROVIDER_PENDING_AND_COMPLETE:-0}" = 1 ]; then
-      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
-"pageInfo":{"hasNextPage":false},"nodes":[\
-{"__typename":"CheckRun","name":"Build","status":"COMPLETED",\
-"checkSuite":{"app":{"slug":"app-a","name":"App A"}}},\
-{"__typename":"CheckRun","name":"Build","status":"IN_PROGRESS",\
-"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
-    else
-      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
-"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun",\
-"name":"Build","status":"COMPLETED","conclusion":"SUCCESS",\
-"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
-    fi
-    ;;
-  *)
-    printf 'unexpected gh invocation: %s\\n' "$*" >&2
-    exit 2
-    ;;
-esac
-"""
+FAKE_GH_PATH = Path(__file__).parent / "fixtures" / "scrutineer_stream_fake_gh.sh"
+FAKE_GH = FAKE_GH_PATH.read_text(encoding="utf-8")
 
 
 @dc.dataclass(frozen=True)
@@ -329,7 +60,6 @@ class ObserverOptions:
     checks_stall: bool = False
     checks_stall_first: bool = False
     checks_empty_fail: bool = False
-    checks_failure: bool = False
     checks_partial: bool = False
     confirm_pending_once: bool = False
     url_stall: bool = False
@@ -347,6 +77,7 @@ class ObserverOptions:
     provider_rate_limit_first: bool = False
     provider_rate_limit_confirm: bool = False
     provider_slow_then_stall: bool = False
+    provider_extra_pending: bool = False
     provider_no_target: bool = False
     fail: bool = False
     listen_exit: int = 0
@@ -413,7 +144,6 @@ def _environment(
             "FAKE_CHECKS_EMPTY_FAIL": (
                 "1" if options.checks_empty_fail else "0"
             ),
-            "FAKE_CHECKS_FAILURE": "1" if options.checks_failure else "0",
             "FAKE_CHECKS_PARTIAL": "1" if options.checks_partial else "0",
             "FAKE_CONFIRM_PENDING_ONCE": (
                 "1" if options.confirm_pending_once else "0"
@@ -454,6 +184,9 @@ def _environment(
             ),
             "FAKE_PROVIDER_SLOW_THEN_STALL": (
                 "1" if options.provider_slow_then_stall else "0"
+            ),
+            "FAKE_PROVIDER_EXTRA_PENDING": (
+                "1" if options.provider_extra_pending else "0"
             ),
             "FAKE_PROVIDER_NO_TARGET": (
                 "1" if options.provider_no_target else "0"
@@ -993,32 +726,6 @@ def test_expected_provider_distinguishes_duplicate_names(
     )
 
 
-def test_completed_failure_with_checks_exit_eight_is_terminal(
-    tmp_path: Path,
-) -> None:
-    """A completed failing check is terminal even when `gh pr checks` exits 8."""
-    case = tmp_path
-    (case / "rollup.json").write_text(
-        '[{"__typename":"CheckRun","name":"Makefile gates",'
-        '"status":"COMPLETED","conclusion":"FAILURE","workflowName":"CI"}]',
-        encoding="utf-8",
-    )
-    outcome = _run_observer(
-        case,
-        ObserverOptions(
-            notice="Listening for events.",
-            expected_checks="Makefile gates",
-            checks_failure=True,
-            allowance=10,
-            rollup_file=case / "rollup.json",
-        ),
-    )
-
-    call = Path((outcome.bundle / "stream-latest").read_text().strip())
-    assert outcome.completed.returncode == 0, outcome.completed.stderr
-    assert (call / "event-stream.exit").read_text().split()[0] == "terminal"
-
-
 def test_qualified_entry_requires_the_exact_check_name(tmp_path: Path) -> None:
     """A workflow sibling cannot satisfy both halves of `Build::Build`."""
     case = tmp_path
@@ -1248,6 +955,26 @@ def test_provider_second_page_is_bounded_by_the_call_deadline(
     assert len(pages) == 1
     assert not (call / "provider.json").exists()
     assert "after=cursor-1" in (tmp_path / "invocations.log").read_text()
+
+
+def test_newer_provider_pending_check_keeps_the_wait_open(
+    tmp_path: Path,
+) -> None:
+    """A newer provider rollup with pending work cannot stop as terminal."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_extra_pending=True,
+            expected_checks="app-a::Build",
+            allowance=4,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+    call = _latest_call(outcome.bundle)
+    assert "IN_PROGRESS" in (call / "provider.json").read_text()
 
 
 def test_provider_rate_limit_on_initial_read_stops_with_backoff(

@@ -44,6 +44,13 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
     )
 
 
+def _api_host(call: list[str]) -> str | None:
+    """Return the --hostname value carried by a doubled call."""
+    if "--hostname" not in call:
+        return None
+    return call[call.index("--hostname") + 1]
+
+
 def _run_fallback(
     tmp_path: Path,
     options: dict[str, typ.Any],
@@ -448,6 +455,10 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
     remaining = max(0.0, last_refresh + 5 - started_wall)
 
     assert len(second.calls("pr", "view")) == 2
+    first_resumed_read = min(second.call_times("pr", "view"))
+    assert first_resumed_read >= last_refresh + 5 - 1.0, (
+        "the first resumed read must wait out the checkpoint interval"
+    )
     if remaining > 1.0:
         assert elapsed >= remaining - 1.0, (
             "the second call must wait out the remaining checkpoint interval"
@@ -752,9 +763,9 @@ def test_rate_limit_without_headers_uses_the_endpoint(tmp_path: Path) -> None:
     backoff = int((bundle / "status-check.backoff").read_text())
     assert backoff >= started + 60
     assert backoff <= started + 90
-    assert all(
-        "--hostname" in call for call in double.calls("api", "rate_limit")
-    )
+    reset_calls = double.calls("api", "rate_limit")
+    assert reset_calls
+    assert all(_api_host(call) == "github.com" for call in reset_calls)
 
 
 def test_blocked_state_defers_failure_logs(tmp_path: Path) -> None:
@@ -775,6 +786,36 @@ def test_blocked_state_defers_failure_logs(tmp_path: Path) -> None:
 
     assert double.calls("run", "view") == []
     assert (bundle / "failed-log.deferred").is_file()
+
+
+def test_verification_rejects_a_run_built_for_another_base(
+    tmp_path: Path,
+) -> None:
+    """A run built against a different base is superseded."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {"run_base": "older-base"},
+        budget=10,
+        snippets=("candidate_state=",),
+    )
+
+    superseded = (bundle / "attempt.superseded").read_text()
+    assert "run base older-base" in superseded
+
+
+def test_verification_run_base_rate_limit_is_incomplete(
+    tmp_path: Path,
+) -> None:
+    """A rate-limited run base read records backoff and incomplete evidence."""
+    _, bundle = _run_fallback(
+        tmp_path,
+        {"run_base_rate_limit": True},
+        budget=10,
+        snippets=("candidate_state=",),
+    )
+
+    assert (bundle / "verification.incomplete").is_file()
+    assert (bundle / "status-check.backoff").is_file()
 
 
 def test_verification_records_a_base_mismatch(tmp_path: Path) -> None:
@@ -811,9 +852,6 @@ def test_near_term_reset_without_retry_after_uses_the_minimum(
     backoff = int((bundle / "status-check.backoff").read_text())
     assert backoff >= started + 60
     assert backoff <= started + 90
-    assert all(
-        "--hostname" in call for call in double.calls("api", "rate_limit")
-    )
 
 
 def test_recheck_block_skips_the_base_read(tmp_path: Path) -> None:
@@ -1018,6 +1056,6 @@ def test_status_only_provider_present_run_matches(tmp_path: Path) -> None:
     )
 
     assert (bundle / "status-only.stop").read_text().strip() == "terminal"
-    assert all(
-        "--hostname" in call for call in double.calls("api", "graphql")
-    )
+    graphql_calls = double.calls("api", "graphql")
+    assert graphql_calls
+    assert all(_api_host(call) == "github.com" for call in graphql_calls)

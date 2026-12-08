@@ -1441,26 +1441,27 @@ inside that deadline. After each bounded watcher call, the fallback refreshes
 `gh pr checks` so a commit status that completes without a suite event is
 observed at the next checkpoint; the refresh is bounded by the remaining call
 deadline and skipped once it has expired, so a watcher that consumes the
-foreground allowance defers the refresh to the next call. A pull request with
-no candidate Actions run uses a status-only loop instead, with the same
-60-second interval, backoff, block, and evidence rules; it reads the complete
-`statusCheckRollup`, revalidates the candidate and expected checks, and stops
-on a terminal observation, supersession, a block, or the call bound. It
-preserves `status-check.last` across calls so the interval holds, refreshes the
-Actions run links before a terminal stop so a newly started run stops as
-`new-runs`, and reports a `bounded-call` stop when the foreground allowance
-expires before the assignment deadline. A `124` from assignment-budget expiry
-is recorded as a distinct `deadline-reached` outcome; one from the execution
-allowance or status checkpoint is a bounded-call checkpoint. Neither is a
-workflow failure. A stream listener's own `8` is an observation checkpoint
-rather than a deadline or a failure. While a status refresh records a future
-rate-limit reset or an unresolved block, `status-check.deferred` carries that
-decision to the attempt snapshot, latest-attempt recheck, and failure-log
-retrieval: those steps make no API call and write `view.deferred`,
-`recheck.deferred`, or `failed-log.deferred` so the evidence stays visibly
-incomplete until a reset is available. An observation deadline stops only local
-observation; hosted runs are never cancelled. The assignment never reruns,
-dispatches, approves, merges, or edits a workflow.
+foreground allowance defers the refresh to the next call. A watcher that exits
+`124` at its own checkpoint also skips it, and the next call performs the due
+refresh. A pull request with no candidate Actions run uses a status-only loop
+instead, with the same 60-second interval, backoff, block, and evidence rules;
+it reads the complete `statusCheckRollup`, revalidates the candidate and
+expected checks, and stops on a terminal observation, supersession, a block, or
+the call bound. It preserves `status-check.last` across calls so the interval
+holds, refreshes the Actions run links before a terminal stop so a newly
+started run stops as `new-runs`, and reports a `bounded-call` stop when the
+foreground allowance expires before the assignment deadline. A `124` from
+assignment-budget expiry is recorded as a distinct `deadline-reached` outcome;
+one from the execution allowance or status checkpoint is a bounded-call
+checkpoint. Neither is a workflow failure. A stream listener's own `8` is an
+observation checkpoint rather than a deadline or a failure. While a status
+refresh records a future rate-limit reset or an unresolved block,
+`status-check.deferred` carries that decision to the attempt snapshot,
+latest-attempt recheck, and failure-log retrieval: those steps make no API call
+and write `view.deferred`, `recheck.deferred`, or `failed-log.deferred` so the
+evidence stays visibly incomplete until a reset is available. An observation
+deadline stops only local observation; hosted runs are never cancelled. The
+assignment never reruns, dispatches, approves, merges, or edits a workflow.
 
 Only `status=completed` with `conclusion=success` counts as success. Every
 other conclusion, and any pending, missing, or inaccessible requested work, is
@@ -1472,31 +1473,34 @@ verdict.
 Evidence is written to a private `mktemp` directory under `/tmp` created with
 `umask 077`, with a `run-<id>-attempt-<n>` subdirectory per run and attempt in
 the polling fallback. For a stream wait, each call has a `stream-call-*`
-directory holding `event-stream.jsonl` (stdout events), `event-stream.stderr`
-(attach and reconnect notices plus listener errors), `event-stream.exit` (the
-stop reason, listener status, and timestamp), and each live reconciliation
-checkpoint as `reconcile-<n>.json`, `.tsv`, and `.status`. `stream-latest`
-points at the newest call, and the expected-checks input is preserved with it.
-Those artefacts are transport evidence; the run and attempt artefacts below
-belong to the polling fallback and to any post-event evidence capture. A
+directory holding `event-stream.exit` (the stop reason, listener status, and
+timestamp) and the expected-checks input; `stream-latest` points at the newest
+call. `event-stream.jsonl`, `event-stream.stderr`, and each live reconciliation
+checkpoint as `reconcile-<n>.json`, `.tsv`, and `.status` are conditional: they
+exist only when a listener started and a reconciliation ran, so a call paused
+by shared backoff intentionally has only the exit record and expected-checks
+input. Those artefacts are transport evidence; the run and attempt artefacts
+below belong to the polling fallback and to any post-event evidence capture. A
 rate-limited `gh pr view` skips that checkpoint's `gh pr checks` request; a
-pending row in that table, a timed-out `124`, or an empty table prevents a
-terminal stop until the next complete read, and the terminal path revalidates
-the live head and base with one more bounded read. Exit `8` alone is not
-pending evidence: GitHub CLI also exits `8` for a completed failing check, so
-the refreshed rollup decides. A stream call also checks the shared backoff
-before resolving the PR URL, and a failed copy of a non-empty expected-checks
-input is an observation error. Resolution and verification add their own
-artefacts to that bundle: `pr.json` and `candidate-runs.txt` for PR-scoped
-resolution, with `non-actions-checks.txt` recording checks that are not Actions
-runs; `run-list.json` and `candidate-runs.txt` for commit-scoped resolution,
-with `candidates.missing` written only when no runs were found for the commit;
-and `candidate.json` plus `candidate-identity.txt` for verification. The shared
-`status-check.*` scheduling, backoff, and block markers live in the assignment
-bundle root (`assignment_bundle_dir`) rather than a per-run directory, so a
-limit observed for one run still gates the next. The bundle also holds
-`run.json` and a `watch-call-*` directory per bounded watch call; each holds
-`watch.log` and `watch.bound`, and `watch-latest` points at the newest. A
+pending `gh pr checks` exit `8`, a timed-out `124`, or an empty table prevents
+a terminal stop until the next complete read, and the terminal path revalidates
+the live head and base with one more bounded read. A stream call also checks
+the shared backoff before resolving the PR URL, and a failed copy of a
+non-empty expected-checks input is an observation error. Resolution and
+verification add their own artefacts to that bundle: `pr.json` and
+`candidate-runs.txt` for PR-scoped resolution, with `non-actions-checks.txt`
+recording checks that are not Actions runs; `run-list.json` and
+`candidate-runs.txt` for commit-scoped resolution, with `candidates.missing`
+written only when no runs were found for the commit; and `candidate.json` plus
+`candidate-identity.txt` for verification. The shared `status-check.*`
+scheduling, backoff, and block markers live in the assignment bundle root
+(`assignment_bundle_dir`) rather than a per-run directory, so a limit observed
+for one run still gates the next. The bundle also holds `run.json` and a
+`watch-call-*` directory per bounded watch call; each call writes
+`watch.bound`, and `watch-latest` points at the newest. `watch.log` and a new
+`run.json` snapshot are conditional: a call deferred by assignment-wide backoff
+starts no watcher and takes no snapshot, and a failed latest snapshot writes
+`run.snapshot.failed` so failure-log capture reads no stale status. A
 status-only wait writes `status-only.stop` with its outcome and
 `status-only.bound` with its read count, elapsed time, and end timestamp. Each
 refreshed commit-status view is retained as `status-check-<timestamp>.tsv`, and

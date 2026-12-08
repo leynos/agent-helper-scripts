@@ -185,17 +185,32 @@ def test_failed_reads_never_produce_a_verdict(
 ) -> None:
     """A failed or denied read records incomplete evidence, not a verdict."""
     case, bundle = _case(tmp_path)
+    expected_stop = {
+        "view_fail": "observation-error",
+        "view_rate_limit": "observation-error",
+        "url_fail": "pr-url-unavailable",
+        "preview_denied": "none",
+    }[failure]
     options = ObserverOptions(
         notice="Listening for events.",
-        allowance=2,
+        allowance=4,
         bundle=bundle,
         **{failure: True},
     )
 
     outcome = _run_observer(case, options)
 
+    invocations = (case / "invocations.log").read_text()
+    if failure == "url_fail":
+        assert "pr view" in invocations and "--jq .url" in invocations
+    elif failure == "preview_denied":
+        assert "event listen" in invocations
+    else:
+        assert "pr view" in invocations
     assert outcome.completed.returncode == 0, outcome.completed.stderr
-    assert _stop_reason(bundle) not in {"terminal", "superseded"}
+    stop = _stop_reason(bundle)
+    assert stop == expected_stop
+    assert stop not in {"terminal", "superseded"}
 
 
 @given(blocked=st.booleans())

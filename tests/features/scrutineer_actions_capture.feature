@@ -152,6 +152,7 @@ Feature: Scrutineer captures GitHub Actions evidence
   Scenario: A listener timeout re-reads live state
     Given the checks are still pending
     And the stream listener exits with status 8
+    And the listener emits no events
     And the checks become terminal after the listener exits
     And the status checkpoint is 2 seconds
     When the stream wait procedure runs with 300 seconds of budget remaining

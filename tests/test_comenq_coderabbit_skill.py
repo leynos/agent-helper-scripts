@@ -145,7 +145,8 @@ def validate_skill_contract(skill: str, failure_modes: str, evidence: str) -> No
     for example in QUEUE_EXAMPLES:
         assert example in skill, f"the skill must document `{example}`"
 
-    link_targets = re.findall(r"\]\(([^)]+)\)", skill)
+    unfenced = re.sub(r"```.*?```", "", skill, flags=re.DOTALL)
+    link_targets = re.findall(r"\]\(([^)]+)\)", unfenced)
     assert CI_WAIT_LINK in link_targets, (
         "the skill must link the CI wait to the canonical pr-babysitting "
         "procedure instead of restating a transport"
@@ -371,6 +372,19 @@ def test_contract_rejects_missing_required_rule(rule: str) -> None:
 
     with pytest.raises(AssertionError, match=re.escape(rule)):
         validate_skill_contract(skill, read(FAILURE_MODES_PATH), read(EVIDENCE_PATH))
+
+
+def test_contract_rejects_a_link_confined_to_a_fence() -> None:
+    """A canonical link hidden in an example does not satisfy discovery."""
+    skill = read(SKILL_PATH).replace(
+        f"]({CI_WAIT_LINK})", "](https://example.com)"
+    )
+    skill += f"\n\n```text\n[CI wait]({CI_WAIT_LINK})\n```\n"
+
+    with pytest.raises(AssertionError, match="link the CI wait"):
+        validate_skill_contract(
+            skill, read(FAILURE_MODES_PATH), read(EVIDENCE_PATH)
+        )
 
 
 @pytest.mark.parametrize("heading", REQUIRED_SKILL_HEADINGS)

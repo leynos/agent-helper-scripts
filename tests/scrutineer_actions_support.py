@@ -43,7 +43,10 @@ import textwrap
 import threading
 import time
 import typing as typ
+from collections.abc import Sequence
 from pathlib import Path
+
+T = typ.TypeVar("T")
 
 from cmd_mox.ipc import Invocation
 from subagent_manifest import load_subagent_entry
@@ -141,6 +144,8 @@ class GhDoubleOptions:
     recheck_stderr: str = ""
     graphql_rollup: Sequence[dict[str, object]] | None = None
     graphql_rate_limit_calls: tuple[int, ...] = ()
+    run_base: str | None = None
+    run_base_rate_limit: bool = False
     pr_view_rate_limit_after: int | None = None
     pr_view_exit_sequence: list[int] | None = None
     pr_view_omit_base_after: int | None = None
@@ -257,6 +262,8 @@ class GhDouble:
             settings.graphql_rate_limit_calls
         )
         self.graphql_calls = 0
+        self.run_base = settings.run_base
+        self.run_base_rate_limit = settings.run_base_rate_limit
         self.pr_view_rate_limit_after = settings.pr_view_rate_limit_after
         self.pr_view_exit_sequence = settings.pr_view_exit_sequence
         self.pr_view_omit_base_after = settings.pr_view_omit_base_after
@@ -280,6 +287,7 @@ class GhDouble:
         self.event_marker = settings.event_marker
         self.violations: list[str] = []
         self.invocations: list[list[str]] = []
+        self.invocation_times: list[float] = []
         self._cursors: dict[str, int] = {}
 
     # -- validation -------------------------------------------------------- #
@@ -376,9 +384,9 @@ class GhDouble:
     def _next_from(
         self,
         name: str,
-        sequence: Sequence[typ.Any] | None,
-        default: typ.Any,
-    ) -> typ.Any:
+        sequence: Sequence[T] | None,
+        default: T,
+    ) -> T:
         """Return the next canned value without mutating the sequence."""
         if not sequence:
             return default
@@ -389,38 +397,30 @@ class GhDouble:
 
     def _next_pr_checks(self) -> str:
         """Return the next canned `gh pr checks` output."""
-        return typ.cast(
-            "str",
-            self._next_from("pr_checks", self.pr_checks_sequence, self.pr_checks),
+        return self._next_from(
+            "pr_checks", self.pr_checks_sequence, self.pr_checks
         )
 
     def _next_status_rollup(self) -> Sequence[dict[str, object]]:
         """Return the next canned status rollup."""
-        return typ.cast(
-            "Sequence[dict[str, object]]",
-            self._next_from(
-                "rollup",
-                self.status_check_rollup_sequence,
-                self.status_check_rollup,
-            ),
+        return self._next_from(
+            "rollup",
+            self.status_check_rollup_sequence,
+            self.status_check_rollup,
         )
 
     def _next_view_head(self) -> str:
         """Return the next canned PR head read by `gh pr view`."""
-        return typ.cast(
-            "str",
-            self._next_from(
-                "head",
-                self.pr_view_head_sequence,
-                self.assignment.expected_sha,
-            ),
+        return self._next_from(
+            "head",
+            self.pr_view_head_sequence,
+            self.assignment.expected_sha,
         )
 
     def _next_view_exit(self) -> int:
         """Return the next canned `gh pr view` exit status."""
-        return typ.cast(
-            "int",
-            self._next_from("exit", self.pr_view_exit_sequence, self.pr_view_exit),
+        return self._next_from(
+            "exit", self.pr_view_exit_sequence, self.pr_view_exit
         )
 
     def _handle_pr(self, args: Sequence[str]) -> tuple[str, str, int]:
@@ -462,6 +462,10 @@ class GhDouble:
             if self.pr_view_omit_base_after is not None \
                 and self.pr_view_count > self.pr_view_omit_base_after:
                 payload.pop("baseRefOid")
+            requested = (_flag_value(args, "--json") or "").split(",")
+            payload = {
+                key: value for key, value in payload.items() if key in requested
+            }
             return (json.dumps(payload), "", 0)
         # `gh pr checks` exits nonzero whenever a check is failing or pending;
         # the procedure must not gate its parse on that.
@@ -547,6 +551,29 @@ class GhDouble:
             self._check_flags(args, ["--jq"])
             reset = self.rate_limit_reset or 0
             return (f"{reset}\n", "", 0)
+        if path.startswith("repos/") and "/actions/runs/" in path:
+            if self.run_base_rate_limit:
+                return (
+                    "",
+                    "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
+                    1,
+                )
+            return (
+                json.dumps(
+                    {
+                        "pull_requests": [
+                            {
+                                "base": {
+                                    "sha": self.run_base
+                                    or self.assignment.base_oid
+                                }
+                            }
+                        ]
+                    }
+                ),
+                "",
+                0,
+            )
         if path == "graphql":
             self.graphql_calls += 1
             if self.graphql_calls in self.graphql_rate_limit_calls:
@@ -617,6 +644,7 @@ class GhDouble:
             """Record the call and route it to the matching ``gh`` handler."""
             args = list(invocation.args)
             self.invocations.append(args)
+            self.invocation_times.append(time.time())
             match args[:2]:
                 case ["pr", "view"] | ["pr", "checks"]:
                     return self._handle_pr(args)
@@ -640,6 +668,15 @@ class GhDouble:
         """Return recorded invocations whose leading arguments match."""
         width = len(prefix)
         return [args for args in self.invocations if tuple(args[:width]) == prefix]
+
+    def call_times(self, *prefix: str) -> list[float]:
+        """Return wall-clock start times for matching invocations."""
+        width = len(prefix)
+        return [
+            when
+            for args, when in zip(self.invocations, self.invocation_times)
+            if tuple(args[:width]) == prefix
+        ]
 
 
 # Real `--log-failed` output is tab separated as `job\tstep\ttimestamp message`,

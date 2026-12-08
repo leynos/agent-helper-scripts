@@ -961,8 +961,10 @@ agent_tools_subagents:
         `Wait for PR CI`. Otherwise use the bounded polling fallback below,
         and also use it for standalone Actions runs, exact-commit or
         post-merge jobs, non-github.com hosts, runtimes that cannot run the
-        joined observer loop, and required commit statuses, which the stream
-        does not carry.
+        joined observer loop, and waits whose only coverage is required commit
+        statuses, which the stream does not carry. For an eligible PR with
+        Actions checks and an uncovered required status, keep the stream for
+        the Actions checks and poll only that status.
       - The stream emits one event when a check suite on the PR head completes.
         It is not proof that all CI passed, and GitHub sends no "all checks
         completed" event. Read the live PR head and the complete applicable
@@ -999,6 +1001,7 @@ agent_tools_subagents:
 
         record_rate_limit() {
           rate_stderr=$1
+          rate_resource=${2:-core}
           status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
           rate_retry_after=$(sed -n \
             's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
@@ -1026,7 +1029,8 @@ agent_tools_subagents:
             esac
             rate_api_reset=$(timeout 5s gh api rate_limit \
               --hostname "$rate_host" \
-              --jq '.resources.core.reset' 2>/dev/null) || rate_api_reset=""
+              --jq ".resources.${rate_resource}.reset" 2>/dev/null) \
+              || rate_api_reset=""
             if [ -n "$rate_api_reset" ] && [ "$rate_api_reset" -gt 0 ]; then
               rate_backoff=$rate_api_reset
               rate_had_reset=1
@@ -1242,6 +1246,8 @@ agent_tools_subagents:
             view_timeout=$reconcile_timeout_seconds
           fi
           view_status=0
+          printf '%s\n' "$(date +%s%N)" \
+            > "$call_dir/reconcile-$checkpoint.start"
           timeout "${view_timeout}s" \
             gh pr view "$pr_number" --repo "$repo" \
               --json state,isDraft,headRefOid,baseRefOid,url,statusCheckRollup \
@@ -1333,6 +1339,11 @@ agent_tools_subagents:
                         and (.checkSuite.app.slug == $w
                           or .checkSuite.app.name == $w)
                         and .status != "COMPLETED") ] | length) == 0)
+                and (([ $nodes[] | select(
+                        (.__typename == "CheckRun" and .status != "COMPLETED")
+                        or (.__typename == "StatusContext"
+                          and (.state == "PENDING" or .state == "EXPECTED"))
+                      ) ] | length) == 0)
                 ' "$provider_state_dir/provider.json" >/dev/null 2>&1; then
                   return 0
                 fi
@@ -1383,7 +1394,7 @@ agent_tools_subagents:
             record_rate_limit "$checks_rate_stderr"
           fi
           if [ "${provider_rate_limited:-0}" -eq 1 ]; then
-            record_rate_limit "$provider_rate_stderr"
+            record_rate_limit "$provider_rate_stderr" graphql
           fi
         }
 
@@ -1423,7 +1434,8 @@ agent_tools_subagents:
           if [ ! -s "$latest_tsv" ]; then
             return 0
           fi
-          if [ "${checks_status:-0}" -eq 124 ] \
+          if [ "${checks_status:-0}" -eq 8 ] \
+            || [ "${checks_status:-0}" -eq 124 ] \
             || grep -q $'\tpending\t' "$latest_tsv" 2>/dev/null; then
             return 0
           fi
@@ -1611,12 +1623,9 @@ agent_tools_subagents:
         itself, not a transport failure. A rate-limited `gh pr view` skips the
         `gh pr checks` request for that checkpoint and records the shared
         backoff or block before any further read; a rate-limited `gh pr checks`
-        records the same. A `gh pr checks` exit `124` or an empty table
-        prevents `terminal` at that checkpoint until the next complete read.
-        Exit `8` alone does not: a completed failing check also exits `8`, so
-        the fresh rollup decides. A pending row in the table still holds the
-        wait for the next complete read, because a rerun can start between the
-        two reads. Before a terminal stop, revalidate the
+        records the same. A `gh pr checks` exit `8` or `124`, or an empty
+        table, prevents `terminal` at that checkpoint until the next complete
+        read, because a rerun can start between the two reads. Before a terminal stop, revalidate the
         live head and base with one bounded `gh pr view` read; a change records
         `superseded`. A changed head or base records `superseded`; neither is a
         terminal stop. Each read is
@@ -1764,6 +1773,11 @@ agent_tools_subagents:
                         and (.checkSuite.app.slug == $w
                           or .checkSuite.app.name == $w)
                         and .status != "COMPLETED") ] | length) == 0)
+                and (([ $nodes[] | select(
+                        (.__typename == "CheckRun" and .status != "COMPLETED")
+                        or (.__typename == "StatusContext"
+                          and (.state == "PENDING" or .state == "EXPECTED"))
+                      ) ] | length) == 0)
                 ' "$provider_state_dir/provider.json" >/dev/null 2>&1; then
                   return 0
                 fi
@@ -1879,7 +1893,7 @@ agent_tools_subagents:
               done < "$expected_checks_file"
             fi
             if [ "$provider_rate_limited" -eq 1 ]; then
-              record_rate_limit "$provider_rate_stderr"
+              record_rate_limit "$provider_rate_stderr" graphql
               if [ -f "$status_blocked_file" ]; then
                 status_only_stop=blocked
                 break
@@ -1900,7 +1914,8 @@ agent_tools_subagents:
             ' "$status_view" >/dev/null; then
               all_terminal=1
             fi
-            if [ "$expected_present" -eq 1 ]; then
+            discovery_due=1
+            if [ "$discovery_due" -eq 1 ]; then
               runs_seconds=$(( status_only_deadline - $(now_epoch) ))
               if [ "$runs_seconds" -gt "$reconcile_timeout_seconds" ]; then
                 runs_seconds=$reconcile_timeout_seconds
@@ -1922,6 +1937,10 @@ agent_tools_subagents:
                     status_only_stop=blocked
                     break
                   fi
+                  status_only_hold=1
+                elif [ "$runs_code" -ne 0 ] \
+                  && grep -qiE 'no checks reported' "$runs_stderr" 2>/dev/null; then
+                  : > "$runs_tsv"
                   status_only_hold=1
                 elif [ "$runs_code" -eq 124 ] || [ ! -s "$runs_tsv" ] \
                   || { [ "$runs_code" -ne 0 ] && [ "$runs_code" -ne 1 ] \
@@ -1952,7 +1971,8 @@ agent_tools_subagents:
                   status_only_hold=1
                 fi
               fi
-              if [ "$all_terminal" -eq 1 ] && [ "$status_only_hold" -eq 0 ]; then
+              if [ "$expected_present" -eq 1 ] && [ "$all_terminal" -eq 1 ] \
+                && [ "$status_only_hold" -eq 0 ]; then
                 confirm_seconds=$(( status_only_deadline - $(now_epoch) ))
                 if [ "$confirm_seconds" -gt "$reconcile_timeout_seconds" ]; then
                   confirm_seconds=$reconcile_timeout_seconds
@@ -2024,7 +2044,7 @@ agent_tools_subagents:
                     done < "$expected_checks_file"
                   fi
                   if [ "$provider_rate_limited" -eq 1 ]; then
-                    record_rate_limit "$provider_rate_stderr"
+                    record_rate_limit "$provider_rate_stderr" graphql
                     if [ -f "$status_blocked_file" ]; then
                       status_only_stop=blocked
                       break
@@ -2036,7 +2056,8 @@ agent_tools_subagents:
                   fi
                 fi
               fi
-              if [ "$all_terminal" -eq 1 ] && [ "$status_only_hold" -eq 0 ] \
+              if [ "$expected_present" -eq 1 ] && [ "$all_terminal" -eq 1 ] \
+                && [ "$status_only_hold" -eq 0 ] \
                 && [ -s "$bundle_dir/status-check-status-only-confirm.json" ]; then
                 : > "$bundle_dir/status-only.new-runs"
                 while IFS= read -r run_id || [ -n "$run_id" ]; do
@@ -2200,6 +2221,40 @@ agent_tools_subagents:
                 > "$bundle_dir/attempt.superseded"
             fi
           fi
+          if [ "$candidate_state" = pr-head-synthetic-merge ]; then
+            run_base_host=${GH_HOST:-github.com}
+            run_base_repo=$repo
+            case "$repo" in
+              */*/*)
+                run_base_host=${repo%%/*}
+                run_base_repo=${repo#*/}
+                ;;
+            esac
+            run_base_status=0
+            run_base_json=$(timeout 10s gh api \
+              "repos/$run_base_repo/actions/runs/$run_id" \
+              --hostname "$run_base_host" \
+              2> "$bundle_dir/run-base.stderr") || run_base_status=$?
+            run_base=$(printf '%s' "$run_base_json" \
+              | jq -r '.pull_requests[0].base.sha // ""' 2>/dev/null) \
+              || run_base=""
+            if [ "$run_base_status" -ne 0 ] \
+              && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                "$bundle_dir/run-base.stderr" 2>/dev/null; then
+              record_rate_limit "$bundle_dir/run-base.stderr"
+            fi
+            if [ "$run_base_status" -ne 0 ] || [ -z "$run_base" ]; then
+              candidate_state=base-unverified
+              printf 'run base read incomplete: exit=%s\n' \
+                "$run_base_status" \
+                > "$bundle_dir/verification.incomplete"
+            elif [ "$run_base" != "$expected_base" ]; then
+              candidate_state=base-mismatch
+              printf 'superseded: run base %s, expected %s\n' \
+                "$run_base" "$expected_base" \
+                > "$bundle_dir/attempt.superseded"
+            fi
+          fi
           printf 'state=%s event=%s observed=%s expected=%s\n' \
             "$candidate_state" "$observed_event" "$observed_sha" \
             "$expected_sha" > "$bundle_dir/candidate-identity.txt"
@@ -2265,6 +2320,8 @@ agent_tools_subagents:
           status_stderr="$bundle_dir/status-check-$call_tag-$(date +%s%N).stderr"
           status_error="$bundle_dir/status-check-$call_tag-$(date +%s%N).error"
           refresh_status_code=0
+          printf '%s\n' "$refresh_seconds" \
+            > "$bundle_dir/status.refresh-seconds"
           timeout "${refresh_seconds}s" \
             gh pr checks "$pr_number" --repo "$repo" \
             > "$status_tsv" 2> "$status_stderr" || refresh_status_code=$?
@@ -2344,8 +2401,9 @@ agent_tools_subagents:
             gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 \
             > "$watch_call/watch.log" 2>&1 || watch_status=$?
         fi
-        if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-          "$watch_call/watch.log" 2>/dev/null; then
+        if [ "$watch_status" -ne 0 ] \
+          && grep -qiE 'HTTP 403|HTTP 429|rate limit exceeded' \
+            "$watch_call/watch.log" 2>/dev/null; then
           record_rate_limit "$watch_call/watch.log"
         fi
         now=$(now_epoch)
@@ -2436,19 +2494,27 @@ agent_tools_subagents:
             run_json="$bundle_dir/run.json"
             view_stderr="$bundle_dir/view.stderr"
           fi
+          run_json_stage="$run_json.next"
+          rm -f "$run_json_stage"
           gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
             --json status,conclusion,headSha,attempt,jobs,url \
-            > "$run_json" 2> "$view_stderr" || view_status=$?
+            > "$run_json_stage" 2> "$view_stderr" || view_status=$?
           if [ "$view_status" -eq 0 ]; then
+            mv "$run_json_stage" "$run_json"
+            rm -f "$bundle_dir/run.snapshot.failed"
             if [ "$run_json" != "$bundle_dir/run.json" ]; then
               cp "$run_json" "$bundle_dir/run.json"
             fi
             if [ "$view_stderr" != "$bundle_dir/view.stderr" ]; then
               cp "$view_stderr" "$bundle_dir/view.stderr"
             fi
-          elif grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-            "$view_stderr" 2>/dev/null; then
-            record_rate_limit "$view_stderr"
+          else
+            rm -f "$run_json_stage"
+            : > "$bundle_dir/run.snapshot.failed"
+            if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+              "$view_stderr" 2>/dev/null; then
+              record_rate_limit "$view_stderr"
+            fi
           fi
         fi
         ```
@@ -2589,11 +2655,19 @@ agent_tools_subagents:
         if status_gate_active; then
           live_deferred=1
         fi
+        snapshot_failed=0
+        if [ -f "$bundle_dir/run.snapshot.failed" ]; then
+          snapshot_failed=1
+          printf 'no current snapshot; failed-step log omitted\n' \
+            > "$bundle_dir/failed-log.omitted"
+        fi
         if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
           {
             printf 'failure-log retrieval deferred: '
             cat "$deferred_file" 2>/dev/null || true
           } > "$bundle_dir/failed-log.deferred"
+        elif [ "$snapshot_failed" -eq 1 ]; then
+          :
         elif [ "$run_status" = "completed" ] \
           && [ "$run_conclusion" != "success" ]; then
           gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
@@ -2642,12 +2716,15 @@ agent_tools_subagents:
         attach and reconnect notices, and reconciliation checkpoint paths;
         do not invent a run identity for a PR-level event.
       - For a stream wait, each call has a `stream-call-*` directory containing
-        `event-stream.jsonl`, `event-stream.stderr`, `event-stream.exit`, the
-        `reconcile-<n>.json`, `.tsv`, and `.status` files, and the
-        expected-checks input; `stream-latest` points at the newest call.
-        `event-stream.exit` records the stop reason, listener status, and
-        timestamp. These are separate from run and attempt evidence. A
-        PR-level suite event never supplies a run ID or attempt.
+        the expected-checks input, and `stream-latest` points at the newest
+        call. `event-stream.exit` records the stop reason, listener status, and
+        timestamp. `event-stream.jsonl`, `event-stream.stderr`, and the
+        `reconcile-<n>.json`, `.tsv`, and `.status` files are conditional:
+        they exist only when a listener started and a reconciliation ran. A
+        call paused by shared backoff writes `event-stream.exit` and
+        `stream-latest` with no listener logs, and that absence is intentional,
+        not missing evidence. These are separate from run and attempt
+        evidence. A PR-level suite event never supplies a run ID or attempt.
       - In the polling fallback, a `watch-call-*` directory exists for every
         call, and `watch-latest` points at the newest. `watch.bound` is always
         written and records the watcher exit status and the bound used.

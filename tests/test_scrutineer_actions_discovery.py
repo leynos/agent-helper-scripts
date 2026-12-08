@@ -461,11 +461,12 @@ def test_resolution_and_verification_defer_during_backoff(
     assert (tmp_path / "resolution.deferred").is_file()
 
     for run_id in (Assignment().run_id, "99999999999"):
+        (tmp_path / "verification.deferred").unlink(missing_ok=True)
         context["assignment"] = dc.replace(Assignment(), run_id=run_id)
         _execute(context, snippet_containing(VERIFICATION))
         assert context["completed"].returncode == 0, context["completed"].stderr
         assert context["double"].calls("run", "view") == []
-    assert (tmp_path / "verification.deferred").is_file()
+        assert (tmp_path / "verification.deferred").is_file()
 
 
 def test_resolution_records_a_first_rate_limit(tmp_path: Path) -> None:

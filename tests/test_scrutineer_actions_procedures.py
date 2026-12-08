@@ -303,15 +303,18 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
 def _run_procedures_twice(capture: dict[str, typ.Any], budget: int) -> None:
     """Run two bounded fallback calls so the status refresh can differ."""
     _run_procedures(capture, budget)
-    for key in (
-        "pr_checks_sequence",
-        "status_check_rollup_sequence",
-        "pr_view_head_sequence",
-        "pr_view_exit_sequence",
-    ):
+    reads = {
+        "pr_checks_sequence": len(capture["double"].calls("pr", "checks")),
+        "status_check_rollup_sequence": len(
+            capture["double"].calls("pr", "view")
+        ),
+        "pr_view_head_sequence": len(capture["double"].calls("pr", "view")),
+        "pr_view_exit_sequence": len(capture["double"].calls("pr", "view")),
+    }
+    for key, count in reads.items():
         sequence = capture["options"].get(key)
-        if sequence and len(sequence) > 1:
-            capture["options"][key] = sequence[1:]
+        if sequence:
+            capture["options"][key] = sequence[count:] or sequence[-1:]
     _run_procedures(capture, budget)
 
 
@@ -629,7 +632,15 @@ def _assert_status_read_bounded(capture: dict[str, typ.Any]) -> None:
     reconcile = typ.cast("int", capture["reconcile_timeout_seconds"])
     checkpoint = typ.cast("int", capture.get("status_checkpoint_seconds", 0))
     bound = reconcile + checkpoint + 5
+    bundle_dir = typ.cast("Path", capture["bundle_dir"])
+    recorded = int(
+        (bundle_dir / "status.refresh-seconds").read_text(encoding="utf-8")
+    )
 
+    assert recorded <= reconcile, (
+        "the status read must be bounded by the reconciliation timeout, "
+        f"but it was given {recorded}s against a {reconcile}s cap"
+    )
     assert elapsed < bound, (
         "the status refresh must be bounded by the configured reconciliation "
         f"timeout, but the procedures took {elapsed:.1f}s against a "
@@ -685,8 +696,11 @@ def _assert_post_exit_reconcile(capture: dict[str, typ.Any]) -> None:
     assert "COMPLETED" in reconciles[-1].read_text(), reconciles[-1].read_text()
     assert "SUCCESS" in reconciles[-1].read_text(), reconciles[-1].read_text()
     listener_exit = int((call_dir / "listener-exit.time").read_text())
-    assert reconciles[-1].stat().st_mtime_ns >= listener_exit, (
-        "the terminal read must follow the listener process exit"
+    terminal_start = int(
+        reconciles[-1].with_suffix(".start").read_text(encoding="utf-8")
+    )
+    assert terminal_start >= listener_exit, (
+        "the terminal read must start after the listener process exit"
     )
     double = typ.cast("GhDouble", capture["double"])
     assert double.pending_served.is_set(), (

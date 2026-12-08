@@ -235,9 +235,11 @@ bundle and identify the next observation or supervisor decision needed.
 Fallback watcher operations:
 
 ```bash
-# watch_seconds is the remaining call bound from the scrutineer procedure.
-timeout "${watch_seconds}s" gh run watch RUN_ID --repo OWNER/REPO \
-  --exit-status --interval 30
+# watch_seconds is a positive remaining bound from the scrutineer procedure.
+if [ "${watch_seconds:-0}" -gt 0 ]; then
+  timeout "${watch_seconds}s" gh run watch RUN_ID --repo OWNER/REPO \
+    --exit-status --interval 30
+fi
 gh run view RUN_ID --repo OWNER/REPO --attempt ATTEMPT --log-failed
 ```
 
