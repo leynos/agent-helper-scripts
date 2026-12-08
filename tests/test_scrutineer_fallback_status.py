@@ -816,18 +816,20 @@ def test_status_only_provider_pending_run_keeps_the_wait_open(
                 }
             ],
             "pr_checks": _STATUS_ONLY_CHECKS,
-            "check_runs": [
+            "graphql_rollup": [
                 {
+                    "__typename": "CheckRun",
                     "name": "Build",
-                    "status": "completed",
-                    "app": {"slug": "app-a"},
-                    "html_url": "https://app.example/build",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "checkSuite": {"app": {"slug": "app-a", "name": "App A"}},
                 },
                 {
+                    "__typename": "CheckRun",
                     "name": "Build",
-                    "status": "in_progress",
-                    "app": {"slug": "app-a"},
-                    "html_url": "https://app.example/build",
+                    "status": "IN_PROGRESS",
+                    "conclusion": "",
+                    "checkSuite": {"app": {"slug": "app-a", "name": "App A"}},
                 },
             ],
         },
@@ -841,3 +843,135 @@ def test_status_only_provider_pending_run_keeps_the_wait_open(
     )
 
     assert (bundle / "status-only.stop").read_text().strip() != "terminal"
+
+
+def test_status_only_provider_rate_limit_on_initial_read_holds(
+    tmp_path: Path,
+) -> None:
+    """A rate-limited initial provider read records shared backoff."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    expected = bundle / "expected-checks.txt"
+    expected.write_text("app-a::Build\n", encoding="utf-8")
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": [
+                {
+                    "__typename": "CheckRun",
+                    "name": "Build",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "workflowName": "",
+                }
+            ],
+            "pr_checks": _STATUS_ONLY_CHECKS,
+            "graphql_rollup": [
+                {
+                    "__typename": "CheckRun",
+                    "name": "Build",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "checkSuite": {"app": {"slug": "app-a", "name": "App A"}},
+                }
+            ],
+            "graphql_rate_limit_calls": (1,),
+        },
+        bundle=bundle,
+        budget=5,
+        snippets=("Status-only pull requests",),
+        bindings=(
+            "status_checkpoint_seconds=1\n"
+            f"expected_checks_file={shlex.quote(str(expected))}\n"
+        ),
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() != "terminal"
+    assert (bundle / "status-check.backoff").is_file()
+
+
+def test_status_only_provider_rate_limit_on_confirmation_holds(
+    tmp_path: Path,
+) -> None:
+    """A rate-limited confirmation read records shared backoff."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    expected = bundle / "expected-checks.txt"
+    expected.write_text("app-a::Build\n", encoding="utf-8")
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": [
+                {
+                    "__typename": "CheckRun",
+                    "name": "Build",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "workflowName": "",
+                }
+            ],
+            "pr_checks": _STATUS_ONLY_CHECKS,
+            "graphql_rollup": [
+                {
+                    "__typename": "CheckRun",
+                    "name": "Build",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "checkSuite": {"app": {"slug": "app-a", "name": "App A"}},
+                }
+            ],
+            "graphql_rate_limit_calls": (2,),
+        },
+        bundle=bundle,
+        budget=5,
+        snippets=("Status-only pull requests",),
+        bindings=(
+            "status_checkpoint_seconds=1\n"
+            f"expected_checks_file={shlex.quote(str(expected))}\n"
+        ),
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() != "terminal"
+    assert (bundle / "status-check.backoff").is_file()
+
+
+def test_status_only_provider_present_run_matches(tmp_path: Path) -> None:
+    """A completed GraphQL check run satisfies a provider expectation."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    expected = bundle / "expected-checks.txt"
+    expected.write_text("app-a::Build\n", encoding="utf-8")
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": [
+                {
+                    "__typename": "CheckRun",
+                    "name": "Build",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "workflowName": "",
+                    "detailsUrl": "https://app.example/build",
+                }
+            ],
+            "pr_checks": _STATUS_ONLY_CHECKS,
+            "graphql_rollup": [
+                {
+                    "__typename": "CheckRun",
+                    "name": "Build",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "checkSuite": {"app": {"slug": "app-a", "name": "App A"}},
+                }
+            ],
+        },
+        bundle=bundle,
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings=(
+            "status_checkpoint_seconds=1\n"
+            f"expected_checks_file={shlex.quote(str(expected))}\n"
+        ),
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "terminal"

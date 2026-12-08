@@ -38,6 +38,7 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
 FAKE_GH = """\
 #!/usr/bin/env bash
 set -u
+printf '%s\\n' "$*" >> "$FAKE_DIR/invocations.log"
 case "$1 $2" in
   "pr view")
     if printf '%s\\n' "$*" | grep -q -- '--jq .url'; then
@@ -213,42 +214,76 @@ case "$1 $2" in
     sleeper=$!
     wait "$sleeper"
     ;;
-  "api repos/"*"/check-runs?per_page=100")
-    if [ "${FAKE_PROVIDER_PENDING_DIFFERENT_URL:-0}" = 1 ]; then
-      printf '[{"total_count":2,"check_runs":[\
-{"name":"Build","status":"completed","app":{"slug":"app-a","name":"App A"},\
-"html_url":"https://app.example/build"},\
-{"name":"Build","status":"in_progress","app":{"slug":"app-a","name":"App A"},\
-"html_url":"https://pending.example/build"}]}]\\n'
-    elif [ "${FAKE_PROVIDER_PENDING_AND_COMPLETE:-0}" = 1 ]; then
-      printf '[{"total_count":2,"check_runs":[\
-{"name":"Build","status":"completed","app":{"slug":"app-a","name":"App A"},\
-"html_url":"https://app.example/build"},\
-{"name":"Build","status":"in_progress","app":{"slug":"app-a","name":"App A"},\
-"html_url":"https://app.example/build"}]}]\\n'
-    elif [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
-      printf '[{"total_count":0,"check_runs":[]}]\\n'
-    elif [ "${FAKE_PROVIDER_PENDING:-0}" = 1 ]; then
-      printf '[{"total_count":1,"check_runs":[{"name":"Build","status":"in_progress",\
-"app":{"slug":"app-a","name":"App A"},"html_url":"https://app.example/build"}]}]\\n'
-    else
-      printf '[{"total_count":1,"check_runs":[{"name":"Build","status":"completed",\
-"app":{"slug":"app-a","name":"App A"},"html_url":"https://app.example/build"}]}]\\n'
+  "api graphql")
+    graphql_count_file="$FAKE_DIR/graphql-count"
+    graphql_count=$(cat "$graphql_count_file" 2>/dev/null || echo 0)
+    graphql_count=$(( graphql_count + 1 ))
+    printf '%s' "$graphql_count" > "$graphql_count_file"
+    if [ "${FAKE_PROVIDER_RATE_LIMIT_FIRST:-0}" = 1 ]; then
+      printf 'HTTP 429: API rate limit exceeded. Retry-After: 600\\n' >&2
+      exit 1
     fi
-    ;;
-  "api repos/"*"/statuses?per_page=100")
-    if [ "${FAKE_PROVIDER_NO_TARGET:-0}" = 1 ]; then
-      printf '[[{"context":"Build","state":"success",\
-"creator":{"login":"app-a"},"created_at":"2026-01-02T00:00:00Z"}]]\\n'
+    if [ "${FAKE_PROVIDER_RATE_LIMIT_CONFIRM:-0}" = 1 ] \
+      && [ "$graphql_count" -ge 2 ]; then
+      printf 'HTTP 429: API rate limit exceeded. Retry-After: 600\\n' >&2
+      exit 1
+    fi
+    if [ "${FAKE_PROVIDER_SLOW_THEN_STALL:-0}" = 1 ]; then
+      if printf '%s\\n' "$*" | grep -q 'after=cursor-1'; then
+        sleep 30 &
+        sleeper=$!
+        trap 'kill "$sleeper" 2>/dev/null; exit 124' TERM
+        wait "$sleeper"
+      fi
+      sleep 1
+      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
+"pageInfo":{"hasNextPage":true,"endCursor":"cursor-1"},"nodes":[\
+{"__typename":"CheckRun","name":"Lint","status":"COMPLETED",\
+"conclusion":"SUCCESS",\
+"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}}\\n'
+    elif [ "${FAKE_PROVIDER_PAGINATED:-0}" = 1 ]; then
+      if printf '%s\\n' "$*" | grep -q 'after=cursor-1'; then
+        printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
+"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun",\
+"name":"Build","status":"COMPLETED","conclusion":"SUCCESS",\
+"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
+      else
+        printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
+"pageInfo":{"hasNextPage":true,"endCursor":"cursor-1"},"nodes":[\
+{"__typename":"CheckRun","name":"Lint","status":"COMPLETED",\
+"conclusion":"SUCCESS",\
+"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
+      fi
+    elif [ "${FAKE_PROVIDER_MISSING_CURSOR:-0}" = 1 ]; then
+      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
+"pageInfo":{"hasNextPage":true},"nodes":[{"__typename":"CheckRun",\
+"name":"Build","status":"IN_PROGRESS",\
+"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
     elif [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
-      printf '[[{"context":"Build","state":"success",\
-"creator":{"login":"app-b"},"created_at":"2026-01-02T00:00:00Z",\
-"target_url":"https://status.example/build"},\
-{"context":"Build","state":"success","creator":{"login":"app-a"},\
-"created_at":"2026-01-01T00:00:00Z",\
-"target_url":"https://status.example/build"}]]\\n'
+      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
+"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext",\
+"context":"Build","state":"SUCCESS","creator":{"login":"app-b"}}]}}}}}}\\n'
+    elif [ "${FAKE_PROVIDER_NO_TARGET:-0}" = 1 ]; then
+      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
+"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext",\
+"context":"Build","state":"SUCCESS","creator":{"login":"app-a"}}]}}}}}}\\n'
+    elif [ "${FAKE_PROVIDER_PENDING:-0}" = 1 ]; then
+      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
+"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun",\
+"name":"Build","status":"IN_PROGRESS",\
+"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
+    elif [ "${FAKE_PROVIDER_PENDING_AND_COMPLETE:-0}" = 1 ]; then
+      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
+"pageInfo":{"hasNextPage":false},"nodes":[\
+{"__typename":"CheckRun","name":"Build","status":"COMPLETED",\
+"checkSuite":{"app":{"slug":"app-a","name":"App A"}}},\
+{"__typename":"CheckRun","name":"Build","status":"IN_PROGRESS",\
+"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
     else
-      printf '[[]]\\n'
+      printf '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{\
+"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"CheckRun",\
+"name":"Build","status":"COMPLETED","conclusion":"SUCCESS",\
+"checkSuite":{"app":{"slug":"app-a","name":"App A"}}}]}}}}}}\\n'
     fi
     ;;
   *)
@@ -289,8 +324,12 @@ class ObserverOptions:
     provider_pending: bool = False
     provider_historical: bool = False
     provider_pending_and_complete: bool = False
+    provider_paginated: bool = False
+    provider_missing_cursor: bool = False
+    provider_rate_limit_first: bool = False
+    provider_rate_limit_confirm: bool = False
+    provider_slow_then_stall: bool = False
     provider_no_target: bool = False
-    provider_pending_different_url: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -377,11 +416,23 @@ def _environment(
             "FAKE_PROVIDER_PENDING_AND_COMPLETE": (
                 "1" if options.provider_pending_and_complete else "0"
             ),
+            "FAKE_PROVIDER_PAGINATED": (
+                "1" if options.provider_paginated else "0"
+            ),
+            "FAKE_PROVIDER_MISSING_CURSOR": (
+                "1" if options.provider_missing_cursor else "0"
+            ),
+            "FAKE_PROVIDER_RATE_LIMIT_FIRST": (
+                "1" if options.provider_rate_limit_first else "0"
+            ),
+            "FAKE_PROVIDER_RATE_LIMIT_CONFIRM": (
+                "1" if options.provider_rate_limit_confirm else "0"
+            ),
+            "FAKE_PROVIDER_SLOW_THEN_STALL": (
+                "1" if options.provider_slow_then_stall else "0"
+            ),
             "FAKE_PROVIDER_NO_TARGET": (
                 "1" if options.provider_no_target else "0"
-            ),
-            "FAKE_PROVIDER_PENDING_DIFFERENT_URL": (
-                "1" if options.provider_pending_different_url else "0"
             ),
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
@@ -433,6 +484,42 @@ def _run_observer(
             + snippet_containing("gh event listen"),
         ],
         env=_environment(tmp_path, bundle, settings),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+    )
+    return Outcome(
+        completed=completed,
+        elapsed=time.monotonic() - started,
+        bundle=bundle,
+    )
+
+
+def _run_composed(
+    tmp_path: Path,
+    needles: tuple[str, ...],
+    options: ObserverOptions,
+) -> Outcome:
+    """Run published snippets in order in one shell."""
+    bundle = options.bundle or (tmp_path / "bundle")
+    bundle.mkdir(parents=True, exist_ok=True)
+    if options.expected_checks is not None:
+        (bundle / "expected-checks.txt").write_text(
+            options.expected_checks + "\n", encoding="utf-8"
+        )
+    started = time.monotonic()
+    completed = subprocess.run(  # noqa: S603 - fixed arguments.
+        [
+            BASH,
+            "-c",
+            _preamble(options)
+            + shared_rate_limit_snippet()
+            + "\n"
+            + "\n".join(snippet_containing(needle) for needle in needles),
+        ],
+        env=_environment(tmp_path, bundle, options),
         text=True,
         capture_output=True,
         check=False,
@@ -854,7 +941,7 @@ def test_expected_provider_distinguishes_duplicate_names(
         ObserverOptions(
             notice="Listening for events.",
             expected_checks="Other::Makefile gates",
-            allowance=1,
+            allowance=3,
         ),
     )
 
@@ -869,7 +956,7 @@ def test_external_app_provider_is_distinguished(tmp_path: Path) -> None:
             notice="Listening for events.",
             external_providers=True,
             expected_checks="app-b::Build",
-            allowance=2,
+            allowance=3,
         ),
     )
 
@@ -877,7 +964,7 @@ def test_external_app_provider_is_distinguished(tmp_path: Path) -> None:
 
 
 def test_external_app_provider_matches_when_present(tmp_path: Path) -> None:
-    """A creator-qualified expectation matches the REST app identity."""
+    """A creator-qualified expectation matches the check-suite app identity."""
     outcome = _run_observer(
         tmp_path,
         ObserverOptions(
@@ -894,7 +981,7 @@ def test_external_app_provider_matches_when_present(tmp_path: Path) -> None:
 def test_pending_provider_check_does_not_satisfy_the_expectation(
     tmp_path: Path,
 ) -> None:
-    """A REST check run must be completed before it satisfies an expectation."""
+    """A check run must be completed before it satisfies an expectation."""
     outcome = _run_observer(
         tmp_path,
         ObserverOptions(
@@ -902,7 +989,7 @@ def test_pending_provider_check_does_not_satisfy_the_expectation(
             external_providers=True,
             provider_pending=True,
             expected_checks="app-a::Build",
-            allowance=2,
+            allowance=3,
         ),
     )
 
@@ -920,7 +1007,7 @@ def test_historical_status_from_another_creator_does_not_match(
             external_providers=True,
             provider_historical=True,
             expected_checks="app-a::Build",
-            allowance=2,
+            allowance=3,
         ),
     )
 
@@ -936,7 +1023,7 @@ def test_completed_and_pending_same_name_run_do_not_match(tmp_path: Path) -> Non
             external_providers=True,
             provider_pending_and_complete=True,
             expected_checks="app-a::Build",
-            allowance=2,
+            allowance=3,
         ),
     )
 
@@ -959,19 +1046,149 @@ def test_status_without_target_url_still_matches(tmp_path: Path) -> None:
     _assert_stop(tmp_path, outcome, reason="terminal")
 
 
-def test_pending_run_at_a_different_url_keeps_the_wait_open(
-    tmp_path: Path,
-) -> None:
-    """A pending same-provider run at another URL is not ignored."""
+def test_provider_rollup_follows_pagination(tmp_path: Path) -> None:
+    """The provider reader follows the rollup cursor to a terminal entry."""
     outcome = _run_observer(
         tmp_path,
         ObserverOptions(
             notice="Listening for events.",
             external_providers=True,
-            provider_pending_different_url=True,
+            provider_paginated=True,
             expected_checks="app-a::Build",
-            allowance=2,
+            allowance=10,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="terminal")
+    call = _latest_call(outcome.bundle)
+    pages = (call / "provider-pages.jsonl").read_text().splitlines()
+    assert len(pages) == 2
+    assert "COMPLETED" in (call / "provider.json").read_text()
+
+
+def test_provider_rollup_without_a_cursor_is_incomplete(
+    tmp_path: Path,
+) -> None:
+    """A truncated page with no cursor keeps the expectation open."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_missing_cursor=True,
+            expected_checks="app-a::Build",
+            allowance=3,
         ),
     )
 
     _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_preview_denial_falls_through_to_the_status_only_fallback(
+    tmp_path: Path,
+) -> None:
+    """A preview denial leaves the composed fallback runnable."""
+    outcome = _run_composed(
+        tmp_path,
+        ("gh event listen", "Status-only pull requests"),
+        ObserverOptions(
+            notice="Listening for events.",
+            preview_denied=True,
+            allowance=10,
+        ),
+    )
+
+    assert outcome.completed.returncode == 0, outcome.completed.stderr
+    assert _exit_fields(outcome.bundle)[0] == "none"
+    assert (outcome.bundle / "status-only.stop").read_text().strip() == "terminal"
+    assert not (outcome.bundle / "status-check.backoff").exists()
+    assert not (outcome.bundle / "status-check.blocked").exists()
+
+
+@pytest.mark.parametrize(
+    "needles",
+    [
+        ("gh event listen", "Status-only pull requests"),
+        ("Status-only pull requests", "gh event listen"),
+    ],
+    ids=("stream-then-status-only", "status-only-then-stream"),
+)
+def test_both_procedures_share_one_shell_in_either_order(
+    tmp_path: Path,
+    needles: tuple[str, str],
+) -> None:
+    """Both published procedures can run in sequence in one shell."""
+    outcome = _run_composed(
+        tmp_path,
+        needles,
+        ObserverOptions(notice="Listening for events.", allowance=10),
+    )
+
+    assert outcome.completed.returncode == 0, outcome.completed.stderr
+    assert _exit_fields(outcome.bundle)[0] == "terminal"
+    assert (outcome.bundle / "status-only.stop").read_text().strip() == "terminal"
+
+
+def test_provider_second_page_is_bounded_by_the_call_deadline(
+    tmp_path: Path,
+) -> None:
+    """A slow page followed by a stalled page cannot outlive the call."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_slow_then_stall=True,
+            expected_checks="app-a::Build",
+            allowance=4,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+    call = _latest_call(outcome.bundle)
+    pages = (call / "provider-pages.jsonl").read_text().splitlines()
+    assert len(pages) == 1
+    assert not (call / "provider.json").exists()
+
+
+def test_provider_rate_limit_on_initial_read_stops_with_backoff(
+    tmp_path: Path,
+) -> None:
+    """A rate-limited provider read persists shared backoff and stops."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_rate_limit_first=True,
+            expected_checks="app-a::Build",
+            allowance=5,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="observation-error")
+    assert (outcome.bundle / "status-check.backoff").is_file()
+    assert not (outcome.bundle / "status-check.blocked").exists()
+
+
+def test_provider_rate_limit_on_confirmation_stops_with_backoff(
+    tmp_path: Path,
+) -> None:
+    """A rate-limited confirmation read persists shared backoff and stops."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_rate_limit_confirm=True,
+            expected_checks="app-a::Build",
+            allowance=10,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="observation-error")
+    assert (outcome.bundle / "status-check.backoff").is_file()
+
+
+
+

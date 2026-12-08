@@ -138,8 +138,8 @@ class GhDoubleOptions:
     pr_view_base: str | None = None
     recheck_exit: int = 0
     recheck_stderr: str = ""
-    check_runs: Sequence[dict[str, object]] | None = None
-    statuses: Sequence[dict[str, object]] | None = None
+    graphql_rollup: Sequence[dict[str, object]] | None = None
+    graphql_rate_limit_calls: tuple[int, ...] = ()
     pr_view_rate_limit_after: int | None = None
     pr_view_exit_sequence: list[int] | None = None
     pr_view_omit_base_after: int | None = None
@@ -249,8 +249,11 @@ class GhDouble:
         self.pr_view_base = settings.pr_view_base
         self.recheck_exit = settings.recheck_exit
         self.recheck_stderr = settings.recheck_stderr
-        self.check_runs = settings.check_runs
-        self.statuses = settings.statuses
+        self.graphql_rollup = settings.graphql_rollup
+        self.graphql_rate_limit_calls = frozenset(
+            settings.graphql_rate_limit_calls
+        )
+        self.graphql_calls = 0
         self.pr_view_rate_limit_after = settings.pr_view_rate_limit_after
         self.pr_view_exit_sequence = settings.pr_view_exit_sequence
         self.pr_view_omit_base_after = settings.pr_view_omit_base_after
@@ -524,31 +527,38 @@ class GhDouble:
     def _handle_api(
         self, args: Sequence[str]
     ) -> tuple[str, str, int]:
-        """Answer ``gh api`` rate-limit, check-runs and statuses reads."""
+        """Answer ``gh api`` rate-limit and GraphQL rollup reads."""
         path = next(
             (arg for arg in args[1:] if not arg.startswith("-")), ""
-        )
-        commit_prefix = (
-            f"repos/{self.assignment.repo}/commits/"
-            f"{self.assignment.expected_sha}/"
         )
         if path == "rate_limit":
             self._check_flags(args, ["--jq"])
             reset = self.rate_limit_reset or 0
             return (f"{reset}\n", "", 0)
-        if path.startswith(commit_prefix + "check-runs"):
-            self._check_flags(args, ["--paginate", "--slurp"])
-            runs = self.check_runs or ()
-            return (
-                json.dumps(
-                    [{"total_count": len(runs), "check_runs": list(runs)}]
-                ),
-                "",
-                0,
-            )
-        if path.startswith(commit_prefix + "statuses"):
-            self._check_flags(args, ["--paginate", "--slurp"])
-            return (json.dumps([list(self.statuses or ())]), "", 0)
+        if path == "graphql":
+            self.graphql_calls += 1
+            if self.graphql_calls in self.graphql_rate_limit_calls:
+                return (
+                    "",
+                    "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
+                    1,
+                )
+            nodes = list(self.graphql_rollup or ())
+            payload = {
+                "data": {
+                    "repository": {
+                        "object": {
+                            "statusCheckRollup": {
+                                "contexts": {
+                                    "pageInfo": {"hasNextPage": False},
+                                    "nodes": nodes,
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return (json.dumps(payload), "", 0)
         self.violations.append(f"unexpected gh api path: {path}")
         return ("", f"unexpected gh api path: {path}\n", 2)
 

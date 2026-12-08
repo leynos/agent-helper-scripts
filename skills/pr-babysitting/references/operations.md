@@ -88,10 +88,13 @@ reads the complete `statusCheckRollup` from `gh pr view`, not the deduplicated
 `gh pr checks` view, so duplicate names from different providers and optional
 failures remain visible. If `$bundle_dir/expected-checks.txt` is non-empty,
 every named check or context must appear before the set can be terminal. A
-`workflow::name` entry also matches an app slug/name from the REST check-runs
-endpoint or a status creator login from the statuses endpoint when the rollup
-omits provider identity. Each read is bounded by `reconcile_timeout_seconds`
-and the remaining call deadline. A failed or timed-out `gh pr view` records
+`workflow::name` entry also matches a check-suite app slug/name or a status
+creator login from one bounded GraphQL query over the commit's
+`statusCheckRollup.contexts` when the rollup row omits provider identity. That
+query must be complete: an absent connection, a missing cursor, or more than
+ten pages is incomplete evidence, not a missing check, and is left for the next
+checkpoint. Each read is bounded by `reconcile_timeout_seconds` and the
+remaining call deadline. A failed or timed-out `gh pr view` records
 `observation-error`, as does a `gh pr checks` exit other than `0`, `1`, `8`, or
 `124` or a rate-limit response named on its standard error. A `124` is the
 bounded read itself, not a transport failure. A rate-limited `gh pr view` skips

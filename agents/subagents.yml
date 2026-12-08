@@ -1030,6 +1030,83 @@ agent_tools_subagents:
               > "$status_state_dir/status-check.deferred"
           fi
         }
+
+        read_provider_rollup() {
+          provider_repo=$1
+          provider_oid=$2
+          provider_deadline=$3
+          provider_state_dir=${call_dir:-$bundle_dir}
+          provider_repo_owner=${provider_repo%%/*}
+          provider_repo_name=${provider_repo#*/}
+          provider_incomplete=0
+          provider_rate_limited=0
+          provider_cursor=""
+          provider_page=0
+          provider_pages_file="$provider_state_dir/provider-pages.jsonl"
+          : > "$provider_pages_file"
+          provider_query='query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion checkSuite{app{slug name}}} ... on StatusContext{context state creator{login} targetUrl}}}}}}}}'
+          while :; do
+            provider_seconds=$(( provider_deadline - $(date +%s) ))
+            if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
+              provider_seconds=$reconcile_timeout_seconds
+            fi
+            if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
+            if [ "$provider_seconds" -le 0 ]; then
+              provider_incomplete=1
+              return 1
+            fi
+            if [ -n "$provider_cursor" ]; then
+              provider_page_json=$(timeout "${provider_seconds}s" gh api graphql \
+                -f query="$provider_query" \
+                -f owner="$provider_repo_owner" \
+                -f name="$provider_repo_name" \
+                -f oid="$provider_oid" \
+                -f after="$provider_cursor" \
+                2> "$provider_state_dir/provider-graphql.stderr") \
+                || provider_page_json=""
+            else
+              provider_page_json=$(timeout "${provider_seconds}s" gh api graphql \
+                -f query="$provider_query" \
+                -f owner="$provider_repo_owner" \
+                -f name="$provider_repo_name" \
+                -f oid="$provider_oid" \
+                2> "$provider_state_dir/provider-graphql.stderr") \
+                || provider_page_json=""
+            fi
+            if [ -z "$provider_page_json" ]; then
+              provider_incomplete=1
+              if grep -qiE 'rate limit|HTTP 403|HTTP 429' \
+                "$provider_state_dir/provider-graphql.stderr" 2>/dev/null; then
+                provider_rate_limited=1
+                provider_rate_stderr="$provider_state_dir/provider-graphql.stderr"
+              fi
+              return 1
+            fi
+            printf '%s\n' "$provider_page_json" >> "$provider_pages_file"
+            provider_page=$(( provider_page + 1 ))
+            provider_has_next=$(printf '%s' "$provider_page_json" | jq -r \
+              '.data.repository.object.statusCheckRollup.contexts.pageInfo.hasNextPage' \
+              2>/dev/null) || provider_has_next=null
+            if [ "$provider_has_next" = false ]; then
+              break
+            fi
+            provider_cursor=$(printf '%s' "$provider_page_json" | jq -r \
+              '.data.repository.object.statusCheckRollup.contexts.pageInfo.endCursor // empty' \
+              2>/dev/null) || provider_cursor=""
+            if [ -z "$provider_cursor" ] || [ "$provider_page" -ge 10 ]; then
+              provider_incomplete=1
+              return 1
+            fi
+          done
+          if ! jq -s \
+            '{nodes: [.[].data.repository.object.statusCheckRollup.contexts.nodes[]]}' \
+            "$provider_pages_file" > "$provider_state_dir/provider.json" \
+            2>/dev/null; then
+            provider_incomplete=1
+            return 1
+          fi
+          return 0
+        }
         ```
 
       - Resolve the PR URL and run the listener as a joined background child
@@ -1203,88 +1280,31 @@ agent_tools_subagents:
                 return 0
               fi
               provider_deadline=${call_deadline:-${status_only_deadline:-0}}
-              provider_seconds=$(( provider_deadline - $(date +%s) ))
-              if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
-                provider_seconds=$reconcile_timeout_seconds
-              fi
-              if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
-              if [ "$provider_seconds" -le 0 ]; then
-                provider_incomplete=1
-                return 1
-              fi
-              provider_state_dir=${call_dir:-$bundle_dir}
-              rollup_present=$(jq -r --arg n "$entry_name" '
-                [.statusCheckRollup[]
-                  | select((.name // .context) == $n)] | length' "$entry_json" \
-                2>/dev/null) || rollup_present=0
-              if [ "$rollup_present" -eq 0 ]; then
-                return 1
-              fi
-              rollup_details=$(jq -r --arg n "$entry_name" '
-                .statusCheckRollup[]
-                | select((.name // .context) == $n)
-                | (.detailsUrl // .targetUrl // "")' "$entry_json" \
-                2>/dev/null) || rollup_details=""
-              rollup_details=${rollup_details:-__no_url__}
-              check_runs_json=$(timeout "${provider_seconds}s" gh api \
-                "repos/$repo/commits/$expected_head/check-runs?per_page=100" \
-                --paginate --slurp \
-                2> "$provider_state_dir/provider-check-runs.stderr") \
-                || check_runs_json=""
-              if [ -z "$check_runs_json" ] \
-                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-                  "$provider_state_dir/provider-check-runs.stderr" 2>/dev/null; then
-                provider_rate_limited=1
-                provider_rate_stderr="$provider_state_dir/provider-check-runs.stderr"
-                return 1
-              fi
-              while IFS= read -r rollup_detail; do
-                [ -n "$rollup_detail" ] || continue
-                if printf '%s' "$check_runs_json" | jq -e \
-                  --arg w "$entry_workflow" --arg n "$entry_name" '
-                  ([.[].check_runs[]]
-                    | map(select(.name == $n
-                        and (.app.slug == $w or .app.name == $w)))) as $rows
-                  | (($rows | map(select(.status == "completed")) | length) > 0)
-                    and (($rows | map(select(.status != "completed")) | length) == 0)
-                  ' >/dev/null 2>&1; then
+              if read_provider_rollup "$repo" "$expected_head" \
+                "$provider_deadline"; then
+                if jq -e --arg w "$entry_workflow" --arg n "$entry_name" '
+                [.nodes[]] as $nodes
+                | (
+                    ([ $nodes[] | select(
+                        .__typename == "CheckRun" and .name == $n
+                        and (.checkSuite.app.slug == $w
+                          or .checkSuite.app.name == $w)
+                        and .status == "COMPLETED") ] | length) > 0
+                    or ([ $nodes[] | select(
+                        .__typename == "StatusContext" and .context == $n
+                        and .creator.login == $w
+                        and (.state == "SUCCESS" or .state == "FAILURE"
+                          or .state == "ERROR")) ] | length) > 0
+                  )
+                and (([ $nodes[] | select(
+                        .__typename == "CheckRun" and .name == $n
+                        and (.checkSuite.app.slug == $w
+                          or .checkSuite.app.name == $w)
+                        and .status != "COMPLETED") ] | length) == 0)
+                ' "$provider_state_dir/provider.json" >/dev/null 2>&1; then
                   return 0
                 fi
-              done <<< "$rollup_details"
-              provider_seconds=$(( provider_deadline - $(date +%s) ))
-              if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
-                provider_seconds=$reconcile_timeout_seconds
               fi
-              if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
-              if [ "$provider_seconds" -le 0 ]; then
-                provider_incomplete=1
-                return 1
-              fi
-              statuses_json=$(timeout "${provider_seconds}s" gh api \
-                "repos/$repo/commits/$expected_head/statuses?per_page=100" \
-                --paginate --slurp \
-                2> "$provider_state_dir/provider-statuses.stderr") \
-                || statuses_json=""
-              if [ -z "$statuses_json" ] \
-                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-                  "$provider_state_dir/provider-statuses.stderr" 2>/dev/null; then
-                provider_rate_limited=1
-                provider_rate_stderr="$provider_state_dir/provider-statuses.stderr"
-                return 1
-              fi
-              while IFS= read -r rollup_detail; do
-                [ -n "$rollup_detail" ] || continue
-                if printf '%s' "$statuses_json" | jq -e \
-                  --arg w "$entry_workflow" --arg n "$entry_name" '
-                  [.[][]]
-                  | sort_by(.created_at) | reverse
-                  | group_by(.context) | map(.[0]) | .[]
-                  | select(.context == $n and .creator.login == $w
-                      and (.state == "success" or .state == "failure"
-                        or .state == "error"))' >/dev/null 2>&1; then
-                  return 0
-                fi
-              done <<< "$rollup_details"
               return 1
               ;;
             *)
@@ -1669,88 +1689,31 @@ agent_tools_subagents:
                 return 0
               fi
               provider_deadline=${status_only_deadline:-${call_deadline:-0}}
-              provider_seconds=$(( provider_deadline - $(date +%s) ))
-              if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
-                provider_seconds=$reconcile_timeout_seconds
-              fi
-              if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
-              if [ "$provider_seconds" -le 0 ]; then
-                provider_incomplete=1
-                return 1
-              fi
-              provider_state_dir=${call_dir:-$bundle_dir}
-              rollup_present=$(jq -r --arg n "$entry_name" '
-                [.statusCheckRollup[]
-                  | select((.name // .context) == $n)] | length' "$entry_json" \
-                2>/dev/null) || rollup_present=0
-              if [ "$rollup_present" -eq 0 ]; then
-                return 1
-              fi
-              rollup_details=$(jq -r --arg n "$entry_name" '
-                .statusCheckRollup[]
-                | select((.name // .context) == $n)
-                | (.detailsUrl // .targetUrl // "")' "$entry_json" \
-                2>/dev/null) || rollup_details=""
-              rollup_details=${rollup_details:-__no_url__}
-              check_runs_json=$(timeout "${provider_seconds}s" gh api \
-                "repos/$repo/commits/$expected_head/check-runs?per_page=100" \
-                --paginate --slurp \
-                2> "$provider_state_dir/provider-check-runs.stderr") \
-                || check_runs_json=""
-              if [ -z "$check_runs_json" ] \
-                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-                  "$provider_state_dir/provider-check-runs.stderr" 2>/dev/null; then
-                provider_rate_limited=1
-                provider_rate_stderr="$provider_state_dir/provider-check-runs.stderr"
-                return 1
-              fi
-              while IFS= read -r rollup_detail; do
-                [ -n "$rollup_detail" ] || continue
-                if printf '%s' "$check_runs_json" | jq -e \
-                  --arg w "$entry_workflow" --arg n "$entry_name" '
-                  ([.[].check_runs[]]
-                    | map(select(.name == $n
-                        and (.app.slug == $w or .app.name == $w)))) as $rows
-                  | (($rows | map(select(.status == "completed")) | length) > 0)
-                    and (($rows | map(select(.status != "completed")) | length) == 0)
-                  ' >/dev/null 2>&1; then
+              if read_provider_rollup "$repo" "$expected_head" \
+                "$provider_deadline"; then
+                if jq -e --arg w "$entry_workflow" --arg n "$entry_name" '
+                [.nodes[]] as $nodes
+                | (
+                    ([ $nodes[] | select(
+                        .__typename == "CheckRun" and .name == $n
+                        and (.checkSuite.app.slug == $w
+                          or .checkSuite.app.name == $w)
+                        and .status == "COMPLETED") ] | length) > 0
+                    or ([ $nodes[] | select(
+                        .__typename == "StatusContext" and .context == $n
+                        and .creator.login == $w
+                        and (.state == "SUCCESS" or .state == "FAILURE"
+                          or .state == "ERROR")) ] | length) > 0
+                  )
+                and (([ $nodes[] | select(
+                        .__typename == "CheckRun" and .name == $n
+                        and (.checkSuite.app.slug == $w
+                          or .checkSuite.app.name == $w)
+                        and .status != "COMPLETED") ] | length) == 0)
+                ' "$provider_state_dir/provider.json" >/dev/null 2>&1; then
                   return 0
                 fi
-              done <<< "$rollup_details"
-              provider_seconds=$(( provider_deadline - $(date +%s) ))
-              if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
-                provider_seconds=$reconcile_timeout_seconds
               fi
-              if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
-              if [ "$provider_seconds" -le 0 ]; then
-                provider_incomplete=1
-                return 1
-              fi
-              statuses_json=$(timeout "${provider_seconds}s" gh api \
-                "repos/$repo/commits/$expected_head/statuses?per_page=100" \
-                --paginate --slurp \
-                2> "$provider_state_dir/provider-statuses.stderr") \
-                || statuses_json=""
-              if [ -z "$statuses_json" ] \
-                && grep -qiE 'rate limit|HTTP 403|HTTP 429' \
-                  "$provider_state_dir/provider-statuses.stderr" 2>/dev/null; then
-                provider_rate_limited=1
-                provider_rate_stderr="$provider_state_dir/provider-statuses.stderr"
-                return 1
-              fi
-              while IFS= read -r rollup_detail; do
-                [ -n "$rollup_detail" ] || continue
-                if printf '%s' "$statuses_json" | jq -e \
-                  --arg w "$entry_workflow" --arg n "$entry_name" '
-                  [.[][]]
-                  | sort_by(.created_at) | reverse
-                  | group_by(.context) | map(.[0]) | .[]
-                  | select(.context == $n and .creator.login == $w
-                      and (.state == "success" or .state == "failure"
-                        or .state == "error"))' >/dev/null 2>&1; then
-                  return 0
-                fi
-              done <<< "$rollup_details"
               return 1
               ;;
             *)
