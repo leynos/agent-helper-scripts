@@ -254,8 +254,9 @@ distinction visible when adding new bootstrap behaviour.
 - Clones or updates `HELPER_TOOLS_REPO_DIR`.
 - Installs user-level bootstrap tools.
 - Runs the selected home helpers.
-- Reapplies the shared sparse selection after the home helpers run, because
-  `install-skills` and `install-hooks` replace it.
+- Reapplies the shared sparse selection after the home helpers run. The
+  installers normally merge the selection through the shared helper, but their
+  direct fallbacks replace it when `bootstrap-common` is unavailable.
 - Exits with status 1 when `scripts/adr_serial_sweep_cli.py` is absent after
   the restore, before the Kopia snapshot step.
 - Performs Kopia repository connect, restore, and snapshot work when

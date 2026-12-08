@@ -14,8 +14,33 @@ from adr_serial_sweep_model import (
     PathEvidence,
     SerialEntry,
     SweepReport,
+    SweepWarning,
     TieBreak,
+    TieBreakReason,
 )
+
+#: Operator-facing text for each structured warning.
+_WARNING_TEXT = {
+    SweepWarning.NO_REMOTE_REFS: (
+        "no remote-tracking refs are visible; fetch the configured "
+        "remotes before relying on this result, which covers only refs "
+        "visible to this checkout and may miss unconfigured forks or "
+        "refs outside the configured refspecs"
+    ),
+    SweepWarning.SHALLOW_HISTORY: (
+        "history is shallow; introduction evidence may be incomplete "
+        "(run git fetch --unshallow before relying on the tie-break)"
+    ),
+}
+
+#: Operator-facing text for each structured tie-break reason.
+_TIE_BREAK_REASON_TEXT = {
+    TieBreakReason.SHALLOW_HISTORY: (
+        "the repository has a shallow history, so introduction "
+        "commits are incomplete; run git fetch --unshallow and "
+        "repeat the sweep"
+    ),
+}
 
 
 def format_report(report: SweepReport) -> str:
@@ -57,11 +82,14 @@ def _header_lines(report: SweepReport) -> list[str]:
     ]
 
 
-def _warning_lines(warnings: Sequence[str]) -> list[str]:
+def _warning_lines(warnings: Sequence[SweepWarning]) -> list[str]:
     """Return the warning block, or nothing when there are no warnings."""
     if not warnings:
         return []
-    return ["warnings:", *(f"  - {warning}" for warning in warnings)]
+    return [
+        "warnings:",
+        *(f"  - {_WARNING_TEXT[warning]}" for warning in warnings),
+    ]
 
 
 def _serial_lines(serials: Sequence[SerialEntry]) -> list[str]:
@@ -177,7 +205,10 @@ def _format_tie_break(tie_break: TieBreak) -> list[str]:
     if tie_break.ambiguous:
         return [
             "    tie-break: unresolved",
-            *(f"      reason: {reason}" for reason in tie_break.reasons),
+            *(
+                f"      reason: {_TIE_BREAK_REASON_TEXT.get(reason, reason)}"
+                for reason in tie_break.reasons
+            ),
             (
                 "      action: resolve the order by hand before publication; "
                 "the sweep does not renumber files"
@@ -185,7 +216,10 @@ def _format_tie_break(tie_break: TieBreak) -> list[str]:
         ]
     return [
         f"    tie-break: {tie_break.retain} is earlier",
-        *(f"      reason: {reason}" for reason in tie_break.reasons),
+        *(
+            f"      reason: {_TIE_BREAK_REASON_TEXT.get(reason, reason)}"
+            for reason in tie_break.reasons
+        ),
         f"      retain: {tie_break.retain}",
         f"      renumber: {', '.join(tie_break.renumber)}",
     ]

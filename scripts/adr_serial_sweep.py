@@ -44,7 +44,9 @@ from adr_serial_sweep_model import (
     SweepError,
     SweepReport,
     SweepStatus,
+    SweepWarning,
     TieBreak,
+    TieBreakReason,
     extract_adr_title,
     parse_adr_path,
 )
@@ -67,7 +69,9 @@ __all__ = (
     "SweepError",
     "SweepReport",
     "SweepStatus",
+    "SweepWarning",
     "TieBreak",
+    "TieBreakReason",
     "extract_adr_title",
     "format_report",
     "parse_adr_path",
@@ -185,19 +189,13 @@ def _collisions(
     return tuple(collisions), errors
 
 
-def _warnings(inventory: RefInventory, shallow: bool) -> tuple[str, ...]:
-    """Return the advisory warnings for the visible scan."""
-    warnings: list[str] = []
+def _warnings(
+    inventory: RefInventory, shallow: bool
+) -> tuple[SweepWarning, ...]:
+    """Return the structured advisory facts for the visible scan."""
+    warnings: list[SweepWarning] = []
     if inventory.remote_count == 0:
-        warnings.append(
-            "no remote-tracking refs are visible; fetch the configured "
-            "remotes before relying on this result, which covers only refs "
-            "visible to this checkout and may miss unconfigured forks or "
-            "refs outside the configured refspecs"
-        )
+        warnings.append(SweepWarning.NO_REMOTE_REFS)
     if shallow:
-        warnings.append(
-            "history is shallow; introduction evidence may be incomplete "
-            "(run git fetch --unshallow before relying on the tie-break)"
-        )
+        warnings.append(SweepWarning.SHALLOW_HISTORY)
     return tuple(warnings)

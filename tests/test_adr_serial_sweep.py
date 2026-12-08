@@ -594,9 +594,10 @@ def test_shallow_history_reports_unresolved_tie_break(tmp_path: Path) -> None:
     report = sweep.sweep(_collision_reader(tmp_path, shallow=True))
 
     assert report.shallow is True
-    assert any("shallow" in warning for warning in report.warnings)
+    assert sweep.SweepWarning.SHALLOW_HISTORY in report.warnings
     collision = report.collisions[0]
     assert collision.tie_break.ambiguous is True
+    assert sweep.TieBreakReason.SHALLOW_HISTORY in collision.tie_break.reasons
     assert report.status is sweep.SweepStatus.COLLISION
     assert "history: shallow" in sweep.format_report(report)
 

@@ -21,6 +21,7 @@ from adr_serial_sweep_model import (
     PathEvidence,
     SweepError,
     TieBreak,
+    TieBreakReason,
     extract_adr_title_or_none,
 )
 
@@ -127,11 +128,7 @@ def decide_tie_break(
         return (
             _unresolved(
                 paths,
-                (
-                    "the repository has a shallow history, so introduction "
-                    "commits are incomplete; run git fetch --unshallow and "
-                    "repeat the sweep",
-                ),
+                (TieBreakReason.SHALLOW_HISTORY,),
             ),
             (),
         )

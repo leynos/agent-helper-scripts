@@ -81,6 +81,23 @@ class SweepStatus(StrEnum):
     INCOMPLETE = "incomplete"
 
 
+class SweepWarning(StrEnum):
+    """Structured advisory facts about the visible scan."""
+
+    #: No remote-tracking refs were visible.
+    NO_REMOTE_REFS = "no-remote-refs"
+
+    #: The repository has a shallow history.
+    SHALLOW_HISTORY = "shallow-history"
+
+
+class TieBreakReason(StrEnum):
+    """Structured reasons that can affect the tie-break outcome."""
+
+    #: The tie-break cannot rely on an incomplete shallow history.
+    SHALLOW_HISTORY = "shallow-history"
+
+
 class SweepError(RuntimeError):
     """Raised when the namespace scan cannot complete."""
 
@@ -115,7 +132,7 @@ class RefInventory:
 
 @dataclass(frozen=True, slots=True)
 class CommitInfo:
-    """Identity and dates for one commit reported by ``git log``."""
+    """Identity and dates for one commit reported by the Git history query."""
 
     commit: str
     author_datetime: datetime
@@ -229,7 +246,7 @@ class SweepReport:
     inventory: RefInventory
     serials: tuple[SerialEntry, ...]
     collisions: tuple[Collision, ...]
-    warnings: tuple[str, ...]
+    warnings: tuple[SweepWarning, ...]
     errors: tuple[str, ...]
     shallow: bool
 
