@@ -1202,7 +1202,7 @@ agent_tools_subagents:
                 )' "$entry_json" >/dev/null; then
                 return 0
               fi
-              provider_deadline=${call_deadline:-${status_only_deadline:-0}}
+              provider_deadline=${status_only_deadline:-${call_deadline:-0}}
               provider_seconds=$(( provider_deadline - $(date +%s) ))
               if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
                 provider_seconds=$reconcile_timeout_seconds
@@ -1227,12 +1227,22 @@ agent_tools_subagents:
               fi
               if printf '%s' "$check_runs_json" | jq -e \
                 --arg w "$entry_workflow" --arg n "$entry_name" '
-                [.[].check_runs[]]
-                | map(select(.name == $n
-                    and (.app.slug == $w or .app.name == $w)
-                    and .status == "completed"))
-                | length > 0' >/dev/null 2>&1; then
+                ([.[].check_runs[]]
+                  | map(select(.name == $n
+                      and (.app.slug == $w or .app.name == $w)))) as $rows
+                | (($rows | map(select(.status == "completed")) | length) > 0)
+                  and (($rows | map(select(.status != "completed")) | length) == 0)
+                ' >/dev/null 2>&1; then
                 return 0
+              fi
+              provider_seconds=$(( provider_deadline - $(date +%s) ))
+              if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
+                provider_seconds=$reconcile_timeout_seconds
+              fi
+              if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
+              if [ "$provider_seconds" -le 0 ]; then
+                provider_incomplete=1
+                return 1
               fi
               statuses_json=$(timeout "${provider_seconds}s" gh api \
                 "repos/$repo/commits/$expected_head/statuses?per_page=100" \
@@ -1337,15 +1347,19 @@ agent_tools_subagents:
             || grep -q $'\tpending\t' "$latest_tsv" 2>/dev/null; then
             return 0
           fi
+          terminal_observed=0
           if all_terminal; then
-            if [ "${provider_rate_limited:-0}" -eq 1 ]; then
-              persist_rate_limit_after_read
-              stop_reason=observation-error
-              return 1
-            fi
-            if [ "${provider_incomplete:-0}" -eq 1 ]; then
-              return 0
-            fi
+            terminal_observed=1
+          fi
+          if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+            persist_rate_limit_after_read
+            stop_reason=observation-error
+            return 1
+          fi
+          if [ "${provider_incomplete:-0}" -eq 1 ]; then
+            return 0
+          fi
+          if [ "$terminal_observed" -eq 1 ]; then
             confirm_seconds=$(( call_deadline - $(date +%s) ))
             if [ "$confirm_seconds" -gt "$reconcile_timeout_seconds" ]; then
               confirm_seconds=$reconcile_timeout_seconds
@@ -1652,12 +1666,22 @@ agent_tools_subagents:
               fi
               if printf '%s' "$check_runs_json" | jq -e \
                 --arg w "$entry_workflow" --arg n "$entry_name" '
-                [.[].check_runs[]]
-                | map(select(.name == $n
-                    and (.app.slug == $w or .app.name == $w)
-                    and .status == "completed"))
-                | length > 0' >/dev/null 2>&1; then
+                ([.[].check_runs[]]
+                  | map(select(.name == $n
+                      and (.app.slug == $w or .app.name == $w)))) as $rows
+                | (($rows | map(select(.status == "completed")) | length) > 0)
+                  and (($rows | map(select(.status != "completed")) | length) == 0)
+                ' >/dev/null 2>&1; then
                 return 0
+              fi
+              provider_seconds=$(( provider_deadline - $(date +%s) ))
+              if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
+                provider_seconds=$reconcile_timeout_seconds
+              fi
+              if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
+              if [ "$provider_seconds" -le 0 ]; then
+                provider_incomplete=1
+                return 1
               fi
               statuses_json=$(timeout "${provider_seconds}s" gh api \
                 "repos/$repo/commits/$expected_head/statuses?per_page=100" \
@@ -1926,6 +1950,17 @@ agent_tools_subagents:
                         break
                       fi
                     done < "$expected_checks_file"
+                  fi
+                  if [ "$provider_rate_limited" -eq 1 ]; then
+                    record_rate_limit "$provider_rate_stderr"
+                    if [ -f "$status_blocked_file" ]; then
+                      status_only_stop=blocked
+                      break
+                    fi
+                    status_only_hold=1
+                  fi
+                  if [ "$provider_incomplete" -eq 1 ]; then
+                    status_only_hold=1
                   fi
                 fi
               fi

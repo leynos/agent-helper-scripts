@@ -205,7 +205,11 @@ case "$1 $2" in
     wait "$sleeper"
     ;;
   "api repos/"*"/check-runs?per_page=100")
-    if [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
+    if [ "${FAKE_PROVIDER_PENDING_AND_COMPLETE:-0}" = 1 ]; then
+      printf '[{"total_count":2,"check_runs":[\
+{"name":"Build","status":"completed","app":{"slug":"app-a","name":"App A"}},\
+{"name":"Build","status":"in_progress","app":{"slug":"app-a","name":"App A"}}]}]\\n'
+    elif [ "${FAKE_PROVIDER_HISTORICAL:-0}" = 1 ]; then
       printf '[{"total_count":0,"check_runs":[]}]\\n'
     elif [ "${FAKE_PROVIDER_PENDING:-0}" = 1 ]; then
       printf '[{"total_count":1,"check_runs":[{"name":"Build","status":"in_progress",\
@@ -262,6 +266,7 @@ class ObserverOptions:
     external_providers: bool = False
     provider_pending: bool = False
     provider_historical: bool = False
+    provider_pending_and_complete: bool = False
     fail: bool = False
     listen_exit: int = 0
     status_checkpoint: int = 60
@@ -344,6 +349,9 @@ def _environment(
             ),
             "FAKE_PROVIDER_HISTORICAL": (
                 "1" if options.provider_historical else "0"
+            ),
+            "FAKE_PROVIDER_PENDING_AND_COMPLETE": (
+                "1" if options.provider_pending_and_complete else "0"
             ),
             "FAKE_FAIL": "1" if options.fail else "0",
             "FAKE_LISTEN_EXIT": str(options.listen_exit),
@@ -881,6 +889,22 @@ def test_historical_status_from_another_creator_does_not_match(
             notice="Listening for events.",
             external_providers=True,
             provider_historical=True,
+            expected_checks="app-a::Build",
+            allowance=2,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_completed_and_pending_same_name_run_do_not_match(tmp_path: Path) -> None:
+    """A pending run for the same provider keeps the expectation open."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_pending_and_complete=True,
             expected_checks="app-a::Build",
             allowance=2,
         ),

@@ -792,3 +792,33 @@ def test_recheck_block_skips_the_base_read(tmp_path: Path) -> None:
 
     assert double.calls("pr", "view") == []
     assert (bundle / "failed-log.deferred").is_file()
+
+
+def test_status_only_provider_pending_run_keeps_the_wait_open(
+    tmp_path: Path,
+) -> None:
+    """The status-only path also rejects a pending same-provider run."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    expected = bundle / "expected-checks.txt"
+    expected.write_text("app-a::Build\n", encoding="utf-8")
+    _, bundle = _run_fallback(
+        tmp_path,
+        {
+            "status_check_rollup": list(TERMINAL_ROLLUP),
+            "pr_checks": _STATUS_ONLY_CHECKS,
+            "check_runs": [
+                {"name": "Build", "status": "completed", "app": {"slug": "app-a"}},
+                {"name": "Build", "status": "in_progress", "app": {"slug": "app-a"}},
+            ],
+        },
+        bundle=bundle,
+        budget=5,
+        snippets=("Status-only pull requests",),
+        bindings=(
+            "status_checkpoint_seconds=1\n"
+            f"expected_checks_file={shlex.quote(str(expected))}\n"
+        ),
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() != "terminal"
