@@ -80,6 +80,8 @@ class ObserverOptions:
     provider_rate_limit_confirm: bool = False
     provider_slow_then_stall: bool = False
     provider_extra_pending: bool = False
+    live_head_change: bool = False
+    live_read_fail: bool = False
     provider_no_target: bool = False
     fail: bool = False
     listen_exit: int = 0
@@ -194,6 +196,10 @@ def _environment(
             "FAKE_PROVIDER_EXTRA_PENDING": (
                 "1" if options.provider_extra_pending else "0"
             ),
+            "FAKE_LIVE_HEAD_CHANGE": (
+                "1" if options.live_head_change else "0"
+            ),
+            "FAKE_LIVE_READ_FAIL": "1" if options.live_read_fail else "0",
             "FAKE_PROVIDER_NO_TARGET": (
                 "1" if options.provider_no_target else "0"
             ),
@@ -1005,6 +1011,40 @@ def test_newer_provider_pending_check_keeps_the_wait_open(
     _assert_stop(tmp_path, outcome, reason="deadline")
     call = _latest_call(outcome.bundle)
     assert "IN_PROGRESS" in (call / "provider.json").read_text()
+
+
+def test_candidate_movement_during_the_final_provider_read_is_superseded(
+    tmp_path: Path,
+) -> None:
+    """A head move during the final provider read supersedes the result."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            live_head_change=True,
+            expected_checks="app-a::Build",
+            allowance=10,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="superseded")
+
+
+def test_failed_final_live_read_holds_the_wait(tmp_path: Path) -> None:
+    """A failed final live read records incomplete evidence, not terminal."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            live_read_fail=True,
+            expected_checks="app-a::Build",
+            allowance=4,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
 
 
 @pytest.mark.parametrize(

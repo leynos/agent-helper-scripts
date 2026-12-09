@@ -184,108 +184,44 @@ class FallbackOptions:
     run_base: str | None = None
 
 
-@dc.dataclass(frozen=True)
+@dc.dataclass(frozen=True, init=False)
 class GhDoubleOptions:
-    """Optional canned responses and failure settings for the doubled `gh`."""
+    """Grouped canned responses and failure settings for the doubled gh."""
 
-    pr_checks: str = PR_CHECKS_TSV
-    pr_checks_sequence: list[str] | None = None
-    pr_checks_delay: float = 0.0
-    pr_checks_exit: int = 8
-    pr_checks_stderr: str = ""
-    pr_checks_output: str | None = None
-    status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
-    status_check_rollup_sequence: list[list[dict[str, object]]] | None = None
-    pr_view_head_sequence: list[str] | None = None
-    pr_view_exit: int = 0
-    pr_view_stderr: str = ""
-    pr_view_delay: float = 0.0
-    pr_view_base: str | None = None
-    recheck_exit: int = 0
-    recheck_stderr: str = ""
-    graphql_rollup: Sequence[dict[str, object]] | None = None
-    graphql_rate_limit_calls: tuple[int, ...] = ()
-    run_base: str | None = None
-    run_base_rate_limit: bool = False
-    pr_view_rate_limit_after: int | None = None
-    pr_view_exit_sequence: list[int] | None = None
-    pr_view_omit_base_after: int | None = None
-    run_list: Sequence[dict[str, object]] | None = None
-    candidate: dict[str, object] | None = None
-    latest_attempt: str | None = None
-    watch_exit: int = 0
-    watch_delay: float = 0.0
-    watch_stderr: str = ""
-    rate_limit_reset: int | None = None
-    logs_exit: int = 0
-    event_exit: int = 0
-    event_delay: float = 0.0
-    handshake_after_pending: bool = False
-    event_notices: Sequence[str] | None = None
-    event_events: Sequence[str] | None = None
-    watcher_marker: str = "watcher-started.marker"
-    event_marker: str = "event-listener.marker"
+    stream: StreamOptions
+    rate_limit: RateLimitOptions
+    run_attempt: RunAttemptOptions
+    fallback: FallbackOptions
 
-    @property
-    def stream(self) -> StreamOptions:
-        """Return the Event Streams listener options."""
-        return StreamOptions(
-            event_exit=self.event_exit,
-            event_delay=self.event_delay,
-            handshake_after_pending=self.handshake_after_pending,
-            event_notices=self.event_notices,
-            event_events=self.event_events,
-            event_marker=self.event_marker,
+    def __init__(self, **kwargs: object) -> None:
+        """Build the grouped options from flat keyword arguments."""
+        stream_fields = {field.name for field in dc.fields(StreamOptions)}
+        rate_fields = {field.name for field in dc.fields(RateLimitOptions)}
+        run_fields = {field.name for field in dc.fields(RunAttemptOptions)}
+        fallback_fields = {field.name for field in dc.fields(FallbackOptions)}
+        stream_values: dict[str, object] = {}
+        rate_values: dict[str, object] = {}
+        run_values: dict[str, object] = {}
+        fallback_values: dict[str, object] = {}
+        for key, value in kwargs.items():
+            if key in stream_fields:
+                stream_values[key] = value
+            elif key in rate_fields:
+                rate_values[key] = value
+            elif key in run_fields:
+                run_values[key] = value
+            elif key in fallback_fields:
+                fallback_values[key] = value
+            else:
+                raise TypeError(f"unknown GhDoubleOptions field: {key}")
+        object.__setattr__(self, "stream", StreamOptions(**stream_values))
+        object.__setattr__(
+            self, "rate_limit", RateLimitOptions(**rate_values)
         )
-
-    @property
-    def rate_limit(self) -> RateLimitOptions:
-        """Return the rate-limit response options."""
-        return RateLimitOptions(
-            rate_limit_reset=self.rate_limit_reset,
-            pr_view_rate_limit_after=self.pr_view_rate_limit_after,
-            graphql_rate_limit_calls=self.graphql_rate_limit_calls,
-            run_base_rate_limit=self.run_base_rate_limit,
+        object.__setattr__(
+            self, "run_attempt", RunAttemptOptions(**run_values)
         )
-
-    @property
-    def run_attempt(self) -> RunAttemptOptions:
-        """Return the run, attempt and watcher options."""
-        return RunAttemptOptions(
-            run_list=self.run_list,
-            candidate=self.candidate,
-            latest_attempt=self.latest_attempt,
-            watch_exit=self.watch_exit,
-            watch_delay=self.watch_delay,
-            watch_stderr=self.watch_stderr,
-            watcher_marker=self.watcher_marker,
-            logs_exit=self.logs_exit,
-        )
-
-    @property
-    def fallback(self) -> FallbackOptions:
-        """Return the PR-check and rollup options."""
-        return FallbackOptions(
-            pr_checks=self.pr_checks,
-            pr_checks_sequence=self.pr_checks_sequence,
-            pr_checks_delay=self.pr_checks_delay,
-            pr_checks_exit=self.pr_checks_exit,
-            pr_checks_stderr=self.pr_checks_stderr,
-            pr_checks_output=self.pr_checks_output,
-            status_check_rollup=self.status_check_rollup,
-            status_check_rollup_sequence=self.status_check_rollup_sequence,
-            pr_view_head_sequence=self.pr_view_head_sequence,
-            pr_view_exit=self.pr_view_exit,
-            pr_view_stderr=self.pr_view_stderr,
-            pr_view_delay=self.pr_view_delay,
-            pr_view_base=self.pr_view_base,
-            pr_view_exit_sequence=self.pr_view_exit_sequence,
-            pr_view_omit_base_after=self.pr_view_omit_base_after,
-            recheck_exit=self.recheck_exit,
-            recheck_stderr=self.recheck_stderr,
-            graphql_rollup=self.graphql_rollup,
-            run_base=self.run_base,
-        )
+        object.__setattr__(self, "fallback", FallbackOptions(**fallback_values))
 
 
 class GhContractViolation(RuntimeError):

@@ -1236,6 +1236,7 @@ agent_tools_subagents:
             provider_result=incomplete
             return 1
           fi
+          provider_result=complete
           return 0
         }
 
@@ -1356,6 +1357,7 @@ agent_tools_subagents:
                 provider_result=incomplete
                 return 1
               fi
+              provider_result=complete
               return 0
               ;;
             2)
@@ -1747,6 +1749,10 @@ agent_tools_subagents:
               stop_reason=superseded
               return 1
               ;;
+            terminal)
+              stop_reason=terminal
+              return 1
+              ;;
             *)
               return 0
               ;;
@@ -1755,9 +1761,9 @@ agent_tools_subagents:
 
         checkpoint_cycle() {
           provider_result=none
-          provider_result=none
           if [ "$expected_checks_error" -ne 0 ]; then
-            stop_reason=observation-error
+            checkpoint_decision=observation-error
+            apply_checkpoint_decision checkpoint
             return 1
           fi
           gather_reconcile_evidence
@@ -1785,18 +1791,20 @@ agent_tools_subagents:
           dc_expected_head=$expected_head
           dc_expected_base=$expected_base
           decide_confirmation
-          if ! apply_checkpoint_decision confirmation; then
-            return 1
-          fi
-          if [ "$checkpoint_decision" != terminal ]; then
-            return 0
-          fi
+          case "$checkpoint_decision" in
+            observation-error | superseded)
+              apply_checkpoint_decision confirmation
+              return 1
+              ;;
+            terminal) ;;
+            *) return 0 ;;
+          esac
           if [ -s "$call_expected_checks" ]; then
             if expected_checks_need_provider "$call_expected_checks"; then
               if ! provider_snapshot "$call_dir" "${call_deadline:-0}"; then
                 if [ "$provider_result" = rate-limited ]; then
-                  persist_rate_limit_after_read
-                  stop_reason=observation-error
+                  checkpoint_decision=observation-error
+                  apply_checkpoint_decision confirmation
                   return 1
                 fi
                 return 0
@@ -1814,8 +1822,8 @@ agent_tools_subagents:
               fi
               if [ "$entry_result" -ne 0 ]; then
                 if [ "$provider_result" = rate-limited ]; then
-                  persist_rate_limit_after_read
-                  stop_reason=observation-error
+                  checkpoint_decision=observation-error
+                  apply_checkpoint_decision confirmation
                   return 1
                 fi
                 return 0
@@ -1836,7 +1844,8 @@ agent_tools_subagents:
                 "$expected_head" "$expected_base" || live_result=$?
             fi
             if [ "$live_result" -eq 1 ]; then
-              stop_reason=superseded
+              checkpoint_decision=superseded
+              apply_checkpoint_decision confirmation
               return 1
             elif [ "$live_result" -ne 0 ]; then
               if grep -qiE 'rate limit|HTTP 429' \
@@ -1847,7 +1856,8 @@ agent_tools_subagents:
               return 0
             fi
           fi
-          stop_reason=terminal
+          checkpoint_decision=terminal
+          apply_checkpoint_decision confirmation
           return 1
         }
 

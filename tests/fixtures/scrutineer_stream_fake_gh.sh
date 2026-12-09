@@ -22,6 +22,16 @@ case "$1 $2" in
       printf '%s\n' 'https://github.com/octo/example/pull/124'
       exit 0
     fi
+    if [ "${FAKE_LIVE_HEAD_CHANGE:-0}" = 1 ] \
+      && printf '%s\n' "$*" | grep -qE -- '--json headRefOid,baseRefOid( |$)'; then
+      printf '{"headRefOid":"head2","baseRefOid":"base1"}\n'
+      exit 0
+    fi
+    if [ "${FAKE_LIVE_READ_FAIL:-0}" = 1 ] \
+      && printf '%s\n' "$*" | grep -qE -- '--json headRefOid,baseRefOid( |$)'; then
+      printf 'live read failed\n' >&2
+      exit 1
+    fi
     if [ "${FAKE_VIEW_FAIL:-0}" = 1 ]; then
       printf 'pr view failed\n' >&2
       exit 1
