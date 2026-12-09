@@ -238,6 +238,7 @@ def _collision_reader(
     second_introductions: tuple[sweep.CommitInfo, ...] | None = None,
     extra_files: dict[tuple[str, str], str] | None = None,
     failing_introductions_for: str | None = None,
+    failing_ancestry_for: tuple[str, str] | None = None,
 ):
     """Build a two-path collision reader with configurable evidence."""
     first_path = "docs/adrs/adr-0084-alpha.md"
@@ -277,6 +278,7 @@ def _collision_reader(
         shallow=shallow,
         files=files,
         fail_introductions_for=failing_introductions_for,
+        fail_ancestry_for=failing_ancestry_for,
     )
 
 
@@ -332,6 +334,61 @@ def test_incomparable_histories_are_unresolved(tmp_path: Path) -> None:
     assert sweep.TieBreakReason.INCOMPARABLE_COMMITS in _reason_codes(
         collision.tie_break.reasons
     )
+
+
+def test_mutual_ancestry_is_unresolved(tmp_path: Path) -> None:
+    """Two distinct commits cannot each be the other's ancestor."""
+    first_commit = "1111111111111111111111111111111111111111"
+    second_commit = "2222222222222222222222222222222222222222"
+    reader = _collision_reader(
+        tmp_path,
+        ancestry=(
+            (first_commit, second_commit),
+            (second_commit, first_commit),
+        ),
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    assert sweep.TieBreakReason.MUTUAL_ANCESTRY in _reason_codes(
+        collision.tie_break.reasons
+    )
+    rendered = sweep.format_report(report)
+    assert (
+        "each introduction commit is an ancestor of the other" in rendered
+    )
+    assert report.status is sweep.SweepStatus.COLLISION
+
+
+def test_ancestry_lookup_failure_is_recorded_as_incomplete(
+    tmp_path: Path,
+) -> None:
+    """A failed ancestry probe is diagnosed, not treated as incomparable."""
+    first_commit = "1111111111111111111111111111111111111111"
+    second_commit = "2222222222222222222222222222222222222222"
+    reader = _collision_reader(
+        tmp_path,
+        failing_ancestry_for=(first_commit, second_commit),
+    )
+    report = sweep.sweep(reader)
+
+    collision = report.collisions[0]
+    assert collision.tie_break.ambiguous is True
+    assert collision.tie_break.retain is None
+    assert sweep.TieBreakReason.COMPARISON_ERROR in _reason_codes(
+        collision.tie_break.reasons
+    )
+    failure = (
+        "git merge-base --is-ancestor "
+        f"{first_commit} {second_commit} failed with status 128"
+    )
+    assert failure in report.errors
+    assert report.status is sweep.SweepStatus.INCOMPLETE
+    rendered = sweep.format_report(report)
+    assert "cannot compare introduction commits" in rendered
+    assert failure in rendered
 
 
 def test_equal_author_dates_do_not_decide_incomparable_histories(

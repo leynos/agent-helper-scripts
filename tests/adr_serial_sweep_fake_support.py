@@ -42,6 +42,7 @@ class FakeReader:
         files: Mapping[tuple[str, str], str] | None = None,
         detached_head: str | None = None,
         fail_introductions_for: str | None = None,
+        fail_ancestry_for: tuple[str, str] | None = None,
     ) -> None:
         """Store the fake repository's refs, trees, and evidence.
 
@@ -69,6 +70,9 @@ class FakeReader:
         fail_introductions_for
             Path whose `introductions` lookup raises an injected
             `sweep.SweepError`, distinct from an unconfigured lookup.
+        fail_ancestry_for
+            ``(ancestor, descendant)`` pair whose `is_ancestor` lookup
+            raises an injected `sweep.SweepError`.
         """
         self._root = root
         self._tips = tuple(
@@ -86,6 +90,7 @@ class FakeReader:
         self._files = dict(files or {})
         self._detached_head = detached_head
         self._fail_introductions_for = fail_introductions_for
+        self._fail_ancestry_for = fail_ancestry_for
 
     @property
     def root(self) -> str:
@@ -185,7 +190,17 @@ class FakeReader:
         -------
         bool
             ``True`` when the pair was configured as ancestry.
+
+        Raises
+        ------
+        sweep.SweepError
+            When the pair was named by ``fail_ancestry_for``.
         """
+        if self._fail_ancestry_for == (ancestor, descendant):
+            raise sweep.SweepError(
+                "git merge-base --is-ancestor "
+                f"{ancestor} {descendant} failed with status 128"
+            )
         return (ancestor, descendant) in self._ancestry
 
     def is_shallow(self) -> bool:
@@ -268,6 +283,7 @@ def make_fake_reader(
     files: Mapping[tuple[str, str], str] | None = None,
     detached_head: str | None = None,
     fail_introductions_for: str | None = None,
+    fail_ancestry_for: tuple[str, str] | None = None,
 ) -> FakeReader:
     """Build a `FakeReader` from simple mappings.
 
@@ -291,6 +307,9 @@ def make_fake_reader(
         Detached ``HEAD`` commit, or ``None``.
     fail_introductions_for
         Path whose introduction lookup raises an injected error.
+    fail_ancestry_for
+        ``(ancestor, descendant)`` pair whose ancestry lookup raises an
+        injected error.
 
     Returns
     -------
@@ -307,4 +326,5 @@ def make_fake_reader(
         files=files,
         detached_head=detached_head,
         fail_introductions_for=fail_introductions_for,
+        fail_ancestry_for=fail_ancestry_for,
     )

@@ -38,6 +38,7 @@ from adr_serial_sweep_test_support import (
     write_adr,
 )
 
+import adr_serial_sweep_cli
 import adr_serial_sweep_git
 import adr_serial_sweep_parse
 
@@ -326,6 +327,81 @@ def test_a_failed_git_command_is_an_error_not_a_clean_scan(
     assert "highest visible serial" not in result.stdout
 
 
+class _AncestryFailingRunner:
+    """Delegate Git reads to the real runner but fail every ancestry probe."""
+
+    def __init__(self) -> None:
+        """Build the real runner used for every other Git command."""
+        self._real = adr_serial_sweep_git.GitCommandRunner()
+
+    def run(
+        self,
+        cwd: Path,
+        *args: str,
+        allow_failure: bool = False,
+    ) -> CommandResult:
+        """Return a fatal merge-base result; delegate every other command.
+
+        Parameters
+        ----------
+        cwd
+            Repository root the command runs in.
+        *args
+            Git arguments.
+        allow_failure
+            Whether the real runner may return a non-zero exit code.
+
+        Returns
+        -------
+        CommandResult
+            A fatal result for ``merge-base --is-ancestor``, otherwise the
+            real command result.
+        """
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            return CommandResult(
+                program=GIT,
+                argv=("git", *args),
+                exit_code=128,
+                pid=0,
+                stdout="",
+                stderr="fatal: injected ancestry failure",
+            )
+        return self._real.run(cwd, *args, allow_failure=allow_failure)
+
+
+def test_a_failed_ancestry_probe_exits_with_the_error_status(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A fatal merge-base makes the collision scan incomplete, not clean."""
+    repository = init_repository(tmp_path / "repo")
+    commit_adr(
+        repository,
+        "docs/adrs/adr-0084-alpha.md",
+        "Alpha",
+        author_date="2026-11-20T00:00:00+00:00",
+    )
+    git(repository, "switch", "--quiet", "--create", "beta", "main~1")
+    commit_adr(
+        repository,
+        "docs/adrs/adr-0084-beta.md",
+        "Beta",
+        author_date="2026-11-24T00:00:00+00:00",
+    )
+    switch(repository, "main")
+    reader = adr_serial_sweep_git.CuprumGitReader(
+        repository, runner=_AncestryFailingRunner()
+    )
+
+    status = adr_serial_sweep_cli.execute(
+        repository, reader_factory=lambda _path: reader
+    )
+
+    captured = capsys.readouterr()
+    assert status == adr_serial_sweep_cli.EXIT_ERROR
+    assert "cannot compare introduction commits" in captured.out
+    assert "injected ancestry failure" in captured.out
+
+
 def test_a_shallow_clone_reports_incomplete_evidence(tmp_path: Path) -> None:
     """A shallow clone still inventories serials but cannot resolve the order."""
     source = init_repository(tmp_path / "source")
@@ -362,7 +438,11 @@ def test_a_shallow_clone_reports_incomplete_evidence(tmp_path: Path) -> None:
     assert result.returncode == 1, (result.stdout, result.stderr)
     assert "history: shallow" in result.stdout
     assert "tie-break: unresolved" in result.stdout
-    assert "git fetch --unshallow" in result.stdout
+    warnings_section, collision_section = result.stdout.split(
+        "\ncollisions:\n", 1
+    )
+    assert "git fetch --unshallow" in warnings_section
+    assert "git fetch --unshallow" in collision_section
 
 
 def _git_supports_no_lazy_fetch() -> bool:
