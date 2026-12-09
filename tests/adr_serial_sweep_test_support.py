@@ -515,6 +515,9 @@ def run_launcher(
     process_env["HELPER_TOOLS_REPO_DIR"] = str(helper_repository)
     if environment:
         process_env.update(environment)
+    # The launcher is a Bash script, so an inherited BASH_ENV would run a
+    # developer's startup file before the launcher body and could change PATH.
+    process_env.pop("BASH_ENV", None)
     return subprocess.run(  # noqa: S603 - fixed launcher path, no shell.
         [str(launcher), "--repository", "."],
         cwd=consumer,

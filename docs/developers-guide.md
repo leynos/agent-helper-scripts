@@ -2567,8 +2567,10 @@ Rust example's resolvable shape rather than only its marker.
 
 ## ADR serial namespace sweep
 
-`adr-serial-sweep` reports the ADR serial namespace visible from every fetched
-ref. It is delivered by these files:
+`adr-serial-sweep` reports the ADR serial namespace visible from the local
+branches, remote-tracking refs, and detached `HEAD` of a checkout. It does not
+scan every fetched ref: a branch stored under a custom refspec destination is
+omitted. It is delivered by these files:
 
 - `adr-serial-sweep` is the launcher symlinked into
   `${HOME}/.local/bin/adr-serial-sweep`.
@@ -2586,15 +2588,17 @@ ref. It is delivered by these files:
 
 `bootstrap-common` owns `HELPER_TOOLS_SPARSE_PATHS` and adds the launcher, all
 seven modules, and the `bootstrap-adapters` shell file it sources to it.
-`install-skills` and `install-hooks` source that file and merge the shared
-selection with their own paths through `apply_helper_sparse_paths_with_extra`,
-which applies the same Git-version and cone-mode handling as the bootstrap, so
-neither removes the sweep modules. `get-python-tooling` calls
-`install_helper_symlink adr-serial-sweep`. The symlink keeps the installed
-command bound to the checkout the bootstrap used; the launcher resolves its own
-real path, so a later shell does not need `HELPER_TOOLS_REPO_DIR`. The CLI runs
-with `uv run --script`, so a consumer repository never needs a copy of the
-implementation.
+`install-skills` and `install-hooks` source `bootstrap-common`, which itself
+sources `bootstrap-adapters`, and merge the shared selection with their own
+paths through `apply_helper_sparse_paths_with_extra`, which applies the same
+Git-version and cone-mode handling as the bootstrap, so neither removes the
+sweep modules. `get-python-tooling` calls
+`install_helper_symlink adr-serial-sweep`. When `HELPER_TOOLS_REPO_DIR` is
+unset, the symlink keeps the installed command bound to the checkout the
+bootstrap used, because the launcher resolves its own real path. A later shell
+therefore does not need `HELPER_TOOLS_REPO_DIR`, and setting the variable
+overrides that binding. The CLI runs with `uv run --script`, so a consumer
+repository never needs a copy of the implementation.
 
 The modules follow the scripting standards: Python 3.14, Cyclopts parameters,
 cuprum for every Git process, and `pathlib` for filesystem paths. `sweep()`
@@ -2617,8 +2621,9 @@ checkout.
 The exit statuses are `0` for a clean visible scan, `1` for a collision, and
 `2` for an incomplete scan. Evidence failures are recorded in the report and
 force status `2`, so a clean result is never reported after a Git command
-fails. A shallow clone still inventories committed trees, but introduction
-evidence is reported as unresolved rather than guessed.
+fails. A shallow clone still inventories committed trees and reports any
+introduction commit it can see, but the tie-break is reported as unresolved
+rather than guessed because the history is incomplete.
 
 The tests are:
 

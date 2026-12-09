@@ -9,6 +9,7 @@ The tests exercise canonical path parsing and title extraction from
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 
@@ -18,8 +19,29 @@ from adr_serial_sweep_fake_support import (
     make_fake_reader,
     sweep,
 )
+from adr_serial_sweep_model import TieBreakReasonDetail
 
-def _reason_codes(reasons: tuple) -> tuple:
+
+class SameCommitCase(Protocol):
+    """Builder returned by the same-commit fixture."""
+
+    def __call__(
+        self,
+        first_heading: str,
+        second_heading: str,
+        *,
+        first_name: str = ...,
+        second_name: str = ...,
+        omit_first_file: bool = ...,
+        omit_second_file: bool = ...,
+    ) -> tuple[FakeReader, str, str]:
+        """Build a reader and the two canonical ADR paths."""
+        ...
+
+
+def _reason_codes(
+    reasons: tuple[TieBreakReasonDetail, ...],
+) -> tuple[sweep.TieBreakReason, ...]:
     """Return the structured codes carried by a tie-break result."""
     return tuple(reason.code for reason in reasons)
 
@@ -41,6 +63,7 @@ NON_CANONICAL_PATHS = (
     "docs/adrs/subdirectory/adr-0001-example.md",
     "docs/adrs/notes.md",
     "docs/adrs/adr-0001-example.md.bak",
+    "docs/adrs/adr-0001-example.md\n",
 )
 
 
@@ -65,41 +88,6 @@ def test_non_canonical_paths_are_ignored(path: str) -> None:
     assert sweep.parse_adr_path(path) is None, path
 
 
-def test_a_trailing_newline_is_not_a_canonical_path() -> None:
-    """A newline after the canonical filename is rejected, not parsed."""
-    assert sweep.parse_adr_path("docs/adrs/adr-0001-example.md\n") is None
-
-
-def test_a_title_strips_edge_markdown_emphasis() -> None:
-    """Edge emphasis and code markers are removed before title comparison."""
-    assert (
-        sweep.extract_adr_title("# ADR 0084: **Zulu**\n", fallback="slug")
-        == "Zulu"
-    )
-    assert (
-        sweep.extract_adr_title("# ADR 0084: `Alpha`\n", fallback="slug")
-        == "Alpha"
-    )
-
-
-def test_an_adr_prefix_with_an_empty_title_has_no_title() -> None:
-    """A recognized ADR prefix with nothing after it is not a title."""
-    assert (
-        sweep.extract_adr_title("# ADR 0084:\n", fallback="slug") == "slug"
-    )
-
-
-def test_an_emphasized_adr_prefix_is_recognized() -> None:
-    """Heading-edge emphasis is removed before the ADR prefix is matched."""
-    assert (
-        sweep.extract_adr_title(
-            "# **Architectural decision record (ADR) 0084: Zulu**\n",
-            fallback="slug",
-        )
-        == "Zulu"
-    )
-
-
 @pytest.mark.parametrize(
     ("heading", "expected"),
     (
@@ -111,6 +99,8 @@ def test_an_emphasized_adr_prefix_is_recognized() -> None:
             "Zulu",
         ),
         ("# **ADR 0084:** **Zulu**", "Zulu"),
+        ("# ADR 0084: **Zulu**", "Zulu"),
+        ("# ADR 0084: `Alpha`", "Alpha"),
         ("# ADR 0084: **Zulu** and more", "Zulu and more"),
         ("# ADR 0084: Zulu **Beta**", "Zulu Beta"),
         ("# ADR 0084: `code` and **bold**", "code and bold"),
@@ -119,21 +109,20 @@ def test_an_emphasized_adr_prefix_is_recognized() -> None:
         ("# `ADR 0084: Zulu`", "Zulu"),
         ("# **`ADR 0084:`** Zulu", "Zulu"),
         ("# ADR 0084: snake_case_title", "snake_case_title"),
+        (
+            "# **Architectural decision record (ADR) 0084: Zulu**",
+            "Zulu",
+        ),
+        ("# ADR 0084:", "fallback"),
+        ("# ADR 0084: ###", "fallback"),
     ),
 )
-def test_closing_hashes_and_independent_emphasis_do_not_affect_titles(
+def test_headings_expose_a_title_or_fall_back(
     heading: str, expected: str
 ) -> None:
-    """Markdown closing hashes and prefix/title emphasis are removed."""
+    """Markdown decoration is removed and an absent title uses the fallback."""
     assert (
         sweep.extract_adr_title(heading + "\n", fallback="fallback") == expected
-    )
-
-
-def test_a_closing_hash_sequence_leaves_an_empty_title() -> None:
-    """A recognized ADR prefix followed only by closing hashes has no title."""
-    assert (
-        sweep.extract_adr_title("# ADR 0084: ###\n", fallback="slug") == "slug"
     )
 
 
@@ -239,7 +228,7 @@ def _collision_reader(
     extra_files: dict[tuple[str, str], str] | None = None,
     failing_introductions_for: str | None = None,
     failing_ancestry_for: tuple[str, str] | None = None,
-):
+) -> FakeReader:
     """Build a two-path collision reader with configurable evidence."""
     first_path = "docs/adrs/adr-0084-alpha.md"
     second_path = "docs/adrs/adr-0084-beta.md"
@@ -414,7 +403,7 @@ def test_equal_author_dates_do_not_decide_incomparable_histories(
 
 
 @pytest.fixture
-def same_commit_case(tmp_path: Path):
+def same_commit_case(tmp_path: Path) -> SameCommitCase:
     """Return a builder for a two-path same-commit collision."""
 
     def build(
@@ -536,7 +525,7 @@ def same_commit_case(tmp_path: Path):
     ),
 )
 def test_same_commit_titles_order(
-    same_commit_case,
+    same_commit_case: SameCommitCase,
     first_name: str,
     first_heading: str,
     second_name: str,
@@ -559,9 +548,21 @@ def test_same_commit_titles_order(
     else:
         assert collision.tie_break.retain == first_path
         assert collision.tie_break.renumber == (second_path,)
+    order_reason = next(
+        reason
+        for reason in collision.tie_break.reasons
+        if reason.code is sweep.TieBreakReason.SAME_COMMIT_TITLE_ORDER
+    )
+    assert (
+        f"both paths were introduced in {order_reason.commits[0]}; "
+        f"title {order_reason.titles[0]!r} sorts before "
+        f"{order_reason.titles[1]!r}"
+    ) in sweep.format_report(report)
 
 
-def test_same_commit_empty_title_is_ambiguous(same_commit_case) -> None:
+def test_same_commit_empty_title_is_ambiguous(
+    same_commit_case: SameCommitCase,
+) -> None:
     """An ADR prefix with an empty title cannot win a same-commit tie-break."""
     reader, _first_path, _second_path = same_commit_case(
         "# ADR 0084:", "# ADR 0084: Beta"
@@ -575,7 +576,7 @@ def test_same_commit_empty_title_is_ambiguous(same_commit_case) -> None:
 
 
 def test_same_commit_closing_hashes_leave_the_tie_unresolved(
-    same_commit_case,
+    same_commit_case: SameCommitCase,
 ) -> None:
     """A closing hash sequence does not make one identical title sort first."""
     reader, _first_path, _second_path = same_commit_case(
@@ -588,7 +589,9 @@ def test_same_commit_closing_hashes_leave_the_tie_unresolved(
     assert collision.tie_break.retain is None
 
 
-def test_same_commit_missing_heading_is_ambiguous(same_commit_case) -> None:
+def test_same_commit_missing_heading_is_ambiguous(
+    same_commit_case: SameCommitCase,
+) -> None:
     """One path without a level-one heading cannot win a title tie-break."""
     reader, _first_path, _second_path = same_commit_case(
         "# ADR 0084: Alpha", "No heading."
@@ -602,9 +605,15 @@ def test_same_commit_missing_heading_is_ambiguous(same_commit_case) -> None:
         collision.tie_break.reasons
     )
     assert report.status is sweep.SweepStatus.COLLISION
+    assert (
+        "one or both paths have no level-one title heading; "
+        "the title tie-break cannot order them"
+    ) in sweep.format_report(report)
 
 
-def test_same_commit_equal_titles_are_ambiguous(same_commit_case) -> None:
+def test_same_commit_equal_titles_are_ambiguous(
+    same_commit_case: SameCommitCase,
+) -> None:
     """Equal same-commit titles cannot be ordered by the title tie-break."""
     reader, _first_path, _second_path = same_commit_case(
         "# ADR 0084: Same title", "# ADR 0084: Same title"
@@ -618,6 +627,16 @@ def test_same_commit_equal_titles_are_ambiguous(same_commit_case) -> None:
         collision.tie_break.reasons
     )
     assert report.status is sweep.SweepStatus.COLLISION
+    duplicate_reason = next(
+        reason
+        for reason in collision.tie_break.reasons
+        if reason.code is sweep.TieBreakReason.SAME_COMMIT_TITLE_DUPLICATE
+    )
+    assert (
+        f"both paths were introduced in {duplicate_reason.commits[0]} "
+        f"with the same title {duplicate_reason.titles[0]!r}; the title "
+        "tie-break cannot order them"
+    ) in sweep.format_report(report)
 
 
 @pytest.mark.parametrize(
@@ -629,7 +648,7 @@ def test_same_commit_equal_titles_are_ambiguous(same_commit_case) -> None:
     ids=("first-path", "second-path"),
 )
 def test_same_commit_title_read_failure_names_the_failing_path(
-    same_commit_case,
+    same_commit_case: SameCommitCase,
     omit_first: bool,
     omit_second: bool,
     failing_index: int,
@@ -664,15 +683,20 @@ def test_same_commit_title_read_failure_names_the_failing_path(
         line for line in rendered.splitlines() if "title: unavailable" in line
     )
     assert failing_path in title_line
+    assert (
+        f"cannot read the title of {failing_path}: "
+        f"{errors[0].failure.detail}"
+    ) in rendered
 
 
 def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:
     """Three claimants require the maintainers to choose the retained document."""
-    paths = (
-        "docs/adrs/adr-0084-alpha.md",
-        "docs/adrs/adr-0084-beta.md",
-        "docs/adrs/adr-0084-gamma.md",
+    titled_paths = (
+        ("docs/adrs/adr-0084-alpha.md", "Alpha"),
+        ("docs/adrs/adr-0084-beta.md", "Beta"),
+        ("docs/adrs/adr-0084-gamma.md", "Gamma"),
     )
+    paths = tuple(path for path, _title in titled_paths)
     commit = "3333333333333333333333333333333333333333"
     intro = commit_info(commit, "2026-11-20T00:00:00+00:00")
     reader = make_fake_reader(
@@ -681,7 +705,8 @@ def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:
         trees={commit: paths},
         introductions={(commit, path): (intro,) for path in paths},
         files={
-            (commit, path): f"# ADR 0084: {path[-9:-3]}\n" for path in paths
+            (commit, path): f"# ADR 0084: {title}\n"
+            for path, title in titled_paths
         },
     )
     report = sweep.sweep(reader)
@@ -693,6 +718,10 @@ def test_three_or_more_paths_are_unresolved(tmp_path: Path) -> None:
         sweep.TieBreakReason.MAINTAINER_CHOICE
         in _reason_codes(collision.tie_break.reasons)
     )
+    assert (
+        "three or more ADR paths share this serial; the naming "
+        "convention requires maintainers to choose the retained document"
+    ) in sweep.format_report(report)
 
 
 def test_three_paths_with_an_indeterminate_claimant_explain_both_reasons(

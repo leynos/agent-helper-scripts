@@ -675,6 +675,7 @@ def test_a_symlinked_launcher_resolves_its_checkout_without_the_environment(
     launcher.symlink_to(REPOSITORY_ROOT / "adr-serial-sweep")
     environment = isolated_git_environment()
     environment.pop("HELPER_TOOLS_REPO_DIR", None)
+    environment.pop("BASH_ENV", None)
 
     result = subprocess.run(  # noqa: S603 - fixed launcher path, no shell.
         [str(launcher), "--repository", "."],
