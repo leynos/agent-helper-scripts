@@ -225,8 +225,9 @@ the candidate after an event before attributing any outcome to a run or attempt.
 ```text
 Observe hosted CI for <repository/PR>, published head <SHA>, base <SHA>, with
 observation budget <DURATION>. Use the PR CI wait procedure above: prefer the
-Event Streams path when eligible and use bounded gh run watch polling
-otherwise. Identify every relevant run/check, event, tested commit, and attempt;
+Event Streams path when eligible and use the bounded polling fallback
+otherwise. The fallback watches Actions runs with `gh run watch` and reads
+commit statuses directly when no Actions run exists. Identify every relevant run/check, event, tested commit, and attempt;
 retrieve failing-step logs. Do not mutate the repository, rerun/cancel CI, post
 comments, request reviews, or merge.
 

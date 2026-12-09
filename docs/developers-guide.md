@@ -1387,18 +1387,19 @@ instead of repeating the backoff and block file checks. `record_rate_limit` and
 its bounded recovery step are the only writers of `status-check.backoff` and
 `status-check.blocked`; the other snippets record only scheduling and evidence
 files such as `status-check.due`, `status.refresh`, `run-list.failed`, and
-`verification.incomplete`. A failed read is `observation-error`, and a changed
-head or base is `superseded`, not a check verdict. Each call writes to its own
-`stream-call-*` directory and points `stream-latest` at it, so bounded retries
-preserve earlier evidence. A runtime that cannot run the joined observer loop
-does not qualify for the stream path. `gh run watch` is the bounded fallback
-for standalone Actions runs, exact-commit or post-merge jobs, older CLIs,
-non-github.com hosts, accounts without preview access, runtimes without the
-joined observer loop, and required commit statuses, which check-suite events do
-not cover. `gh run watch` does not support fine-grained PAT authentication, and
-the agent must never broaden permissions or change authentication to make
-watching work. A missing `gh` or `jq` is classified `infrastructure-error`
-rather than reported as a successful observation.
+`verification.incomplete`. A failed PR read is `observation-error`; an
+incomplete provider page holds the checkpoint open rather than becoming a
+verdict, and a changed head or base is `superseded`, not a check verdict. Each
+call writes to its own `stream-call-*` directory and points `stream-latest` at
+it, so bounded retries preserve earlier evidence. A runtime that cannot run the
+joined observer loop does not qualify for the stream path. `gh run watch` is
+the bounded fallback for standalone Actions runs, exact-commit or post-merge
+jobs, older CLIs, non-github.com hosts, accounts without preview access,
+runtimes without the joined observer loop, and required commit statuses, which
+check-suite events do not cover. `gh run watch` does not support fine-grained
+PAT authentication, and the agent must never broaden permissions or change
+authentication to make watching work. A missing `gh` or `jq` is classified
+`infrastructure-error` rather than reported as a successful observation.
 
 The stream reports that one check suite completed; it does not report that
 every check passed, and GitHub sends no "all checks completed" event. The

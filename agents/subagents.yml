@@ -1486,19 +1486,24 @@ agent_tools_subagents:
             pr_url=""
           else
             url_timeout=$(( call_deadline - $(now_epoch) ))
-            if [ "$url_timeout" -gt 30 ]; then url_timeout=30; fi
-            pr_url_status=0
-            pr_url=$(timeout "${url_timeout}s" \
-              gh pr view "$pr_number" --repo "$repo" --json url --jq .url \
-              2> "$bundle_dir/stream-url.stderr") \
-              || pr_url_status=$?
-            if [ "$pr_url_status" -ne 0 ]; then
-              if grep -qiE 'rate limit|HTTP 429' \
-                "$bundle_dir/stream-url.stderr" 2>/dev/null; then
-                record_rate_limit "$bundle_dir/stream-url.stderr" graphql
-                stream_paused=1
-              fi
+            if [ "$url_timeout" -le 0 ]; then
+              stream_paused=1
               pr_url=""
+            else
+              if [ "$url_timeout" -gt 30 ]; then url_timeout=30; fi
+              pr_url_status=0
+              pr_url=$(timeout "${url_timeout}s" \
+                gh pr view "$pr_number" --repo "$repo" --json url --jq .url \
+                2> "$bundle_dir/stream-url.stderr") \
+                || pr_url_status=$?
+              if [ "$pr_url_status" -ne 0 ]; then
+                if grep -qiE 'rate limit|HTTP 429' \
+                  "$bundle_dir/stream-url.stderr" 2>/dev/null; then
+                  record_rate_limit "$bundle_dir/stream-url.stderr" graphql
+                  stream_paused=1
+                fi
+                pr_url=""
+              fi
             fi
           fi
         else
@@ -1852,6 +1857,9 @@ agent_tools_subagents:
                 "$call_dir/confirm-live.stderr" 2>/dev/null; then
                 record_rate_limit "$call_dir/confirm-live.stderr" graphql \
                   "${call_deadline:-0}"
+                checkpoint_decision=observation-error
+                apply_checkpoint_decision confirmation
+                return 1
               fi
               return 0
             fi
@@ -2615,8 +2623,7 @@ agent_tools_subagents:
                 > "$bundle_dir/attempt.superseded"
             fi
           fi
-          if [ "$candidate_state" = pr-head-synthetic-merge ] \
-            && [ -n "${pr_number:-}" ]; then
+          if [ -n "${pr_number:-}" ]; then
             run_base_host=${GH_HOST:-github.com}
             run_base_repo=$repo
             case "$repo" in
@@ -2765,6 +2772,10 @@ agent_tools_subagents:
             1) printf 'deferred\n' > "$watch_call/status.refresh" ;;
             *) printf 'ok\n' > "$watch_call/status.refresh" ;;
           esac
+          if [ "$refresh_status_result" -eq 0 ]; then
+            last_status=$(cat "$status_last_file" 2>/dev/null \
+              || echo "$last_status")
+          fi
         fi
         write_deferral() {
           if status_gate_active; then
@@ -2811,7 +2822,7 @@ agent_tools_subagents:
             > "$watch_call/watch.log" 2>&1 || watch_status=$?
         fi
         if [ "$watch_status" -ne 0 ] \
-          && grep -qiE 'HTTP 429|rate limit exceeded' \
+          && grep -qiE 'HTTP 429|rate limit' \
             "$watch_call/watch.log" 2>/dev/null; then
           record_rate_limit "$watch_call/watch.log"
         fi
@@ -2827,6 +2838,10 @@ agent_tools_subagents:
             1) printf 'deferred\n' > "$watch_call/status.refresh" ;;
             *) printf 'ok\n' > "$watch_call/status.refresh" ;;
           esac
+          if [ "$refresh_status_result" -eq 0 ]; then
+            last_status=$(cat "$status_last_file" 2>/dev/null \
+              || echo "$last_status")
+          fi
         fi
         write_deferral
         printf '%s %s\n' "$watch_status" "$watch_seconds" \
