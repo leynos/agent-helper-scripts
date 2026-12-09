@@ -2569,8 +2569,8 @@ Rust example's resolvable shape rather than only its marker.
 
 `adr-serial-sweep` reports the ADR serial namespace visible from the local
 branches, remote-tracking refs, and detached `HEAD` of a checkout. It does not
-scan every fetched ref: a branch stored under a custom refspec destination is
-omitted. It is delivered by these files:
+scan every fetched ref: a branch whose refspec destination is outside
+`refs/heads` and `refs/remotes` is omitted. It is delivered by these files:
 
 - `adr-serial-sweep` is the launcher symlinked into
   `${HOME}/.local/bin/adr-serial-sweep`.
