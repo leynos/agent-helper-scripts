@@ -46,10 +46,10 @@ import typing as typ
 from collections.abc import Sequence
 from pathlib import Path
 
-T = typ.TypeVar("T")
-
 from cmd_mox.ipc import Invocation
 from subagent_manifest import load_subagent_entry
+
+T = typ.TypeVar("T")
 
 if typ.TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -124,6 +124,67 @@ PENDING_ROLLUP: tuple[dict[str, object], ...] = (
 
 
 @dc.dataclass(frozen=True)
+class StreamOptions:
+    """Canned Event Streams listener behaviour."""
+
+    event_exit: int = 0
+    event_delay: float = 0.0
+    handshake_after_pending: bool = False
+    event_notices: Sequence[str] | None = None
+    event_events: Sequence[str] | None = None
+    event_marker: str = "event-listener.marker"
+
+
+@dc.dataclass(frozen=True)
+class RateLimitOptions:
+    """Canned rate-limit responses."""
+
+    rate_limit_reset: int | None = None
+    pr_view_rate_limit_after: int | None = None
+    graphql_rate_limit_calls: tuple[int, ...] = ()
+    run_base_rate_limit: bool = False
+
+
+@dc.dataclass(frozen=True)
+class RunAttemptOptions:
+    """Canned run, attempt and watcher responses."""
+
+    run_list: Sequence[dict[str, object]] | None = None
+    candidate: dict[str, object] | None = None
+    latest_attempt: str | None = None
+    watch_exit: int = 0
+    watch_delay: float = 0.0
+    watch_stderr: str = ""
+    watcher_marker: str = "watcher-started.marker"
+    logs_exit: int = 0
+
+
+@dc.dataclass(frozen=True)
+class FallbackOptions:
+    """Canned PR-check and rollup responses for the fallback."""
+
+    pr_checks: str = PR_CHECKS_TSV
+    pr_checks_sequence: list[str] | None = None
+    pr_checks_delay: float = 0.0
+    pr_checks_exit: int = 8
+    pr_checks_stderr: str = ""
+    pr_checks_output: str | None = None
+    status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
+    status_check_rollup_sequence: list[list[dict[str, object]]] | None = None
+    pr_view_head_sequence: list[str] | None = None
+    pr_view_exit: int = 0
+    pr_view_stderr: str = ""
+    pr_view_delay: float = 0.0
+    pr_view_base: str | None = None
+    pr_view_exit_sequence: list[int] | None = None
+    pr_view_omit_base_after: int | None = None
+    recheck_exit: int = 0
+    recheck_stderr: str = ""
+    graphql_rollup: Sequence[dict[str, object]] | None = None
+    run_base: str | None = None
+
+
+@dc.dataclass(frozen=True)
 class GhDoubleOptions:
     """Optional canned responses and failure settings for the doubled `gh`."""
 
@@ -164,6 +225,67 @@ class GhDoubleOptions:
     event_events: Sequence[str] | None = None
     watcher_marker: str = "watcher-started.marker"
     event_marker: str = "event-listener.marker"
+
+    @property
+    def stream(self) -> StreamOptions:
+        """Return the Event Streams listener options."""
+        return StreamOptions(
+            event_exit=self.event_exit,
+            event_delay=self.event_delay,
+            handshake_after_pending=self.handshake_after_pending,
+            event_notices=self.event_notices,
+            event_events=self.event_events,
+            event_marker=self.event_marker,
+        )
+
+    @property
+    def rate_limit(self) -> RateLimitOptions:
+        """Return the rate-limit response options."""
+        return RateLimitOptions(
+            rate_limit_reset=self.rate_limit_reset,
+            pr_view_rate_limit_after=self.pr_view_rate_limit_after,
+            graphql_rate_limit_calls=self.graphql_rate_limit_calls,
+            run_base_rate_limit=self.run_base_rate_limit,
+        )
+
+    @property
+    def run_attempt(self) -> RunAttemptOptions:
+        """Return the run, attempt and watcher options."""
+        return RunAttemptOptions(
+            run_list=self.run_list,
+            candidate=self.candidate,
+            latest_attempt=self.latest_attempt,
+            watch_exit=self.watch_exit,
+            watch_delay=self.watch_delay,
+            watch_stderr=self.watch_stderr,
+            watcher_marker=self.watcher_marker,
+            logs_exit=self.logs_exit,
+        )
+
+    @property
+    def fallback(self) -> FallbackOptions:
+        """Return the PR-check and rollup options."""
+        return FallbackOptions(
+            pr_checks=self.pr_checks,
+            pr_checks_sequence=self.pr_checks_sequence,
+            pr_checks_delay=self.pr_checks_delay,
+            pr_checks_exit=self.pr_checks_exit,
+            pr_checks_stderr=self.pr_checks_stderr,
+            pr_checks_output=self.pr_checks_output,
+            status_check_rollup=self.status_check_rollup,
+            status_check_rollup_sequence=self.status_check_rollup_sequence,
+            pr_view_head_sequence=self.pr_view_head_sequence,
+            pr_view_exit=self.pr_view_exit,
+            pr_view_stderr=self.pr_view_stderr,
+            pr_view_delay=self.pr_view_delay,
+            pr_view_base=self.pr_view_base,
+            pr_view_exit_sequence=self.pr_view_exit_sequence,
+            pr_view_omit_base_after=self.pr_view_omit_base_after,
+            recheck_exit=self.recheck_exit,
+            recheck_stderr=self.recheck_stderr,
+            graphql_rollup=self.graphql_rollup,
+            run_base=self.run_base,
+        )
 
 
 class GhContractViolation(RuntimeError):
@@ -241,50 +363,56 @@ class GhDouble:
     ) -> None:
         """Store the assignment, canned responses, and evidence bundle."""
         settings = options or GhDoubleOptions()
+        stream = settings.stream
+        rate = settings.rate_limit
+        run = settings.run_attempt
+        fallback = settings.fallback
         self.assignment = assignment
-        self.pr_checks = settings.pr_checks
-        self.pr_checks_sequence = settings.pr_checks_sequence
-        self.pr_checks_delay = settings.pr_checks_delay
-        self.pr_checks_exit = settings.pr_checks_exit
-        self.pr_checks_stderr = settings.pr_checks_stderr
-        self.pr_checks_output = settings.pr_checks_output
-        self.status_check_rollup = settings.status_check_rollup
-        self.status_check_rollup_sequence = settings.status_check_rollup_sequence
-        self.pr_view_head_sequence = settings.pr_view_head_sequence
-        self.pr_view_exit = settings.pr_view_exit
-        self.pr_view_stderr = settings.pr_view_stderr
-        self.pr_view_delay = settings.pr_view_delay
-        self.pr_view_base = settings.pr_view_base
-        self.recheck_exit = settings.recheck_exit
-        self.recheck_stderr = settings.recheck_stderr
-        self.graphql_rollup = settings.graphql_rollup
+        self.pr_checks = fallback.pr_checks
+        self.pr_checks_sequence = fallback.pr_checks_sequence
+        self.pr_checks_delay = fallback.pr_checks_delay
+        self.pr_checks_exit = fallback.pr_checks_exit
+        self.pr_checks_stderr = fallback.pr_checks_stderr
+        self.pr_checks_output = fallback.pr_checks_output
+        self.status_check_rollup = fallback.status_check_rollup
+        self.status_check_rollup_sequence = (
+            fallback.status_check_rollup_sequence
+        )
+        self.pr_view_head_sequence = fallback.pr_view_head_sequence
+        self.pr_view_exit = fallback.pr_view_exit
+        self.pr_view_stderr = fallback.pr_view_stderr
+        self.pr_view_delay = fallback.pr_view_delay
+        self.pr_view_base = fallback.pr_view_base
+        self.recheck_exit = fallback.recheck_exit
+        self.recheck_stderr = fallback.recheck_stderr
+        self.graphql_rollup = fallback.graphql_rollup
         self.graphql_rate_limit_calls = frozenset(
-            settings.graphql_rate_limit_calls
+            rate.graphql_rate_limit_calls
         )
         self.graphql_calls = 0
-        self.run_base = settings.run_base
-        self.run_base_rate_limit = settings.run_base_rate_limit
-        self.pr_view_rate_limit_after = settings.pr_view_rate_limit_after
-        self.pr_view_exit_sequence = settings.pr_view_exit_sequence
-        self.pr_view_omit_base_after = settings.pr_view_omit_base_after
+        self.run_base = fallback.run_base
+        self.run_base_rate_limit = rate.run_base_rate_limit
+        self.pr_view_rate_limit_after = rate.pr_view_rate_limit_after
+        self.pr_view_exit_sequence = fallback.pr_view_exit_sequence
+        self.pr_view_omit_base_after = fallback.pr_view_omit_base_after
         self.pr_view_count = 0
-        self.run_list = settings.run_list
-        self.candidate = settings.candidate
-        self.latest_attempt = settings.latest_attempt or assignment.attempt
-        self.watch_exit = settings.watch_exit
-        self.watch_delay = settings.watch_delay
-        self.watch_stderr = settings.watch_stderr
-        self.rate_limit_reset = settings.rate_limit_reset
-        self.logs_exit = settings.logs_exit
-        self.event_exit = settings.event_exit
-        self.event_delay = settings.event_delay
-        self.handshake_after_pending = settings.handshake_after_pending
+        self.run_list = run.run_list
+        self.candidate = run.candidate
+        self.latest_attempt = run.latest_attempt or assignment.attempt
+        self.watch_exit = run.watch_exit
+        self.watch_delay = run.watch_delay
+        self.watch_stderr = run.watch_stderr
+        self.rate_limit_reset = rate.rate_limit_reset
+        self.logs_exit = run.logs_exit
+        self.event_exit = stream.event_exit
+        self.event_delay = stream.event_delay
+        self.handshake_after_pending = stream.handshake_after_pending
         self.pending_served = threading.Event()
-        self.event_notices = settings.event_notices
-        self.event_events = settings.event_events
+        self.event_notices = stream.event_notices
+        self.event_events = stream.event_events
         self.bundle_dir = bundle_dir
-        self.watcher_marker = settings.watcher_marker
-        self.event_marker = settings.event_marker
+        self.watcher_marker = run.watcher_marker
+        self.event_marker = stream.event_marker
         self.violations: list[str] = []
         self._records: list[tuple[list[str], float]] = []
         self._record_lock = threading.Lock()
@@ -546,96 +674,104 @@ class GhDouble:
             }
         return (json.dumps(candidate), "", 0)
 
-    def _handle_api(
-        self, args: Sequence[str]
-    ) -> tuple[str, str, int]:
-        """Answer ``gh api`` rate-limit and GraphQL rollup reads."""
-        path = next(
-            (arg for arg in args[1:] if not arg.startswith("-")), ""
-        )
+    def _handle_api(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Dispatch a doubled gh api endpoint."""
+        path = next((arg for arg in args[1:] if not arg.startswith("-")), "")
         if path == "rate_limit":
-            self._check_flags(args, ["--jq"])
-            reset = self.rate_limit_reset or 0
-            return (f"{reset}\n", "", 0)
+            return self._handle_rate_limit(args)
         if path.startswith("repos/") and "/actions/runs/" in path:
-            repo_path = self.assignment.repo
-            if repo_path.count("/") == 2:
-                repo_path = repo_path.split("/", 1)[1]
-            expected_prefix = (
-                f"repos/{repo_path}/actions/runs/{self.assignment.run_id}"
-            )
-            self._require(
-                path == expected_prefix,
-                f"run path must be {expected_prefix!r}, got {path!r}",
-            )
-            if self.run_base_rate_limit:
-                return (
-                    "",
-                    "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
-                    1,
-                )
-            return (
-                json.dumps(
-                    {
-                        "pull_requests": [
-                            {
-                                "number": int(self.assignment.pr_number),
-                                "base": {
-                                    "sha": (
-                                        self.assignment.base_oid
-                                        if self.run_base is None
-                                        else self.run_base
-                                    )
-                                },
-                            }
-                        ]
-                    }
-                ),
-                "",
-                0,
-            )
+            return self._handle_run_base(path)
         if path == "graphql":
-            fields = {}
-            for index, arg in enumerate(args):
-                if arg == "-f" and index + 1 < len(args):
-                    key, _, value = args[index + 1].partition("=")
-                    fields[key] = value
-            repo_path = self.assignment.repo
-            if repo_path.count("/") == 2:
-                repo_path = repo_path.split("/", 1)[1]
-            owner, _, name = repo_path.partition("/")
-            self._require(
-                fields.get("owner") == owner
-                and fields.get("name") == name
-                and fields.get("oid") == self.assignment.expected_sha,
-                f"GraphQL inputs must address {owner}/{name}"
-                f"@{self.assignment.expected_sha}, got {fields}",
+            return self._handle_graphql(args)
+        self.violations.append(f"unexpected gh api path: {path}")
+        return ("", f"unexpected gh api path: {path}\n", 2)
+
+    def _handle_rate_limit(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer the rate-limit quota read."""
+        self._check_flags(args, ["--jq"])
+        reset = self.rate_limit_reset or 0
+        return (f"{reset}\n", "", 0)
+
+    def _handle_run_base(self, path: str) -> tuple[str, str, int]:
+        """Answer the workflow-run metadata read."""
+        repo_path = self.assignment.repo
+        if repo_path.count("/") == 2:
+            repo_path = repo_path.split("/", 1)[1]
+        expected_prefix = (
+            f"repos/{repo_path}/actions/runs/{self.assignment.run_id}"
+        )
+        self._require(
+            path == expected_prefix,
+            f"run path must be {expected_prefix!r}, got {path!r}",
+        )
+        if self.run_base_rate_limit:
+            return (
+                "",
+                "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
+                1,
             )
-            self.graphql_calls += 1
-            if self.graphql_calls in self.graphql_rate_limit_calls:
-                return (
-                    "",
-                    "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
-                    1,
-                )
-            nodes = list(self.graphql_rollup or ())
-            payload = {
-                "data": {
-                    "repository": {
-                        "object": {
-                            "statusCheckRollup": {
-                                "contexts": {
-                                    "pageInfo": {"hasNextPage": False},
-                                    "nodes": nodes,
-                                }
+        return (
+            json.dumps(
+                {
+                    "pull_requests": [
+                        {
+                            "number": int(self.assignment.pr_number),
+                            "base": {
+                                "sha": (
+                                    self.assignment.base_oid
+                                    if self.run_base is None
+                                    else self.run_base
+                                )
+                            },
+                        }
+                    ]
+                }
+            ),
+            "",
+            0,
+        )
+
+    def _handle_graphql(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer the provider rollup GraphQL query."""
+        fields = {}
+        for index, arg in enumerate(args):
+            if arg == "-f" and index + 1 < len(args):
+                key, _, value = args[index + 1].partition("=")
+                fields[key] = value
+        repo_path = self.assignment.repo
+        if repo_path.count("/") == 2:
+            repo_path = repo_path.split("/", 1)[1]
+        owner, _, name = repo_path.partition("/")
+        self._require(
+            fields.get("owner") == owner
+            and fields.get("name") == name
+            and fields.get("oid") == self.assignment.expected_sha,
+            f"GraphQL inputs must address {owner}/{name}"
+            f"@{self.assignment.expected_sha}, got {fields}",
+        )
+        self.graphql_calls += 1
+        if self.graphql_calls in self.graphql_rate_limit_calls:
+            return (
+                "",
+                "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
+                1,
+            )
+        nodes = list(self.graphql_rollup or ())
+        payload = {
+            "data": {
+                "repository": {
+                    "object": {
+                        "statusCheckRollup": {
+                            "contexts": {
+                                "pageInfo": {"hasNextPage": False},
+                                "nodes": nodes,
                             }
                         }
                     }
                 }
             }
-            return (json.dumps(payload), "", 0)
-        self.violations.append(f"unexpected gh api path: {path}")
-        return ("", f"unexpected gh api path: {path}\n", 2)
+        }
+        return (json.dumps(payload), "", 0)
 
     def _handle_event_listen(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh event listen`` with recorded notices, events, and status."""

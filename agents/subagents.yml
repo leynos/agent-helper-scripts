@@ -1145,8 +1145,8 @@ agent_tools_subagents:
           esac
           provider_repo_owner=${provider_repo_path%%/*}
           provider_repo_name=${provider_repo_path#*/}
-          provider_incomplete=0
-          provider_rate_limited=0
+          provider_result=none
+          provider_result=none
           provider_cursor=""
           provider_page=0
           provider_pages_file="$provider_state_dir/provider-pages.jsonl"
@@ -1159,7 +1159,7 @@ agent_tools_subagents:
             fi
             if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
             if [ "$provider_seconds" -le 0 ]; then
-              provider_incomplete=1
+              provider_result=incomplete
               return 1
             fi
             if [ -n "$provider_cursor" ]; then
@@ -1197,7 +1197,7 @@ agent_tools_subagents:
             fi
             if [ "$provider_page_status" -ne 0 ] \
               || [ -z "$provider_page_json" ]; then
-              provider_incomplete=1
+              provider_result=incomplete
               provider_rate_stderr="$provider_state_dir/provider-graphql.stderr"
               if [ -s "$provider_headers_file" ] \
                 && grep -qiE 'retry-after|x-ratelimit-reset' \
@@ -1208,7 +1208,7 @@ agent_tools_subagents:
                   "$provider_state_dir/provider-graphql.stderr" 2>/dev/null \
                 || grep -qiE 'retry-after|x-ratelimit-remaining: *0' \
                   "$provider_headers_file" 2>/dev/null; then
-                provider_rate_limited=1
+                provider_result=rate-limited
                 return 2
               fi
               return 1
@@ -1225,7 +1225,7 @@ agent_tools_subagents:
               '.data.repository.object.statusCheckRollup.contexts.pageInfo.endCursor // empty' \
               2>/dev/null) || provider_cursor=""
             if [ -z "$provider_cursor" ] || [ "$provider_page" -ge 10 ]; then
-              provider_incomplete=1
+              provider_result=incomplete
               return 1
             fi
           done
@@ -1233,7 +1233,7 @@ agent_tools_subagents:
             '{nodes: [.[].data.repository.object.statusCheckRollup.contexts.nodes[]]}' \
             "$provider_pages_file" > "$provider_state_dir/provider.json" \
             2>/dev/null; then
-            provider_incomplete=1
+            provider_result=incomplete
             return 1
           fi
           return 0
@@ -1335,7 +1335,7 @@ agent_tools_subagents:
         provider_snapshot() {
           # Command step: read one complete provider rollup for this checkpoint.
           if status_gate_active; then
-            provider_incomplete=1
+            provider_result=incomplete
             return 1
           fi
           provider_snapshot_dir=$1
@@ -1344,7 +1344,6 @@ agent_tools_subagents:
           fetch_provider_rollup_to "$repo" "$expected_head" \
             "$provider_snapshot_deadline" "$provider_snapshot_dir" \
             || provider_fetch_result=$?
-          provider_used=1
           case "$provider_fetch_result" in
             0)
               if jq -e '
@@ -1354,17 +1353,17 @@ agent_tools_subagents:
                     and (.state == "PENDING" or .state == "EXPECTED"))
                 )] | length > 0
               ' "$provider_snapshot_dir/provider.json" >/dev/null 2>&1; then
-                provider_incomplete=1
+                provider_result=incomplete
                 return 1
               fi
               return 0
               ;;
             2)
-              provider_rate_limited=1
+              provider_result=rate-limited
               return 1
               ;;
             *)
-              provider_incomplete=1
+              provider_result=incomplete
               return 1
               ;;
           esac
@@ -1377,16 +1376,7 @@ agent_tools_subagents:
         }
 
         decide_checkpoint() {
-          # Pure decision over gathered reconciliation evidence.
-          dc_reconcile=$1
-          dc_live_head=$2
-          dc_live_base=$3
-          dc_expected_head=$4
-          dc_expected_base=$5
-          dc_checks_gate=$6
-          dc_provider_rate=$7
-          dc_provider_incomplete=$8
-          dc_terminal=$9
+          # Pure decision over the named dc_* evidence set.
           checkpoint_decision=continue
           case "$dc_reconcile" in
             rate-limited | failed)
@@ -1406,11 +1396,11 @@ agent_tools_subagents:
             checkpoint_decision=superseded
             return 0
           fi
-          if [ "${dc_provider_rate:-0}" -eq 1 ]; then
+          if [ "$dc_provider_result" = rate-limited ]; then
             checkpoint_decision=observation-error
             return 0
           fi
-          if [ "${dc_provider_incomplete:-0}" -eq 1 ]; then
+          if [ "$dc_provider_result" = incomplete ]; then
             return 0
           fi
           if [ "${dc_terminal:-0}" -eq 1 ]; then
@@ -1424,16 +1414,9 @@ agent_tools_subagents:
         }
 
         decide_confirmation() {
-          # Pure decision over gathered confirmation evidence.
-          dc_confirm_result=$1
-          dc_confirm_head=$2
-          dc_confirm_base=$3
-          dc_expected_head=$4
-          dc_expected_base=$5
-          dc_confirm_terminal=$6
-          dc_provider_rate=$7
+          # Pure decision over the named dc_confirm_* evidence set.
           checkpoint_decision=continue
-          if [ "${dc_provider_rate:-0}" -eq 1 ] \
+          if [ "$dc_provider_result" = rate-limited ] \
             || [ "$dc_confirm_result" = rate-limited ]; then
             checkpoint_decision=observation-error
             return 0
@@ -1666,7 +1649,7 @@ agent_tools_subagents:
           if [ "$checks_rate_limited" -eq 1 ]; then
             record_rate_limit "$checks_rate_stderr" graphql
           fi
-          if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+          if [ "$provider_result" = rate-limited ]; then
             record_rate_limit "$provider_rate_stderr" graphql
           fi
         }
@@ -1746,22 +1729,15 @@ agent_tools_subagents:
           fi
         }
 
-        checkpoint_cycle() {
-          provider_incomplete=0
-          provider_rate_limited=0
-          provider_used=0
-          if [ "$expected_checks_error" -ne 0 ]; then
-            stop_reason=observation-error
-            return 1
-          fi
-          gather_reconcile_evidence
-          decide_checkpoint "$reconcile_result" "$live_head" "$live_base" \
-            "$expected_head" "$expected_base" "${checks_gate:-0}" \
-            "${provider_rate_limited:-0}" "${provider_incomplete:-0}" \
-            "${terminal_observed:-0}"
+        apply_checkpoint_decision() {
+          # The single mapping from a decision to a stop reason.
+          decision_phase=$1
           case "$checkpoint_decision" in
             observation-error)
-              if [ "$reconcile_result" != rate-limited ]; then
+              if [ "$decision_phase" = checkpoint ] \
+                && [ "$reconcile_result" = rate-limited ]; then
+                :
+              else
                 persist_rate_limit_after_read
               fi
               stop_reason=observation-error
@@ -1771,30 +1747,54 @@ agent_tools_subagents:
               stop_reason=superseded
               return 1
               ;;
-            confirm) ;;
-            *) return 0 ;;
+            *)
+              return 0
+              ;;
           esac
+        }
+
+        checkpoint_cycle() {
+          provider_result=none
+          provider_result=none
+          if [ "$expected_checks_error" -ne 0 ]; then
+            stop_reason=observation-error
+            return 1
+          fi
+          gather_reconcile_evidence
+          dc_reconcile=$reconcile_result
+          dc_live_head=$live_head
+          dc_live_base=$live_base
+          dc_expected_head=$expected_head
+          dc_expected_base=$expected_base
+          dc_checks_gate=$checks_gate
+          dc_provider_result=$provider_result
+          dc_terminal=$terminal_observed
+          decide_checkpoint
+          if ! apply_checkpoint_decision checkpoint; then
+            return 1
+          fi
+          if [ "$checkpoint_decision" != confirm ]; then
+            return 0
+          fi
           confirm_read
-          decide_confirmation "$confirm_result" "$confirm_head" \
-            "$confirm_base" "$expected_head" "$expected_base" \
-            "${confirm_terminal:-0}" "${provider_rate_limited:-0}"
-          case "$checkpoint_decision" in
-            observation-error)
-              persist_rate_limit_after_read
-              stop_reason=observation-error
-              return 1
-              ;;
-            superseded)
-              stop_reason=superseded
-              return 1
-              ;;
-            terminal) ;;
-            *) return 0 ;;
-          esac
+          dc_confirm_result=$confirm_result
+          dc_confirm_head=$confirm_head
+          dc_confirm_base=$confirm_base
+          dc_confirm_terminal=$confirm_terminal
+          dc_provider_result=$provider_result
+          dc_expected_head=$expected_head
+          dc_expected_base=$expected_base
+          decide_confirmation
+          if ! apply_checkpoint_decision confirmation; then
+            return 1
+          fi
+          if [ "$checkpoint_decision" != terminal ]; then
+            return 0
+          fi
           if [ -s "$call_expected_checks" ]; then
             if expected_checks_need_provider "$call_expected_checks"; then
               if ! provider_snapshot "$call_dir" "${call_deadline:-0}"; then
-                if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+                if [ "$provider_result" = rate-limited ]; then
                   persist_rate_limit_after_read
                   stop_reason=observation-error
                   return 1
@@ -1813,7 +1813,7 @@ agent_tools_subagents:
                   || entry_result=1
               fi
               if [ "$entry_result" -ne 0 ]; then
-                if [ "${provider_rate_limited:-0}" -eq 1 ]; then
+                if [ "$provider_result" = rate-limited ]; then
                   persist_rate_limit_after_read
                   stop_reason=observation-error
                   return 1
@@ -1822,7 +1822,7 @@ agent_tools_subagents:
               fi
             done < "$call_expected_checks"
           fi
-          if [ "${provider_used:-0}" -eq 1 ]; then
+          if [ "$provider_result" != none ]; then
             live_seconds=$(( call_deadline - $(now_epoch) ))
             if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
               live_seconds=$reconcile_timeout_seconds
@@ -2162,10 +2162,9 @@ agent_tools_subagents:
               break
             fi
             expected_present=1
-            provider_rate_limited=0
-            provider_incomplete=0
-            provider_used=0
-            if [ -s "$expected_checks_file" ]; then
+            provider_result=none
+            provider_result=none
+              if [ -s "$expected_checks_file" ]; then
               if expected_checks_need_provider "$expected_checks_file"; then
                 provider_snapshot "$bundle_dir" \
                   "${status_only_deadline:-0}" || expected_present=0
@@ -2188,7 +2187,7 @@ agent_tools_subagents:
                 done < "$expected_checks_file"
               fi
             fi
-            if [ "$provider_rate_limited" -eq 1 ]; then
+            if [ "$provider_result" = rate-limited ]; then
               record_rate_limit "$provider_rate_stderr" graphql
               if [ -f "$status_blocked_file" ]; then
                 status_only_stop=blocked
@@ -2196,7 +2195,7 @@ agent_tools_subagents:
               fi
               continue
             fi
-            if [ "$provider_incomplete" -eq 1 ]; then
+            if [ "$provider_result" = incomplete ]; then
               expected_present=0
             fi
             all_terminal=0
@@ -2389,7 +2388,7 @@ agent_tools_subagents:
                       done < "$expected_checks_file"
                     fi
                   fi
-                  if [ "$provider_rate_limited" -eq 1 ]; then
+                  if [ "$provider_result" = rate-limited ]; then
                     record_rate_limit "$provider_rate_stderr" graphql
                     if [ -f "$status_blocked_file" ]; then
                       status_only_stop=blocked
@@ -2397,12 +2396,12 @@ agent_tools_subagents:
                     fi
                     status_only_hold=1
                   fi
-                  if [ "$provider_incomplete" -eq 1 ]; then
+                  if [ "$provider_result" = incomplete ]; then
                     status_only_hold=1
                   fi
                 fi
               fi
-              if [ "${provider_used:-0}" -eq 1 ] \
+              if [ "$provider_result" != none ] \
                 && [ "$status_only_hold" -eq 0 ]; then
                 live_seconds=$(( status_only_deadline - $(now_epoch) ))
                 if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then

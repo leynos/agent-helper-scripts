@@ -512,13 +512,28 @@ expected_entry_present "Makefile gates" {quoted}
 plain=$?
 expected_entry_present "Other::Makefile gates" {quoted}
 provider=$?
-decide_checkpoint ok head1 base1 head1 base1 0 0 0 1
+dc_reconcile=ok
+dc_live_head=head1
+dc_live_base=base1
+dc_expected_head=head1
+dc_expected_base=base1
+dc_checks_gate=0
+dc_provider_result=complete
+dc_terminal=1
+decide_checkpoint
 checkpoint=$checkpoint_decision
 confirm_result=ok
 confirm_head=head1
 confirm_base=base1
 confirm_terminal=1
-decide_confirmation ok head1 base1 head1 base1 1 0
+dc_confirm_result=ok
+dc_confirm_head=head1
+dc_confirm_base=base1
+dc_confirm_terminal=1
+dc_provider_result=complete
+dc_expected_head=head1
+dc_expected_base=base1
+decide_confirmation
 printf '%s %s %s %s\\n' "$plain" "$provider" "$checkpoint" \
   "$checkpoint_decision"
 '''
