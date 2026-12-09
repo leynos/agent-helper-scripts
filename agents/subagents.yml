@@ -1030,6 +1030,16 @@ agent_tools_subagents:
           return 1
         }
 
+        now_epoch_ns() {
+          if [ -n "${SCRUTINEER_NOW_NS:-}" ]; then
+            printf '%s\n' "$SCRUTINEER_NOW_NS"
+          elif [ -n "${SCRUTINEER_NOW:-}" ]; then
+            printf '%s000000000\n' "$SCRUTINEER_NOW"
+          else
+            date +%s%N
+          fi
+        }
+
         status_gate_active() {
           status_gate_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
           if [ -f "$status_gate_dir/status-check.blocked" ] \
@@ -1552,7 +1562,7 @@ agent_tools_subagents:
             view_timeout=$reconcile_timeout_seconds
           fi
           view_status=0
-          printf '%s\n' "$(date +%s%N)" \
+          printf '%s\n' "$(now_epoch_ns)" \
             > "$call_dir/reconcile-$checkpoint.start"
           timeout "${view_timeout}s" \
             gh pr view "$pr_number" --repo "$repo" \
@@ -1685,7 +1695,6 @@ agent_tools_subagents:
             if [ -s "$call_dir/confirm-$latest.stderr" ] \
               && grep -qiE 'rate limit|HTTP 429' \
                 "$call_dir/confirm-$latest.stderr" 2>/dev/null; then
-              record_rate_limit "$call_dir/confirm-$latest.stderr" graphql
               confirm_result=rate-limited
             else
               confirm_result=failed
@@ -1737,16 +1746,9 @@ agent_tools_subagents:
         }
 
         apply_checkpoint_decision() {
-          # The single mapping from a decision to a stop reason.
-          decision_phase=$1
+          # Pure mapping from a decision to a stop reason.
           case "$checkpoint_decision" in
             observation-error)
-              if [ "$decision_phase" = checkpoint ] \
-                && [ "$reconcile_result" = rate-limited ]; then
-                :
-              else
-                persist_rate_limit_after_read
-              fi
               stop_reason=observation-error
               return 1
               ;;
@@ -1768,7 +1770,7 @@ agent_tools_subagents:
           provider_result=none
           if [ "$expected_checks_error" -ne 0 ]; then
             checkpoint_decision=observation-error
-            apply_checkpoint_decision checkpoint
+            apply_checkpoint_decision
             return 1
           fi
           gather_reconcile_evidence
@@ -1781,13 +1783,20 @@ agent_tools_subagents:
           dc_provider_result=$provider_result
           dc_terminal=$terminal_observed
           decide_checkpoint
-          if ! apply_checkpoint_decision checkpoint; then
+          if [ "$checkpoint_decision" = observation-error ]; then
+            persist_rate_limit_after_read
+          fi
+          if ! apply_checkpoint_decision; then
             return 1
           fi
           if [ "$checkpoint_decision" != confirm ]; then
             return 0
           fi
           confirm_read
+          if [ "$confirm_result" = rate-limited ]; then
+            record_rate_limit "$call_dir/confirm-$latest.stderr" graphql \
+              "${call_deadline:-0}"
+          fi
           dc_confirm_result=$confirm_result
           dc_confirm_head=$confirm_head
           dc_confirm_base=$confirm_base
@@ -1797,8 +1806,13 @@ agent_tools_subagents:
           dc_expected_base=$expected_base
           decide_confirmation
           case "$checkpoint_decision" in
-            observation-error | superseded)
-              apply_checkpoint_decision confirmation
+            observation-error)
+              persist_rate_limit_after_read
+              apply_checkpoint_decision
+              return 1
+              ;;
+            superseded)
+              apply_checkpoint_decision
               return 1
               ;;
             terminal) ;;
@@ -1808,8 +1822,9 @@ agent_tools_subagents:
             if expected_checks_need_provider "$call_expected_checks"; then
               if ! provider_snapshot "$call_dir" "${call_deadline:-0}"; then
                 if [ "$provider_result" = rate-limited ]; then
+                  persist_rate_limit_after_read
                   checkpoint_decision=observation-error
-                  apply_checkpoint_decision confirmation
+                  apply_checkpoint_decision
                   return 1
                 fi
                 return 0
@@ -1827,8 +1842,9 @@ agent_tools_subagents:
               fi
               if [ "$entry_result" -ne 0 ]; then
                 if [ "$provider_result" = rate-limited ]; then
+                  persist_rate_limit_after_read
                   checkpoint_decision=observation-error
-                  apply_checkpoint_decision confirmation
+                  apply_checkpoint_decision
                   return 1
                 fi
                 return 0
@@ -1850,7 +1866,7 @@ agent_tools_subagents:
             fi
             if [ "$live_result" -eq 1 ]; then
               checkpoint_decision=superseded
-              apply_checkpoint_decision confirmation
+              apply_checkpoint_decision
               return 1
             elif [ "$live_result" -ne 0 ]; then
               if grep -qiE 'rate limit|HTTP 429' \
@@ -1858,14 +1874,14 @@ agent_tools_subagents:
                 record_rate_limit "$call_dir/confirm-live.stderr" graphql \
                   "${call_deadline:-0}"
                 checkpoint_decision=observation-error
-                apply_checkpoint_decision confirmation
+                apply_checkpoint_decision
                 return 1
               fi
               return 0
             fi
           fi
           checkpoint_decision=terminal
-          apply_checkpoint_decision confirmation
+          apply_checkpoint_decision
           return 1
         }
 
@@ -1942,7 +1958,7 @@ agent_tools_subagents:
             kill "$listen_pid" 2>/dev/null || true
           fi
           wait "$listen_pid" || stream_status=$?
-          printf '%s\n' "$(date +%s%N)" > "$call_dir/listener-exit.time"
+          printf '%s\n' "$(now_epoch_ns)" > "$call_dir/listener-exit.time"
           if grep -qiE 'rate limit|HTTP 429' \
             "$stderr_log" 2>/dev/null \
             && ! grep -qiE 'event streams|preview access|enablement|feature is not enabled' \
@@ -2131,7 +2147,7 @@ agent_tools_subagents:
             refresh_seconds=$reconcile_timeout_seconds
           fi
           if [ "$refresh_seconds" -le 0 ]; then break; fi
-          status_stamp=$(date +%s%N)
+          status_stamp=$(now_epoch_ns)
           status_view="$bundle_dir/status-check-status-only-$status_stamp.json"
           status_stderr="$bundle_dir/status-check-status-only-$status_stamp.stderr"
           status_error="$bundle_dir/status-check-status-only-$status_stamp.error"
@@ -2237,8 +2253,8 @@ agent_tools_subagents:
               if [ "$runs_seconds" -le 0 ]; then
                 status_only_hold=1
               else
-                runs_tsv="$bundle_dir/status-check-status-only-$(date +%s%N).tsv"
-                runs_stderr="$bundle_dir/status-check-status-only-$(date +%s%N)-runs.stderr"
+                runs_tsv="$bundle_dir/status-check-status-only-$(now_epoch_ns).tsv"
+                runs_stderr="$bundle_dir/status-check-status-only-$(now_epoch_ns)-runs.stderr"
                 runs_code=0
                 timeout "${runs_seconds}s" \
                   gh pr checks "$pr_number" --repo "$repo" \
@@ -2728,9 +2744,9 @@ agent_tools_subagents:
             : > "$status_due_file"
             return 1
           fi
-          status_tsv="$bundle_dir/status-check-$call_tag-$(date +%s%N).tsv"
-          status_stderr="$bundle_dir/status-check-$call_tag-$(date +%s%N).stderr"
-          status_error="$bundle_dir/status-check-$call_tag-$(date +%s%N).error"
+          status_tsv="$bundle_dir/status-check-$call_tag-$(now_epoch_ns).tsv"
+          status_stderr="$bundle_dir/status-check-$call_tag-$(now_epoch_ns).stderr"
+          status_error="$bundle_dir/status-check-$call_tag-$(now_epoch_ns).error"
           refresh_status_code=0
           printf '%s\n' "$refresh_seconds" \
             > "$bundle_dir/status.refresh-seconds"
