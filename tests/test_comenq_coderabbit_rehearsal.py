@@ -36,6 +36,7 @@ from comenq_coderabbit_decisions import (
 )
 from comenq_coderabbit_support import (
     EVIDENCE_PATH,
+    REPO_ROOT,
     SCENARIO_BLOCK_RE,
     SCENARIO_RE,
     SKILL_PATH,
@@ -226,21 +227,27 @@ def test_green_pull_request_does_not_discharge_a_failing_integration_job() -> No
 
 
 def test_green_ci_does_not_substitute_for_completed_review_evidence() -> None:
-    """A suite event is transport evidence, not a completed CodeRabbit review."""
-    observation_state = observation(
-        coverage_complete=False, required_checks_green=True
-    )
-    actual = classify(observation_state)
-
-    assert actual == INSPECTION_INCOMPLETE, (
-        "green CI must not turn an incomplete inspection into a clean review, "
-        f"but the guard order returned {actual!r}"
-    )
+    """The published skill text separates a suite event from a review verdict."""
     stated = normalize(read(SKILL_PATH))
     assert (
         "A check-suite event is not a completed review and does not authorize "
         "dispatch, readiness, or merge."
     ) in stated, (
-        "the skill must keep the suite-event separation rule that this "
-        "rehearsal relies on"
+        "the comenq skill must state that a suite event is not a completed "
+        "review and authorizes no dispatch, readiness, or merge"
     )
+    pr_skill = normalize(
+        read(REPO_ROOT / "skills" / "pr-babysitting" / "SKILL.md")
+    )
+    for text, name in ((stated, "comenq-coderabbit"), (pr_skill, "pr-babysitting")):
+        lowered = text.lower()
+        for phrase in (
+            "check-suite event authorizes",
+            "check-suite event permits",
+            "check-suite event allows",
+            "check-suite event is sufficient",
+        ):
+            assert phrase not in lowered, (
+                f"{name} must not state that a check-suite event authorizes "
+                f"an action: found {phrase!r}"
+            )

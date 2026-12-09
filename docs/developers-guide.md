@@ -1258,6 +1258,33 @@ when one is missing. The behavioural modules are
 `tests/test_scrutineer_actions_procedures.py`, and
 `tests/test_scrutineer_ci_wait_properties.py`.
 
+### Test helper: `tests/scrutineer_actions_support.py`
+
+This module provides the strict `gh` double used by the Scrutineer procedure
+tests. It validates the repository, PR number, run ID, attempt, and commit
+before returning canned output, records every invocation, and appends a
+violation rather than silently answering a misaddressed call.
+
+- `Assignment` names the expected candidate. `base_oid` is the commit ID
+  compared with the live base, distinct from the `base_ref` branch name.
+- `GhDoubleOptions` holds four typed groups: `StreamOptions` (listener exit,
+  notices, events, and markers), `RateLimitOptions` (reset and provider call
+  limits), `RunAttemptOptions` (run list, candidate, and watcher), and
+  `FallbackOptions` (PR checks, rollups, and rechecks). A flat keyword
+  constructor preserves the existing call sites.
+- `GhDouble(assignment, options, *, bundle_dir)` answers `gh`. Its
+  `invocations` property returns recorded argument lists, and
+  `call_times(*prefix)` returns wall-clock start times for matching calls.
+- `shared_rate_limit_snippet()` and `snippet_containing(name)` extract the
+  published Bash blocks verbatim; `preamble()` binds the documented inputs.
+
+`tests/fixtures/scrutineer_stream_fake_gh.sh` is the streaming fake used by
+`tests/test_scrutineer_stream_observer.py` and the property tests. It records
+invocations and exits with status 2 for unmatched calls. Its `FAKE_*` switches
+group as URL reads, PR view and check reads, rollup and GraphQL responses,
+event-listener notices and events, rate-limit failures, and stall or delay
+behaviour.
+
 ### PyYAML dependency
 
 PyYAML is a development-only dependency, declared as `pyyaml>=6.0.3` in the

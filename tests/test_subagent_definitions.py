@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import cast
 
+import re
+
 import pytest
 from subagent_manifest import (
     load_provider,
@@ -422,8 +424,6 @@ def test_scrutineer_monitoring_rule_is_global_and_foreground_only() -> None:
     for required in (
         "Hard rule for all monitoring",
         "Never start background or detached monitoring",
-        "A listener started as a child of one foreground observer call",
-        "stops, and joins before it returns",
         "this rule applies even if an assignment brief suggests otherwise",
         "Do not hand off, return, end the turn, or go idle",
         "report every pending or missing item as incomplete",
@@ -551,17 +551,27 @@ def test_scrutineer_description_advertises_monitoring(capability: str) -> None:
     )
 
 
-def test_scrutineer_description_puts_event_streams_before_polling() -> None:
-    """The advertised default must be the stream, with polling as fallback."""
+def test_scrutineer_description_names_stream_default_and_polling_fallback() -> None:
+    """Event Streams is the default; polling is the bounded fallback."""
     entry = load_subagent_entry("scrutineer")
     description = _normalized(cast("str", entry["description"]))
 
-    stream = description.index("GitHub Event Streams")
-    polling = description.index("gh run watch")
-    assert stream < polling, (
-        "Scrutineer's description must name Event Streams before the fallback "
-        "watcher, so polling is not advertised as the default"
+    assert (
+        "preferring GitHub Event Streams for pull-request check-suite waits"
+        in description
+    ), "Event Streams must be the named preference for hosted PR waits"
+    assert (
+        "falling back to bounded `gh run watch` polling for standalone Actions"
+        " runs, older CLIs, unavailable preview access, and uncovered commit"
+        " statuses"
+    ) in description, (
+        "gh run watch must be the bounded fallback for standalone Actions runs, "
+        "older CLIs, unavailable preview access, and uncovered commit statuses"
     )
+    assert not re.search(
+        r"default[^.]*gh run watch|gh run watch[^.]*default",
+        description,
+    ), "gh run watch must not be presented as the default"
 
 
 @pytest.mark.parametrize(

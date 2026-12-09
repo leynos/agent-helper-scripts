@@ -905,6 +905,27 @@ def test_recheck_timed_backoff_skips_the_base_read(tmp_path: Path) -> None:
     assert (bundle / "recheck-base.deferred").is_file()
 
 
+def test_rate_limited_refresh_does_not_advance_status_last(
+    tmp_path: Path,
+) -> None:
+    """A rate-limited refresh persists backoff without a checkpoint stamp."""
+    double, bundle = _run_fallback(
+        tmp_path,
+        {
+            "pr_checks_output": "",
+            "pr_checks_exit": 8,
+            "pr_checks_stderr": (
+                "HTTP 429: API rate limit exceeded. Retry-After: 600\n"
+            ),
+        },
+        budget=10,
+    )
+
+    assert (bundle / "status-check.backoff").is_file()
+    assert not (bundle / "status-check.last").exists()
+    assert double.calls("api", "rate_limit") == []
+
+
 def test_recheck_block_skips_the_base_read(tmp_path: Path) -> None:
     """A blocked recheck does not issue the PR base request."""
     double, bundle = _run_fallback(
