@@ -16,8 +16,8 @@ result through the documented comment routes.
 
 The command accepts a full-ledger handoff as the ``--github-findings`` input:
 its ``findings`` list is reconciled and its ``conflicts`` list is carried as
-prior conflict messages. A separate ``--prior-conflicts`` input supplies those
-messages without a findings list. The other modules own parsing, recovery,
+prior conflict messages. A separate ``--prior-conflicts`` input accepts either a bare list of messages or an
+object whose ``conflicts`` field is such a list. The other modules own parsing, recovery,
 policy, rendering and JSON conversion.
 """
 
@@ -39,6 +39,7 @@ from review_index_records import (
     findings_from_payload,
     ledger_payload,
     lookup_payload,
+    prior_conflicts_from_payload,
 )
 from review_index_recovery import rebuild_ledger
 from review_index_types import Candidate
@@ -127,7 +128,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             else ()
         )
         prior_conflicts = (
-            conflicts_from_payload(_read_json(arguments.prior_conflicts))
+            prior_conflicts_from_payload(_read_json(arguments.prior_conflicts))
             if arguments.prior_conflicts
             else ()
         )

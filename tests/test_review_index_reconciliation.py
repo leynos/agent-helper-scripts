@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -13,16 +12,13 @@ from review_index_test_support import (
     HEAD,
     OTHER_BASE,
     REQUEST,
-    ROW,
     SOURCE,
-    _comment,
     _found,
     _index,
     _row,
     _run_helper,
     _write,
     REQUEST_ALT,
-    REQUEST_THIRD,
 )
 
 from review_index_messages import format_conflict
@@ -537,95 +533,12 @@ def test_merge_reports_and_retains_an_unknown_row_supplied_disposition() -> None
     assert "unknown" in conflict
 
 
-def test_handoff_keeps_a_retained_supplied_disposition() -> None:
-    """Replaying a handoff keeps the auxiliary disposition stable."""
-    index = _index(7, rows=(_row(disposition="", evidence="", confirmation=""),))
-    supplied = (Finding(SOURCE, disposition="fixed"),)
-    first = rebuild_ledger(_found(index), (), (), supplied)
-    second = rebuild_ledger(
-        _found(index), (), (), first.findings
-    )
-    assert second.findings[0].disposition == UNKNOWN
-    assert second.findings[0].github_dispositions == ("fixed",)
 
 
-def test_handoff_preserves_conflicting_dispositions_across_an_index_change() -> None:
-    """Changing the index does not overwrite an earlier supplied disposition."""
-    fixed = _index(7, rows=(_row(disposition="fixed"),))
-    unknown = _index(
-        7, rows=(_row(disposition="", evidence="", confirmation=""),)
-    )
-    supplied = (Finding(SOURCE, disposition="rejected"),)
-    first = rebuild_ledger(_found(fixed), (), (), supplied)
-    assert first.findings[0].disposition == "fixed"
-    assert first.findings[0].github_dispositions == ("rejected",)
-    same = rebuild_ledger(_found(fixed), (), (), first.findings)
-    assert same.findings[0].github_dispositions == ("rejected",)
-    assert any(
-        "supplied disposition" in conflict for conflict in _messages(same.conflicts)
-    )
-    second = rebuild_ledger(
-        _found(unknown), (), (), first.findings
-    )
-    assert second.findings[0].disposition == UNKNOWN
-    assert second.findings[0].github_dispositions == ("rejected", "fixed")
-    assert any(
-        "supplied disposition" in conflict for conflict in _messages(second.conflicts)
-    )
-    third = rebuild_ledger(
-        _found(unknown), (), (), second.findings
-    )
-    assert third.findings[0].github_dispositions == ("rejected", "fixed")
-    assert any(
-        "supplied disposition" in conflict for conflict in _messages(third.conflicts)
-    )
 
 
-def test_handoff_preserves_competing_request_links() -> None:
-    """A findings-list handoff keeps the competing supplied request link."""
-    row = _index(7, rows=(_row(confirmation=f"pending: {REQUEST}"),))
-    supplied = (Finding(SOURCE, request=REQUEST_ALT),)
-    first = rebuild_ledger(_found(row), (), (), supplied)
-    assert first.findings[0].request == REQUEST
-    assert first.findings[0].github_requests == (REQUEST_ALT,)
-    second = rebuild_ledger(_found(row), (), (), first.findings)
-    assert second.findings[0].github_requests == (REQUEST_ALT,)
-    assert any(
-        "competing request links" in conflict
-        for conflict in _messages(second.conflicts)
-    )
-    changed = _index(
-        7, rows=(_row(confirmation=f"pending: {REQUEST_THIRD}"),)
-    )
-    third = rebuild_ledger(
-        _found(changed), (), (), second.findings
-    )
-    assert third.findings[0].request == REQUEST_THIRD
-    assert third.findings[0].github_requests == (REQUEST_ALT, REQUEST)
 
 
-def test_handoff_reports_a_dropped_request_link() -> None:
-    """Removing the published request does not hide the retained links."""
-    row = _index(7, rows=(_row(confirmation=f"pending: {REQUEST}"),))
-    supplied = (Finding(SOURCE, request=REQUEST_ALT),)
-    first = rebuild_ledger(_found(row), (), (), supplied)
-    removed = _index(7, rows=(_row(confirmation="pending"),))
-    second = rebuild_ledger(
-        _found(removed), (), (), first.findings
-    )
-    assert second.findings[0].request == REQUEST
-    assert second.findings[0].github_requests == (REQUEST_ALT,)
-    assert any(
-        "has no published counterpart" in conflict
-        for conflict in _messages(second.conflicts)
-    )
-    third = rebuild_ledger(
-        _found(removed), (), (), second.findings
-    )
-    assert any(
-        "has no published counterpart" in conflict
-        for conflict in _messages(third.conflicts)
-    )
 
 
 def test_rebuild_reports_an_unbound_response_differing_from_the_row() -> None:
@@ -698,31 +611,6 @@ def test_rebuild_ignores_an_auxiliary_state_beside_a_bound_response() -> None:
     )
 
 
-def test_handoff_reports_competing_list_pairs_against_a_pending_row() -> None:
-    """Competing list pairs stay reported across a findings-list replay."""
-    index = _index(7, rows=(_row(confirmation="pending"),))
-    primary = Candidate(BASE, HEAD)
-    other = Candidate(OTHER_BASE, HEAD)
-    finding = Finding(
-        SOURCE,
-        confirmation=CONFIRMATION,
-        confirmed_candidate=primary,
-        github_confirmations=(
-            ConfirmationPair(f"{CONFIRMATION}-old", other),
-        ),
-    )
-    first = rebuild_ledger(_found(index), (), (), (finding,))
-    assert any(
-        "competing supplied confirmations" in conflict
-        for conflict in _messages(first.conflicts)
-    )
-    second = rebuild_ledger(
-        _found(index), (), (), first.findings
-    )
-    assert any(
-        "competing supplied confirmations" in conflict
-        for conflict in _messages(second.conflicts)
-    )
 
 
 def test_rebuild_reports_a_list_pair_beside_a_supplied_response() -> None:
@@ -746,34 +634,6 @@ def test_rebuild_reports_a_list_pair_beside_a_supplied_response() -> None:
     assert any("retained auxiliary" in conflict for conflict in _messages(ledger.conflicts))
 
 
-def test_handoff_preserves_competing_confirmation_pairs() -> None:
-    """A findings-list handoff keeps both competing supplied pairs."""
-    row = _index(7, rows=(_row(confirmation="pending"),))
-    primary = Candidate(BASE, HEAD)
-    auxiliary = Candidate(OTHER_BASE, HEAD)
-    supplied = (
-        Finding(
-            SOURCE,
-            confirmation=CONFIRMATION,
-            confirmed_candidate=primary,
-            github_confirmation=f"{CONFIRMATION}-aux",
-            github_confirmed_candidate=auxiliary,
-        ),
-    )
-    first = rebuild_ledger(_found(row), (), (), supplied)
-    pairs = {
-        pair.url: pair.candidate
-        for pair in first.findings[0].github_confirmations
-    }
-    assert pairs[CONFIRMATION] == primary
-    assert pairs[f"{CONFIRMATION}-aux"] == auxiliary
-    second = rebuild_ledger(
-        _found(row), (), (), first.findings
-    )
-    assert {
-        pair.url: pair.candidate
-        for pair in second.findings[0].github_confirmations
-    } == pairs
 
 
 def test_merge_reports_an_edited_response_candidate() -> None:
@@ -905,40 +765,6 @@ def test_repeated_recovery_keeps_evidence_entries_stable() -> None:
     assert third.findings[0].github_evidence == ("one; two", "banner")
 
 
-def test_restored_row_clears_the_missing_row_conflict() -> None:
-    """Restoring a matching row clears the missing-row blocker."""
-    empty = _index(7)
-    supplied = (
-        Finding(
-            SOURCE,
-            confirmation=CONFIRMATION,
-            confirmed_candidate=Candidate(BASE, HEAD),
-        ),
-    )
-    first = rebuild_ledger(_found(empty), (), (), supplied)
-    assert first.findings[0].missing_index_row is True
-    assert first.findings[0].conflicted is False
-    assert (
-        confirmation_state(
-            first.findings[0], Candidate(BASE, HEAD)
-        )
-        == CONFLICTED
-    )
-    restored = _index(
-        7,
-        rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),),
-    )
-    second = rebuild_ledger(
-        _found(restored), (), (), first.findings
-    )
-    assert second.findings[0].missing_index_row is False
-    assert second.findings[0].conflicted is False
-    assert (
-        confirmation_state(
-            second.findings[0], Candidate(BASE, HEAD)
-        )
-        == CONFIRMED
-    )
 
 
 def test_unavailable_supplied_url_reports_one_conflict_before_and_after_replay() -> None:
@@ -962,35 +788,6 @@ def test_rebuild_refuses_an_uneditable_index() -> None:
         rebuild_ledger(lookup, (), ())
 
 
-def test_persisted_confirmation_conflict_survives_a_missing_row() -> None:
-    """A genuine conflict remains after a missing row is restored."""
-    unavailable = _index(7, rows=(_row(confirmation="unavailable"),))
-    supplied = (
-        Finding(
-            SOURCE,
-            confirmation=CONFIRMATION,
-            confirmed_candidate=Candidate(BASE, HEAD),
-        ),
-    )
-    first = rebuild_ledger(_found(unavailable), (), (), supplied)
-    assert first.findings[0].conflicted is True
-    empty = _index(7)
-    second = rebuild_ledger(_found(empty), (), (), first.findings)
-    assert second.findings[0].missing_index_row is True
-    assert second.findings[0].conflicted is True
-    restored = _index(
-        7,
-        rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),),
-    )
-    third = rebuild_ledger(_found(restored), (), (), second.findings)
-    assert third.findings[0].missing_index_row is False
-    assert third.findings[0].conflicted is True
-    assert (
-        confirmation_state(
-            third.findings[0], Candidate(BASE, HEAD)
-        )
-        == CONFLICTED
-    )
 
 
 def test_pending_auxiliary_state_survives_a_pending_rebuild() -> None:

@@ -121,6 +121,38 @@ def conflicts_from_payload(payload: object) -> tuple[str, ...]:
     return tuple(raw)
 
 
+def prior_conflicts_from_payload(payload: object) -> tuple[str, ...]:
+    """Read prior conflict messages from a list or a conflicts object.
+
+    Parameters
+    ----------
+    payload : object
+        Decoded JSON value supplied through ``--prior-conflicts``.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Conflict messages in order.
+
+    Raises
+    ------
+    ValueError
+        Raised when the payload is neither a list of strings nor an object
+        whose ``conflicts`` field is a list of strings.
+    """
+    if isinstance(payload, list):
+        values = payload
+    elif isinstance(payload, dict):
+        values = payload.get("conflicts", [])
+    else:
+        raise ValueError("prior conflicts must be a list or an object")
+    if not isinstance(values, list) or not all(
+        isinstance(item, str) for item in values
+    ):
+        raise ValueError("prior conflicts is not a JSON list of strings")
+    return tuple(values)
+
+
 def candidate_field(item: dict[str, object], key: str) -> Candidate | None:
     """Read a base/head candidate field, rejecting malformed values."""
     value = item.get(key)

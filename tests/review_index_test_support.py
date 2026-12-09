@@ -27,7 +27,14 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from review_index_github import find_index  # noqa: E402
-from review_index_types import FOUND, Comment, IndexLookup  # noqa: E402
+from review_index_recovery import rebuild_ledger  # noqa: E402
+from review_index_types import (  # noqa: E402
+    FOUND,
+    Comment,
+    Finding,
+    IndexLookup,
+    RecoveredLedger,
+)
 
 
 def load_helper() -> ModuleType:
@@ -139,3 +146,10 @@ def _write(tmp_path: Path, name: str, payload: object) -> Path:
     path = tmp_path / name
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
+
+
+def _replay(
+    index: Comment, findings: tuple[Finding, ...]
+) -> RecoveredLedger:
+    """Rebuild the ledger for one index and a findings-list handoff."""
+    return rebuild_ledger(_found(index), (), (), findings)

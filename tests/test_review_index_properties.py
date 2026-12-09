@@ -54,7 +54,7 @@ def _index_body(rows: tuple[str, ...]) -> str:
     )
 
 
-def _marker(comment_id: int, pr_number: int) -> object:
+def _marker(comment_id: int, pr_number: int) -> Comment:
     """Build one index comment for a PR number."""
     return Comment(
         id=comment_id,
@@ -72,14 +72,14 @@ def _marker(comment_id: int, pr_number: int) -> object:
 def test_page_partition_preserves_the_located_index(
     count: int,
     pr_number: int,
-    others: list[object],
+    others: list[Comment],
     boundaries: list[bool],
 ) -> None:
     """Splitting a list that contains matching markers changes no decision."""
     markers = [_marker(10**6 + index, pr_number) for index in range(count)]
     comments = [*markers, *others]
-    pages: list[list[object]] = []
-    current: list[object] = []
+    pages: list[list[Comment]] = []
+    current: list[Comment] = []
     for index, comment in enumerate(comments):
         current.append(comment)
         if index < len(boundaries) and boundaries[index]:
@@ -167,7 +167,7 @@ def test_confirmation_binds_only_its_candidate_pair(
     )
 )
 def test_rebuild_keeps_exactly_the_unpublished_drafts(
-    drafts: list[object],
+    drafts: list[Draft],
 ) -> None:
     """Pending drafts are exactly the drafts without a published permalink."""
     ledger = rebuild_ledger(

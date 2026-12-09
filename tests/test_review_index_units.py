@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 
 import pytest
 
@@ -13,16 +11,9 @@ from review_index_test_support import (
     HEAD,
     OTHER_BASE,
     REQUEST,
-    ROW,
     SOURCE,
-    _comment,
-    _found,
-    _index,
     _row,
-    _run_helper,
-    _write,
     REQUEST_ALT,
-    REQUEST_THIRD,
 )
 
 from review_index_types import (
@@ -344,28 +335,22 @@ def test_conflict_records_render_separately_from_policy() -> None:
     assert REQUEST_ALT in message
 
 
-def test_finding_record_rejects_a_non_string_request() -> None:
-    """A JSON object request is a field error, not a merge crash."""
-    with pytest.raises(ValueError, match="request"):
-        findings_from_payload([{"source": SOURCE, "request": {}}])
-
-
-def test_finding_record_rejects_a_non_string_disposition() -> None:
-    """A JSON null disposition is not converted to the text None."""
-    with pytest.raises(ValueError, match="disposition"):
-        findings_from_payload([{"source": SOURCE, "disposition": None}])
-
-
-def test_finding_record_rejects_non_string_evidence() -> None:
-    """A JSON null evidence value is not converted to the text None."""
-    with pytest.raises(ValueError, match="evidence"):
-        findings_from_payload([{"source": SOURCE, "evidence": None}])
-
-
-def test_finding_record_requires_a_json_boolean_conflict() -> None:
-    """A string such as false must not set the conflict flag."""
-    with pytest.raises(ValueError, match="conflicted"):
-        findings_from_payload([{"source": SOURCE, "conflicted": "false"}])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("request", {}),
+        ("disposition", None),
+        ("evidence", None),
+        ("conflicted", "false"),
+    ],
+    ids=["request", "disposition", "evidence", "conflicted"],
+)
+def test_finding_record_rejects_malformed_fields(
+    field: str, value: object
+) -> None:
+    """A malformed finding field raises an error naming that field."""
+    with pytest.raises(ValueError, match=field):
+        findings_from_payload([{"source": SOURCE, field: value}])
 
 
 def test_draft_parser_normalizes_an_empty_permalink() -> None:

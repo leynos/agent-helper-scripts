@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 
 import pytest
 
@@ -13,14 +11,11 @@ from review_index_test_support import (
     HEAD,
     OTHER_BASE,
     REQUEST,
-    ROW,
     SOURCE,
     _comment,
     _found,
     _index,
     _row,
-    _run_helper,
-    _write,
 )
 
 from review_index_types import (

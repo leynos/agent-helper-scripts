@@ -999,10 +999,13 @@ and conflict messages in `review_index_messages.py`. `find` and `rebuild` read
 the slurped paginated issue-comment pages that `gh api --paginate --slurp`
 prints; `confirmation` reads recovered finding records or a rebuilt ledger. A
 full-ledger handoff supplies both findings and prior conflicts through
-`--github-findings`; `--prior-conflicts` supplies prior conflict messages on
-their own. None of the commands writes to GitHub. `rebuild` also accepts GitHub
-findings that are not yet in the index. It keeps them, marked conflicted, with
-a supplied disposition such as `fixed` left in the finding's `disposition`
+`--github-findings`; `--prior-conflicts` accepts either a bare JSON list of
+messages or an object whose `conflicts` field is such a list. None of the
+commands writes to GitHub. `rebuild` also accepts GitHub findings that are not
+yet in the index. It keeps them with `missing_index_row` set; `rebuild` and
+`confirmation` report such a finding as conflicted, while its serialized
+`conflicted` field remains false unless a genuine conflict was already set. A
+supplied disposition such as `fixed` stays in the finding's `disposition`
 field; an omitted disposition stays unknown. When a finding matches a published
 row, a differing known supplied disposition is retained separately in
 `github_dispositions`. `tests/review_index_test_support.py` loads the shipped
