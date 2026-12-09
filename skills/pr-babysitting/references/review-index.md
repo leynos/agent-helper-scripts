@@ -47,11 +47,11 @@ only through the existing
 An ambiguous create or edit requires a fresh readback before retrying.
 
 A persisted `conflicted` flag is not cleared by recovery. To reconcile it, read
-the finding's retained `github_*` observations and conflict messages, update the
-published index or the GitHub evidence, then edit the handoff to remove
+the finding's retained `github_*` observations and conflict messages, update
+the published index or the GitHub evidence, then edit the handoff to remove
 `conflicted`, the reconciled `github_*` fields and the stale conflict messages
-while preserving evidence that still applies. Rebuild only after the evidence is
-reconciled, and never clear the flag without recording the resolution.
+while preserving evidence that still applies. Rebuild only after the evidence
+is reconciled, and never clear the flag without recording the resolution.
 
 ## Maintain the published index
 
