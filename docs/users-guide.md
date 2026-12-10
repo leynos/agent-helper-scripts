@@ -1022,9 +1022,10 @@ the current GitHub objects and retained execution records, preserving findings
 whose disposition is unknown and keeping unsent drafts pending. A recovered
 local result is labelled local until it is published. The skill ships
 `scripts/review_index.py` for the mechanical lookup and recovery; it reads saved
-`gh api --paginate --slurp` output and never posts or edits. `rebuild` refuses
-an index this identity cannot edit; use `--no-edit` to make that check explicit
-and coordinate with the index owner before recovery.
+`gh api --paginate --slurp` output and never posts or edits. `rebuild` assumes
+the selected index is editable unless `--no-edit` is supplied; pass that flag
+to refuse an index this identity cannot edit, and coordinate with the index
+owner before recovery.
 
 Standalone responses begin with an `In response to:` line for each source
 object and ask CodeRabbit to link each source and the reviewed candidate in

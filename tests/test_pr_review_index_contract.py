@@ -225,6 +225,8 @@ def test_users_guide_documents_the_published_index() -> None:
         "coverage gaps",
         "pending confirmations",
         "scripts/review_index.py",
+        "assumes the selected index is editable",
+        "--no-edit",
     ):
         assert fragment in section_text
 

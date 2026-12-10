@@ -56,6 +56,13 @@ RULE_CITATIONS = {
         "Coordinate with the index owner when there are competing matches or"
         " the current identity cannot edit the comment.",
     ),
+    "rebuild-no-edit": RuleCitation(
+        "index",
+        "Find or recover the ledger and index",
+        "Pass `--no-edit` to `rebuild` when the current identity cannot edit"
+        " the selected index, and coordinate with the index owner before"
+        " recovery.",
+    ),
     "update-in-place": RuleCitation(
         "index",
         "Find or recover the ledger and index",

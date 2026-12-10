@@ -29,8 +29,10 @@ creating an index. It reports `absent` with `create`, `found` with `update` or
 ledger to recover the published rows while keeping unsent drafts pending. Use
 `confirmation` to report whether each recovered finding's confirmation still
 covers the candidate pair. Pass any GitHub findings not yet in the index to
-`rebuild` so recovery preserves them. The helper never posts or edits; publish
-through the comment routes below.
+`rebuild` so recovery preserves them. Pass `--no-edit` to `rebuild` when the
+current identity cannot edit the selected index, and coordinate with the index
+owner before recovery. The helper never posts or edits; publish through the
+comment routes below.
 
 To update the index in place, select the comment-token whose login matches the
 index author, scope it to the PATCH, and read the body back. The posting helper
