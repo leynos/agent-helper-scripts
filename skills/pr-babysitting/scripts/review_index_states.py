@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Interpret the explicit states a confirmation cell or field can state.
 
-The module recognises ``pending`` and ``unavailable`` forms. It is used by
+The module recognizes ``pending`` and ``unavailable`` forms. It is used by
 :mod:`review_index_parser` for index cells, by :mod:`review_index_records` for
 handoff fields and by :mod:`review_index_confirmation` when comparing published
 and supplied evidence.
