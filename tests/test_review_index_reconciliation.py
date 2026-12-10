@@ -124,10 +124,14 @@ def test_rebuild_preserves_unknown_findings_and_pending_drafts() -> None:
 
 def test_rebuild_without_an_index_keeps_pending_drafts() -> None:
     """A lost or unpublished index does not discard local coordination."""
+    lookup = find_index((), 326)
     ledger = rebuild_ledger(
-        find_index((), 326),
+        lookup.state,
+        lookup.action,
         (Draft("unposted"),),
-        (LocalEvidence(BASE, "gates"),), index_findings=())
+        (LocalEvidence(BASE, "gates"),),
+        index_findings=(),
+    )
     assert ledger.findings == ()
     assert [draft.body for draft in ledger.pending_drafts] == ["unposted"]
     assert [item.revision for item in ledger.evidence] == [BASE]
@@ -137,7 +141,9 @@ def test_rebuild_refuses_a_competing_index() -> None:
     """Recovery does not return an empty ledger when the index is ambiguous."""
     lookup = find_index(((_index(7), _index(8)),), 326)
     with pytest.raises(ValueError, match="competing"):
-        rebuild_ledger(lookup, (), (), index_findings=())
+        rebuild_ledger(
+            lookup.state, lookup.action, (), (), index_findings=()
+        )
 
 
 def test_rebuild_reads_an_edited_banner_in_place() -> None:
@@ -769,7 +775,9 @@ def test_rebuild_refuses_an_uneditable_index() -> None:
     """An uneditable lookup is not a recovery subject."""
     lookup = find_index(((_index(7),),), 326, can_edit=False)
     with pytest.raises(ValueError, match="not editable"):
-        rebuild_ledger(lookup, (), (), index_findings=())
+        rebuild_ledger(
+            lookup.state, lookup.action, (), (), index_findings=()
+        )
 
 
 

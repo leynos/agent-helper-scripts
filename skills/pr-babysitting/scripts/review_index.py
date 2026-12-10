@@ -142,7 +142,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             else ()
         )
         ledger = rebuild_ledger(
-            lookup,
+            lookup.state,
+            lookup.action,
             drafts,
             evidence,
             github_findings,

@@ -159,8 +159,10 @@ def _rebuild(
     prior: tuple[str, ...] = (),
 ) -> RecoveredLedger:
     """Rebuild a ledger from one index comment and supplied findings."""
+    lookup = _found(index)
     return rebuild_ledger(
-        _found(index),
+        lookup.state,
+        lookup.action,
         drafts,
         evidence,
         findings,

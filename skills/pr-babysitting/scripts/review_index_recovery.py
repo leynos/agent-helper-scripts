@@ -17,14 +17,14 @@ from review_index_types import (
     COORDINATE,
     Draft,
     Finding,
-    IndexLookup,
     LocalEvidence,
     RecoveredLedger,
 )
 
 
 def rebuild_ledger(
-    lookup: IndexLookup,
+    state: str,
+    action: str,
     drafts: Iterable[Draft],
     local_evidence: Iterable[LocalEvidence],
     github_findings: Iterable[Finding] = (),
@@ -40,10 +40,12 @@ def rebuild_ledger(
 
     Parameters
     ----------
-    lookup : IndexLookup
-        The index lookup. A competing, uneditable or agreed-missing result is
-        not a recovery subject and raises instead of returning a partial
-        ledger.
+    state : str
+        The lookup state. A competing or agreed-missing result is not a
+        recovery subject and raises instead of returning a partial ledger.
+    action : str
+        The lookup action. A ``coordinate`` action raises because recovery
+        needs an editable index.
     index_findings : Iterable[Finding]
         Findings already parsed from the selected index by the adapter layer.
     drafts : Iterable[Draft]
@@ -70,15 +72,15 @@ def rebuild_ledger(
         silent empty result. This is the recovery contract, not a CLI-only
         condition.
     """
-    if lookup.state == COMPETING:
+    if state == COMPETING:
         raise ValueError(
             "competing review indexes require coordination; pass the agreed ID"
         )
-    if lookup.state == AGREED_MISSING:
+    if state == AGREED_MISSING:
         raise ValueError(
             "the agreed index ID was not found; coordinate before recovery"
         )
-    if lookup.action == COORDINATE:
+    if action == COORDINATE:
         raise ValueError(
             "the selected index is not editable by this identity;"
             " coordinate before recovery"

@@ -171,8 +171,10 @@ def test_rebuild_keeps_exactly_the_unpublished_drafts(
     drafts: list[Draft],
 ) -> None:
     """Pending drafts are exactly the drafts without a published permalink."""
+    lookup = find_index((), 326)
     ledger = rebuild_ledger(
-        find_index((), 326), drafts, (), index_findings=())
+        lookup.state, lookup.action, drafts, (), index_findings=()
+    )
     assert ledger.pending_drafts == tuple(
         draft for draft in drafts if draft.published_url is None
     ), "pending drafts must be exactly the unpublished drafts"
@@ -196,7 +198,11 @@ def test_rebuild_preserves_every_published_disposition(
     index = Comment(id=9, body=_index_body(rows))
     lookup = find_index(((index,),), 326)
     ledger = rebuild_ledger(
-        lookup, (), (), index_findings=parse_index_table(index.body)
+        lookup.state,
+        lookup.action,
+        (),
+        (),
+        index_findings=parse_index_table(index.body),
     )
     assert [finding.disposition for finding in ledger.findings] == [
         disposition or UNKNOWN for disposition in dispositions
