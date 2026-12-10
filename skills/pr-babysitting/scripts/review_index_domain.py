@@ -106,6 +106,20 @@ def unavailable_conflict(
                 supplied_candidate=supplied[1],
             )
         )
+    elif (
+        finding.github_confirmation
+        and is_response_url(finding.github_confirmation)
+    ):
+        supplied = (finding.github_confirmation, None)
+        seen.add(supplied)
+        records.append(
+            Conflict(
+                finding,
+                "unavailable-aux",
+                supplied=supplied[0],
+                supplied_candidate=None,
+            )
+        )
     for retained in finding.github_confirmations:
         key = (retained.url, retained.candidate)
         if key in seen:

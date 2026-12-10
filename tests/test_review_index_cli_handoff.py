@@ -574,3 +574,48 @@ def test_cli_serialized_handoff_keeps_a_persisted_conflict(
     )
     assert state.returncode == 0, state.stderr
     assert json.loads(state.stdout)[0]["state"] == CONFLICTED
+
+
+def test_cli_handoff_keeps_a_scalar_only_response_conflicted(
+    tmp_path: Path,
+) -> None:
+    """A scalar-only unbound response stays conflicted across a JSON handoff."""
+    pages = _write(
+        tmp_path,
+        "pages.json",
+        [[{"id": 7, "body": _index(
+            7, rows=(_row(confirmation="unavailable"),)
+        ).body}]],
+    )
+    findings = _write(
+        tmp_path,
+        "findings.json",
+        [{"source": SOURCE, "github_confirmation": CONFIRMATION}],
+    )
+    first = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings),
+        str(pages),
+    )
+    assert first.returncode == 0, first.stderr
+    result = json.loads(first.stdout)
+    assert result["findings"][0]["conflicted"] is True
+    assert len(result["conflicts"]) == 1
+    handoff = _write(
+        tmp_path, "handoff.json", {"findings": result["findings"]}
+    )
+    second = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(handoff),
+        str(pages),
+    )
+    assert second.returncode == 0, second.stderr
+    second_result = json.loads(second.stdout)
+    assert second_result["findings"][0]["conflicted"] is True
+    assert second_result["conflicts"] == result["conflicts"]

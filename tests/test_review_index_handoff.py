@@ -229,3 +229,17 @@ def test_persisted_confirmation_conflict_survives_a_missing_row() -> None:
         )
         == CONFLICTED
     )
+
+
+def test_scalar_only_unbound_response_is_stable_across_replays() -> None:
+    """A scalar-only response reports one conflict before and after replay."""
+    index = _index(7, rows=(_row(confirmation="unavailable"),))
+    finding = Finding(SOURCE, github_confirmation=CONFIRMATION)
+    first = _replay(index, (finding,))
+    first_messages = _messages(first.conflicts)
+    assert len(first_messages) == 1
+    assert "supplied auxiliary" in first_messages[0]
+    assert first.findings[0].conflicted is True
+    second = _replay(index, first.findings)
+    assert _messages(second.conflicts) == first_messages
+    assert second.findings[0].conflicted is True
