@@ -340,7 +340,7 @@ def test_status_only_refresh_reconciles_the_complete_rollup(
         bindings="status_checkpoint_seconds=1\n",
     )
 
-    assert len(double.calls("pr", "view")) == 3
+    assert len(double.calls("pr", "view")) == 4
     assert (bundle / "status-check.last").is_file()
     assert (bundle / "status-only.stop").read_text().strip() == "terminal"
     assert "reads=2" in (bundle / "status-only.bound").read_text()
@@ -454,7 +454,7 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
     elapsed = time.monotonic() - started
     remaining = max(0.0, last_refresh + 5 - started_wall)
 
-    assert len(second.calls("pr", "view")) == 2
+    assert len(second.calls("pr", "view")) == 3
     first_resumed_read = min(second.call_times("pr", "view"))
     assert first_resumed_read >= last_refresh + 5 - 1.0, (
         "the first resumed read must wait out the checkpoint interval"
@@ -1092,3 +1092,96 @@ def test_status_only_provider_present_run_matches(tmp_path: Path) -> None:
     graphql_calls = double.calls("api", "graphql")
     assert graphql_calls
     assert all(_api_host(call) == "github.com" for call in graphql_calls)
+
+
+def _run_status_only_provider(
+    tmp_path: Path, **overrides: typ.Any
+) -> tuple[GhDouble, Path]:
+    """Run the status-only path with a provider-resolved expectation."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir(exist_ok=True)
+    expected = bundle / "expected-checks.txt"
+    expected.write_text("app-a::Build\n", encoding="utf-8")
+    options: dict[str, typ.Any] = {
+        "status_check_rollup": [
+            {
+                "__typename": "CheckRun",
+                "name": "Build",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "workflowName": "",
+                "detailsUrl": "https://app.example/build",
+            }
+        ],
+        "pr_checks": _STATUS_ONLY_CHECKS,
+        "graphql_rollup": [
+            {
+                "__typename": "CheckRun",
+                "name": "Build",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "checkSuite": {"app": {"slug": "app-a", "name": "App A"}},
+            }
+        ],
+    }
+    options.update(overrides)
+    return _run_fallback(
+        tmp_path,
+        options,
+        bundle=bundle,
+        budget=10,
+        snippets=("Status-only pull requests",),
+        bindings=(
+            "status_checkpoint_seconds=1\n"
+            f"expected_checks_file={shlex.quote(str(expected))}\n"
+        ),
+    )
+
+
+def test_status_only_provider_path_rechecks_identity_before_terminal(
+    tmp_path: Path,
+) -> None:
+    """A provider-resolved rollup still revalidates the live candidate."""
+    double, bundle = _run_status_only_provider(
+        tmp_path,
+        pr_view_head_sequence=[
+            Assignment().expected_sha,
+            Assignment().expected_sha,
+            Assignment().expected_sha,
+        ],
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "terminal"
+    assert len(double.calls("pr", "view")) == 3
+
+
+def test_status_only_provider_path_stops_on_candidate_movement(
+    tmp_path: Path,
+) -> None:
+    """A head change after the provider snapshot stops as superseded."""
+    _, bundle = _run_status_only_provider(
+        tmp_path,
+        pr_view_head_sequence=[
+            Assignment().expected_sha,
+            Assignment().expected_sha,
+            "head2",
+        ],
+    )
+
+    assert (bundle / "status-only.stop").read_text().strip() == "superseded"
+    assert (bundle / "attempt.superseded").is_file()
+
+
+def test_status_only_provider_path_holds_on_final_read_failure(
+    tmp_path: Path,
+) -> None:
+    """A failed final identity read is incomplete, not terminal."""
+    _, bundle = _run_status_only_provider(
+        tmp_path,
+        pr_view_rate_limit_after=2,
+    )
+
+    stop = (bundle / "status-only.stop").read_text().strip()
+    assert stop != "terminal", stop
+    assert (bundle / "status-check-status-only-live.stderr").is_file()
+    assert (bundle / "status-check.backoff").is_file()

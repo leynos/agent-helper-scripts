@@ -75,9 +75,10 @@ satisfy rather than restating the script.
 
 Record `execution_allowance_seconds` from the runtime's foreground limit
 (default 1800), `status_checkpoint_seconds` from the assignment (default 60),
-and `reconcile_timeout_seconds` (default 30). Record the expected check or
-workflow names for this candidate in `$bundle_dir/expected-checks.txt`, one per
-line, and capture the expected head and base. Check the shared
+and `reconcile_timeout_seconds` (default 30). Record the expected check names
+for this candidate in `$bundle_dir/expected-checks.txt`, one per line, and
+capture the expected head and base. A plain entry matches a check name or
+commit-status context, not a workflow name. Check the shared
 `status-check.backoff` and `status-check.blocked` state before resolving the
 URL; while it is active, record `stop_reason=backoff` and start no listener. A
 rate-limited URL read records the shared state too. A failed copy of a
@@ -92,23 +93,23 @@ reads the complete `statusCheckRollup` from `gh pr view`, not the deduplicated
 `gh pr checks` view, so duplicate names from different providers and optional
 failures remain visible. If `$bundle_dir/expected-checks.txt` is non-empty,
 every named check or context must appear before the set can be terminal. A
-`workflow::name` entry also matches a check-suite app slug/name or a status
-creator login from one bounded GraphQL query over the commit's
+`workflow::name` entry additionally requires a check-suite app slug/name or a
+status creator login from one bounded GraphQL query over the commit's
 `statusCheckRollup.contexts` when the rollup row omits provider identity. That
-query must be complete: an absent connection, a missing cursor, or more than
-ten pages is incomplete evidence, not a missing check, and is left for the next
-checkpoint. Each read is bounded by `reconcile_timeout_seconds` and the
-remaining call deadline. A failed or timed-out `gh pr view` records
-`observation-error`, as does a `gh pr checks` exit other than `0`, `1`, `8`, or
-`124` or a rate-limit response named on its standard error. A `124` is the
-bounded read itself, not a transport failure. A rate-limited `gh pr view` skips
-the `gh pr checks` request for that checkpoint and records the shared backoff
-or block; a rate-limited `gh pr checks` records the same. A `gh pr checks` exit
-`8` or `124`, or an empty table, keeps the wait open until the next complete
-read, because a rerun can start between the two reads. Before a terminal stop,
-one bounded `gh pr view` read revalidates the live head and base; a change
-records `superseded`. A changed head or base records `superseded`, never
-`terminal`.
+query must be complete: an absent connection, a missing cursor, a cursor that
+does not advance, or more than ten pages is incomplete evidence, not a missing
+check, and is left for the next checkpoint. Each read is bounded by
+`reconcile_timeout_seconds` and the remaining call deadline. A failed or
+timed-out `gh pr view` records `observation-error`, as does a `gh pr checks`
+exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
+standard error. A `124` is the bounded read itself, not a transport failure. A
+rate-limited `gh pr view` skips the `gh pr checks` request for that checkpoint
+and records the shared backoff or block; a rate-limited `gh pr checks` records
+the same. A `gh pr checks` exit `8` or `124`, or an empty table, keeps the wait
+open until the next complete read, because a rerun can start between the two
+reads. Before a terminal stop, one bounded `gh pr view` read revalidates the
+live head and base; a change records `superseded`. A changed head or base
+records `superseded`, never `terminal`.
 
 The observer polls only local log files between GitHub reads; the independent
 status checkpoint is the only periodic API read. Each call writes its own

@@ -1393,19 +1393,19 @@ status checkpoint, and stops the listener intentionally once every applicable
 check is terminal. Each read is bounded by `reconcile_timeout_seconds` and the
 remaining call deadline. The terminal test reads the complete
 `statusCheckRollup` from `gh pr view`, not the deduplicated `gh pr checks`
-view, and requires every entry in `expected-checks.txt` to appear. An entry is
-either a check name or context, matched against any provider, or
-`workflow::name`, which requires a row from that workflow or provider. The
-provider part may name a workflow or status context from the rollup, or an app
-slug/name or status creator login resolved from one bounded GraphQL query over
-the commit's `statusCheckRollup.contexts`; this is how duplicate names from
-different providers are kept distinct. The reader follows `pageInfo.endCursor`
-through at most ten pages and accepts a complete result within that bound. An
-absent connection, a missing cursor, an exceeded bound, or a failed page is
-incomplete evidence for that checkpoint, not a missing check. The shared block
-defines `fetch_provider_rollup_to`, `fetch_live_candidate`,
-`gather_reconcile_evidence`, and `confirm_read` as command steps;
-`expected_entry_present`, `provider_entry_present`, and
+view, and requires every entry in `expected-checks.txt` to appear. A plain
+entry is a check name or context, matched against any provider and never
+against a workflow name; `workflow::name` requires a row from that workflow or
+provider. The provider part may name a workflow or status context from the
+rollup, or an app slug/name or status creator login resolved from one bounded
+GraphQL query over the commit's `statusCheckRollup.contexts`; this is how
+duplicate names from different providers are kept distinct. The reader follows
+`pageInfo.endCursor` through at most ten pages and accepts a complete result
+within that bound. An absent connection, a missing or non-advancing cursor, an
+exceeded bound, or a failed page is incomplete evidence for that checkpoint,
+not a missing check. The shared block defines `fetch_provider_rollup_to`,
+`fetch_live_candidate`, `gather_reconcile_evidence`, and `confirm_read` as
+command steps; `expected_entry_present`, `provider_entry_present`, and
 `live_candidate_matches` as pure predicates; and `decide_checkpoint` and
 `decide_confirmation` as pure decisions over explicit inputs. It also defines
 `now_epoch`, which reads `SCRUTINEER_NOW` when a test pins the clock and
@@ -1491,22 +1491,23 @@ foreground allowance defers the refresh to the next call. A watcher that exits
 refresh. A pull request with no candidate Actions run uses a status-only loop
 instead, with the same 60-second interval, backoff, block, and evidence rules;
 it reads the complete `statusCheckRollup`, revalidates the candidate and
-expected checks, and stops on a terminal observation, supersession, a block, or
-the call bound. It preserves `status-check.last` across calls so the interval
-holds, refreshes the Actions run links before a terminal stop so a newly
-started run stops as `new-runs`, and reports a `bounded-call` stop when the
-foreground allowance expires before the assignment deadline. A `124` from
-assignment-budget expiry is recorded as a distinct `deadline-reached` outcome;
-one from the execution allowance or status checkpoint is a bounded-call
-checkpoint. Neither is a workflow failure. A stream listener's own `8` is an
-observation checkpoint rather than a deadline or a failure. While a status
-refresh records a future rate-limit reset or an unresolved block,
-`status-check.deferred` carries that decision to the attempt snapshot,
-latest-attempt recheck, and failure-log retrieval: those steps make no API call
-and write `view.deferred`, `recheck.deferred`, or `failed-log.deferred` so the
-evidence stays visibly incomplete until a reset is available. An observation
-deadline stops only local observation; hosted runs are never cancelled. The
-assignment never reruns, dispatches, approves, merges, or edits a workflow.
+expected checks, re-reads the live head and base after the provider snapshot,
+and stops on a terminal observation, supersession, a block, or the call bound.
+It preserves `status-check.last` across calls so the interval holds, refreshes
+the Actions run links before a terminal stop so a newly started run stops as
+`new-runs`, and reports a `bounded-call` stop when the foreground allowance
+expires before the assignment deadline. A `124` from assignment-budget expiry
+is recorded as a distinct `deadline-reached` outcome; one from the execution
+allowance or status checkpoint is a bounded-call checkpoint. Neither is a
+workflow failure. A stream listener's own `8` is an observation checkpoint
+rather than a deadline or a failure. While a status refresh records a future
+rate-limit reset or an unresolved block, `status-check.deferred` carries that
+decision to the attempt snapshot, latest-attempt recheck, and failure-log
+retrieval: those steps make no API call and write `view.deferred`,
+`recheck.deferred`, or `failed-log.deferred` so the evidence stays visibly
+incomplete until a reset is available. An observation deadline stops only local
+observation; hosted runs are never cancelled. The assignment never reruns,
+dispatches, approves, merges, or edits a workflow.
 
 Only `status=completed` with `conclusion=success` counts as success. Every
 other conclusion, and any pending, missing, or inaccessible requested work, is

@@ -629,10 +629,10 @@ agent_tools_subagents:
       validation, Molecule role tests). Provides CodeRabbit review monitoring
       through an explicitly requested `coderabbit review --agent` pass and
       monitors GitHub Actions success/failure, preferring GitHub Event Streams
-      for pull-request check-suite waits and falling back to bounded
-      `gh run watch` polling for standalone Actions runs, older CLIs,
-      unavailable preview access, and uncovered commit statuses. Returns an
-      evidence-backed summary bundle with
+      for pull-request check-suite waits and falling back to bounded polling:
+      `gh run watch` for standalone Actions runs, and direct status reads for
+      uncovered commit statuses, older CLIs, and unavailable preview access.
+      Returns an evidence-backed summary bundle with
       run results and captured failure logs to the summoning agent. Scopes
       docs-only diffs to Markdown gates; supports monitoring-only assignments
       for PR and post-merge workflows. Do not use to author code or
@@ -1203,6 +1203,7 @@ agent_tools_subagents:
           : > "$provider_pages_file"
           provider_query='query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion checkSuite{app{slug name}}} ... on StatusContext{context state creator{login} targetUrl}}}}}}}}'
           while :; do
+            provider_previous_cursor=$provider_cursor
             provider_seconds=$(( provider_deadline - $(now_epoch) ))
             if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
               provider_seconds=$reconcile_timeout_seconds
@@ -1274,7 +1275,9 @@ agent_tools_subagents:
             provider_cursor=$(printf '%s' "$provider_page_json" | jq -r \
               '.data.repository.object.statusCheckRollup.contexts.pageInfo.endCursor // empty' \
               2>/dev/null) || provider_cursor=""
-            if [ -z "$provider_cursor" ] || [ "$provider_page" -ge 10 ]; then
+            if [ -z "$provider_cursor" ] \
+              || [ "$provider_cursor" = "$provider_previous_cursor" ] \
+              || [ "$provider_page" -ge 10 ]; then
               provider_result=incomplete
               return 1
             fi
@@ -1306,7 +1309,7 @@ agent_tools_subagents:
             *)
               jq -e --arg name "$entry" \
                 '.statusCheckRollup[] | select(
-                  .name == $name or .context == $name or .workflowName == $name
+                  .name == $name or .context == $name
                 )' "$entry_json" >/dev/null 2>&1
               ;;
           esac
@@ -1494,9 +1497,12 @@ agent_tools_subagents:
       - Resolve the PR URL and run the listener as a joined background child
         of one foreground observer call. Set `execution_allowance_seconds`
         (default 1800), `status_checkpoint_seconds` (default 60), and
-        `reconcile_timeout_seconds` (default 30). Record the expected check or
-        workflow names in `$bundle_dir/expected-checks.txt` and capture the
-        expected head and base. Check the shared `status-check.backoff` and
+        `reconcile_timeout_seconds` (default 30). Record the expected check
+        names in `$bundle_dir/expected-checks.txt` and capture the expected
+        head and base. A plain name matches a check name or commit-status
+        context, not a workflow name; a `provider::name` entry additionally
+        requires the app slug or name, or the status creator, that owns the
+        check. Check the shared `status-check.backoff` and
         `status-check.blocked` state before resolving the URL; while it is
         active, record `stop_reason=backoff` and start no listener. A
         rate-limited URL read records the shared state too. A failed copy of a
@@ -1888,7 +1894,7 @@ agent_tools_subagents:
               fi
             done < "$call_expected_checks"
           fi
-          if [ "$provider_result" != none ]; then
+          if [ -n "${expected_head:-}" ] && [ -n "${expected_base:-}" ]; then
             live_seconds=$(( call_deadline - $(now_epoch) ))
             if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
               live_seconds=$reconcile_timeout_seconds
@@ -2472,7 +2478,8 @@ agent_tools_subagents:
                   fi
                 fi
               fi
-              if [ "$provider_result" != none ] \
+              if [ -n "${expected_head:-}" ] && [ -n "${expected_base:-}" ] \
+                && [ "$all_terminal" -eq 1 ] \
                 && [ "$status_only_hold" -eq 0 ]; then
                 live_seconds=$(( status_only_deadline - $(now_epoch) ))
                 if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
@@ -2552,7 +2559,12 @@ agent_tools_subagents:
         Each checkpoint reads the complete `statusCheckRollup` from
         `gh pr view`, compares the live head and base with the assigned
         candidate, and requires every name in `expected-checks.txt` before it
-        can stop. A changed head or base writes `attempt.superseded`; a read
+        can stop. A plain name matches a check name or commit-status context,
+        not a workflow name; a `provider::name` entry additionally requires
+        the app or status creator that owns the check. A terminal checkpoint
+        re-reads the live head and base after the provider snapshot, so a
+        movement between those reads stops as `superseded` rather than
+        `terminal`. A changed head or base writes `attempt.superseded`; a read
         failure, unresolved block, terminal observation, or the call bound
         writes its reason to `status-only.stop`. Each checkpoint is due no more
         often than `status_checkpoint_seconds` across calls: the loop reads
@@ -2620,7 +2632,10 @@ agent_tools_subagents:
         recorded, so a fork run without a run-bound base is not watched. A `pull_request` run reports the PR
         head as its `headSha` while GitHub actually builds a synthetic merge of
         that head into the base, so record the association rather than claiming
-        the run built the head commit itself. Keep post-merge integration
+        the run built the head commit itself. A rate limit or block recorded
+        by the PR base read leaves the candidate `base-unverified` and skips
+        the run-bound base read; check the shared gate again before that
+        request and never issue it during backoff. Keep post-merge integration
         evidence separate from PR-head evidence:
 
         ```bash
@@ -2676,7 +2691,18 @@ agent_tools_subagents:
                 > "$bundle_dir/attempt.superseded"
             fi
           fi
-          if [ -n "${pr_number:-}" ]; then
+          run_base_deferred=0
+          if [ -n "${pr_number:-}" ] && status_gate_active \
+            && { [ "$candidate_state" = verified ] \
+              || [ "$candidate_state" = pr-head-synthetic-merge ]; }; then
+            run_base_deferred=1
+            candidate_state=base-unverified
+            printf 'run base read deferred: backoff or block\n' \
+              > "$bundle_dir/verification.incomplete"
+          fi
+          if [ -n "${pr_number:-}" ] && [ "$run_base_deferred" -eq 0 ] \
+            && { [ "$candidate_state" = verified ] \
+              || [ "$candidate_state" = pr-head-synthetic-merge ]; }; then
             run_base_host=${GH_HOST:-github.com}
             run_base_repo=$repo
             case "$repo" in
@@ -2769,7 +2795,6 @@ agent_tools_subagents:
         refresh_status() {
           [ -n "${pr_number:-}" ] || return 0
           if status_gate_active; then
-            : > "$status_due_file"
             return 1
           fi
           now=$(now_epoch)
@@ -2778,7 +2803,6 @@ agent_tools_subagents:
             refresh_seconds=$reconcile_timeout_seconds
           fi
           if [ "$refresh_seconds" -le 0 ]; then
-            : > "$status_due_file"
             return 1
           fi
           status_tsv="$bundle_dir/status-check-$call_tag-$(date +%s%N).tsv"
@@ -2799,7 +2823,6 @@ agent_tools_subagents:
               printf 'status read incomplete: exit=%s\n' "$refresh_status_code"
               cat "$status_stderr" 2>/dev/null || true
             } > "$status_error"
-            : > "$status_due_file"
             refresh_rate_limited=0
             refresh_status_stderr=$status_stderr
             if grep -qiE 'rate limit|HTTP 429' \
@@ -2808,7 +2831,6 @@ agent_tools_subagents:
             fi
             return 2
           fi
-          rm -f "$status_due_file"
           return 0
         }
         now=$(now_epoch)
@@ -2819,6 +2841,7 @@ agent_tools_subagents:
           refresh_status || refresh_status_result=$?
           case "$refresh_status_result" in
             2)
+              : > "$status_due_file"
               printf 'failed\n' > "$watch_call/status.refresh"
               if [ "${refresh_rate_limited:-0}" -eq 1 ]; then
                 record_rate_limit "$refresh_status_stderr" graphql \
@@ -2829,8 +2852,12 @@ agent_tools_subagents:
                 fi
               fi
               ;;
-            1) printf 'deferred\n' > "$watch_call/status.refresh" ;;
+            1)
+              : > "$status_due_file"
+              printf 'deferred\n' > "$watch_call/status.refresh"
+              ;;
             *)
+              rm -f "$status_due_file"
               printf 'ok\n' > "$watch_call/status.refresh"
               now_epoch > "$status_last_file"
               last_status=$(cat "$status_last_file" 2>/dev/null \
@@ -2896,6 +2923,7 @@ agent_tools_subagents:
           refresh_status || refresh_status_result=$?
           case "$refresh_status_result" in
             2)
+              : > "$status_due_file"
               printf 'failed\n' > "$watch_call/status.refresh"
               if [ "${refresh_rate_limited:-0}" -eq 1 ]; then
                 record_rate_limit "$refresh_status_stderr" graphql \
@@ -2906,8 +2934,12 @@ agent_tools_subagents:
                 fi
               fi
               ;;
-            1) printf 'deferred\n' > "$watch_call/status.refresh" ;;
+            1)
+              : > "$status_due_file"
+              printf 'deferred\n' > "$watch_call/status.refresh"
+              ;;
             *)
+              rm -f "$status_due_file"
               printf 'ok\n' > "$watch_call/status.refresh"
               now_epoch > "$status_last_file"
               last_status=$(cat "$status_last_file" 2>/dev/null \
@@ -3080,7 +3112,8 @@ agent_tools_subagents:
           fi
           if [ -n "${pr_number:-}" ] && [ "$recheck_base_skipped" -eq 0 ]; then
             recheck_base_status=0
-            recheck_base_json=$(timeout 10s gh pr view "$pr_number" \
+            recheck_base_json=$(timeout "${recheck_seconds}s" \
+              gh pr view "$pr_number" \
               --repo "$repo" --json headRefOid,baseRefOid \
               2> "$bundle_dir/recheck-base.stderr") \
               || recheck_base_status=$?

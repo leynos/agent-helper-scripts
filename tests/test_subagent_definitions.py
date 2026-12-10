@@ -561,12 +561,13 @@ def test_scrutineer_description_names_stream_default_and_polling_fallback() -> N
         in description
     ), "Event Streams must be the named preference for hosted PR waits"
     assert (
-        "falling back to bounded `gh run watch` polling for standalone Actions"
-        " runs, older CLIs, unavailable preview access, and uncovered commit"
-        " statuses"
+        "falling back to bounded polling: `gh run watch` for standalone"
+        " Actions runs, and direct status reads for uncovered commit statuses,"
+        " older CLIs, and unavailable preview access"
     ) in description, (
-        "gh run watch must be the bounded fallback for standalone Actions runs, "
-        "older CLIs, unavailable preview access, and uncovered commit statuses"
+        "the fallback must scope gh run watch to standalone Actions runs and "
+        "use direct status reads for commit statuses, older CLIs, and "
+        "unavailable preview access"
     )
     assert not re.search(
         r"default[^.]*gh run watch|gh run watch[^.]*default",

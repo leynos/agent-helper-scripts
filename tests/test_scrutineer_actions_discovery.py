@@ -473,6 +473,75 @@ def test_resolution_and_verification_defer_during_backoff(
         assert (tmp_path / "verification.deferred").is_file()
 
 
+def test_run_base_read_defers_when_the_gate_is_active(
+    tmp_path: Path,
+) -> None:
+    """A base-read rate limit must gate the run-bound base read."""
+    reset_at = int(time.time()) + 600
+    context: dict[str, typ.Any] = {
+        "bundle_dir": tmp_path,
+        "assignment": Assignment(),
+        "double_assignment": None,
+        "options": {
+            "pr_view_exit": 1,
+            "pr_view_stderr": (
+                "HTTP 403: API rate limit exceeded.\n"
+                f"x-ratelimit-reset: {reset_at}\n"
+            ),
+        },
+    }
+
+    _execute(context, snippet_containing(VERIFICATION))
+
+    assert context["completed"].returncode == 0, context["completed"].stderr
+    assert not any(
+        "actions/runs" in part
+        for call in context["double"].calls("api")
+        for part in call
+    ), "the run-bound base read must wait for the shared gate"
+    incomplete = (tmp_path / "verification.incomplete").read_text()
+    assert "base read incomplete" in incomplete, incomplete
+
+
+def test_run_base_read_does_not_overwrite_a_sha_mismatch(
+    tmp_path: Path,
+) -> None:
+    """A head mismatch established first must survive the run-base step."""
+    assignment = Assignment()
+    context: dict[str, typ.Any] = {
+        "bundle_dir": tmp_path,
+        "assignment": assignment,
+        "double_assignment": None,
+        "options": {
+            "candidate": {
+                "databaseId": int(assignment.run_id),
+                "workflowName": "CI",
+                "event": "pull_request",
+                "headSha": "0" * 40,
+                "status": "completed",
+                "conclusion": "failure",
+                "attempt": int(assignment.attempt),
+                "url": (
+                    f"https://github.com/{assignment.repo}/actions/runs/"
+                    f"{assignment.run_id}"
+                ),
+            },
+            "run_base": "f" * 40,
+        },
+    }
+
+    _execute(context, snippet_containing(VERIFICATION))
+
+    assert context["completed"].returncode == 0, context["completed"].stderr
+    identity = (tmp_path / "candidate-identity.txt").read_text()
+    assert "state=sha-mismatch" in identity, identity
+    assert not any(
+        "actions/runs" in part
+        for call in context["double"].calls("api")
+        for part in call
+    ), "a head mismatch must not trigger the run-bound base read"
+
+
 def test_pure_matchers_and_decisions_leave_the_bundle_unchanged(
     tmp_path: Path,
 ) -> None:
@@ -512,6 +581,8 @@ expected_entry_present "Makefile gates" {quoted}
 plain=$?
 expected_entry_present "Other::Makefile gates" {quoted}
 provider=$?
+expected_entry_present "CI" {quoted}
+workflow_only=$?
 dc_reconcile=ok
 dc_live_head=head1
 dc_live_base=base1
@@ -534,8 +605,8 @@ dc_provider_result=complete
 dc_expected_head=head1
 dc_expected_base=base1
 decide_confirmation
-printf '%s %s %s %s\\n' "$plain" "$provider" "$checkpoint" \
-  "$checkpoint_decision"
+printf '%s %s %s %s %s\\n' "$plain" "$provider" "$workflow_only" \
+  "$checkpoint" "$checkpoint_decision"
 '''
     completed = subprocess.run(  # noqa: S603 - fixed arguments.
         [BASH, "-c", script],
@@ -546,7 +617,12 @@ printf '%s %s %s %s\\n' "$plain" "$provider" "$checkpoint" \
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.split() == ["0", "3", "confirm", "terminal"]
+    stdout = completed.stdout.split()
+    assert stdout[:2] == ["0", "3"]
+    assert stdout[2] != "0", (
+        "a workflow name alone must not satisfy a plain check expectation"
+    )
+    assert stdout[3:] == ["confirm", "terminal"]
     assert sorted(path.name for path in tmp_path.iterdir()) == ["rollup.json"]
 
 

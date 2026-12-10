@@ -76,6 +76,7 @@ class ObserverOptions:
     provider_pending_and_complete: bool = False
     provider_paginated: bool = False
     provider_missing_cursor: bool = False
+    provider_stuck_cursor: bool = False
     provider_rate_limit_first: bool = False
     provider_rate_limit_confirm: bool = False
     provider_slow_then_stall: bool = False
@@ -183,6 +184,9 @@ def _environment(
             ),
             "FAKE_PROVIDER_MISSING_CURSOR": (
                 "1" if options.provider_missing_cursor else "0"
+            ),
+            "FAKE_PROVIDER_STUCK_CURSOR": (
+                "1" if options.provider_stuck_cursor else "0"
             ),
             "FAKE_PROVIDER_RATE_LIMIT_FIRST": (
                 "1" if options.provider_rate_limit_first else "0"
@@ -397,13 +401,30 @@ def test_pending_row_under_a_failing_exit_keeps_the_wait_open(
     assert "pass" in (call / "reconcile-1.tsv").read_text()
 
 
-def test_expected_workflow_name_is_matched(tmp_path: Path) -> None:
-    """A workflow name in the expected list matches its check run."""
+def test_workflow_name_alone_does_not_match_a_plain_expectation(
+    tmp_path: Path,
+) -> None:
+    """A plain expectation names a check, not the workflow that owns it."""
     outcome = _run_observer(
         tmp_path,
         ObserverOptions(
             notice="Listening for events.",
             expected_checks="CI",
+            allowance=3,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_plain_check_name_is_matched(tmp_path: Path) -> None:
+    """A plain expectation still matches a check with that exact name."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            expected_checks="Makefile gates",
+            allowance=5,
         ),
     )
 
@@ -880,6 +901,27 @@ def test_provider_rollup_without_a_cursor_is_incomplete(
     )
 
     _assert_stop(tmp_path, outcome, reason="deadline")
+
+
+def test_provider_rollup_with_a_stuck_cursor_is_incomplete(
+    tmp_path: Path,
+) -> None:
+    """A cursor that does not advance stops the reader as incomplete."""
+    outcome = _run_observer(
+        tmp_path,
+        ObserverOptions(
+            notice="Listening for events.",
+            external_providers=True,
+            provider_stuck_cursor=True,
+            expected_checks="app-a::Build",
+            allowance=3,
+        ),
+    )
+
+    _assert_stop(tmp_path, outcome, reason="deadline")
+    call = _latest_call(outcome.bundle)
+    pages = (call / "provider-pages.jsonl").read_text().splitlines()
+    assert len(pages) == 2, "the reader must stop at the repeated cursor"
 
 
 def test_preview_denial_falls_through_to_the_status_only_fallback(
