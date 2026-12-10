@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from review_index_test_support import (
     _replay,
     BASE,
@@ -18,6 +20,7 @@ from review_index_test_support import (
 )
 
 from review_index_types import (
+    Conflict,
     CONFIRMED,
     CONFLICTED,
     UNKNOWN,
@@ -26,10 +29,11 @@ from review_index_types import (
     Finding,
 )
 from review_index_messages import format_conflict
-from review_index_domain import (
+from review_index_confirmation import (
     confirmation_state,
 )
-def _messages(conflicts: object) -> tuple[str, ...]:
+
+def _messages(conflicts: Iterable[Conflict]) -> tuple[str, ...]:
     """Render structured conflicts for message assertions."""
     return tuple(format_conflict(conflict) for conflict in conflicts)
 

@@ -35,9 +35,10 @@ from review_index_types import (
     LocalEvidence,
 )
 
-from review_index_domain import (
+from review_index_confirmation import (
     confirmation_state,
 )
+
 
 from review_index_github import (
     find_index,

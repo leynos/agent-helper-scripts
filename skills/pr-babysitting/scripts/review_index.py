@@ -29,17 +29,15 @@ import json
 from pathlib import Path
 import sys
 
-from review_index_domain import confirmation_state
+from review_index_confirmation import confirmation_state
 from review_index_github import find_index
+from review_index_payloads import ledger_payload, lookup_payload
 from review_index_records import (
+    combine_prior_conflicts,
     comment_pages,
-    conflicts_from_payload,
     drafts_from_payload,
     evidence_from_payload,
     findings_from_payload,
-    ledger_payload,
-    lookup_payload,
-    prior_conflicts_from_payload,
 )
 from review_index_recovery import rebuild_ledger
 from review_index_types import Candidate
@@ -127,13 +125,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             if github_payload is not None
             else ()
         )
-        prior_conflicts = (
-            prior_conflicts_from_payload(_read_json(arguments.prior_conflicts))
+        prior_payload = (
+            _read_json(arguments.prior_conflicts)
             if arguments.prior_conflicts
-            else ()
+            else None
         )
-        if github_payload is not None:
-            prior_conflicts = (*conflicts_from_payload(github_payload), *prior_conflicts)
+        prior_conflicts = combine_prior_conflicts(
+            github_payload, prior_payload
+        )
         ledger = rebuild_ledger(
             lookup,
             drafts,

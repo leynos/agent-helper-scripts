@@ -14,31 +14,42 @@ from review_index_test_support import (
     SOURCE,
     _row,
     REQUEST_ALT,
+    _found,
+    _index,
 )
 
 from review_index_types import (
     CONFIRMED,
+    FOUND,
+    UPDATE,
+    Comment,
+    IndexLookup,
+    RecoveredLedger,
     PENDING,
     Candidate,
     ConfirmationPair,
     Finding,
 )
 
-from review_index_domain import (
+from review_index_confirmation import (
     confirmation_state,
     merge_confirmation,
-    merge_disposition,
-    merge_evidence,
-    merge_notes,
-    merge_request,
-    merge_pair,
     unavailable_conflict,
     differing_conflict,
     supplied_pair,
     competing_supplied_conflict,
     retained_aux_conflict,
+)
+
+from review_index_merge import (
+    merge_disposition,
+    merge_evidence,
+    merge_notes,
+    merge_request,
+    merge_pair,
     merge_findings,
 )
+
 
 from review_index_parser import (
     cells,
@@ -49,7 +60,15 @@ from review_index_messages import (
     format_conflict,
 )
 
+from review_index_payloads import (
+    ledger_payload,
+    lookup_payload,
+)
+
+from review_index_recovery import rebuild_ledger
+
 from review_index_records import (
+    combine_prior_conflicts,
     drafts_from_payload,
     findings_from_payload,
     candidate_field,
@@ -385,3 +404,40 @@ def test_merge_findings_returns_structured_conflicts() -> None:
     merged, conflicts = merge_findings((row,), (supplied,))
     assert merged[0].disposition == "fixed"
     assert conflicts[0].kind == "disposition"
+
+
+def test_records_parse_without_rendering() -> None:
+    """Input conversion returns records without producing payload text."""
+    finding = findings_from_payload([{"source": SOURCE}])[0]
+    assert finding.source == SOURCE
+
+
+def test_payloads_render_without_parsing() -> None:
+    """Payload rendering consumes records without reading JSON input."""
+    lookup = IndexLookup(FOUND, UPDATE, Comment(1, ""), ())
+    assert lookup_payload(lookup)["state"] == FOUND
+    ledger = RecoveredLedger((), (), ())
+    assert ledger_payload(ledger)["conflicts"] == []
+
+
+def test_combine_prior_conflicts_reads_both_inputs() -> None:
+    """The pure combination reads a full ledger, then the dedicated input."""
+    assert combine_prior_conflicts({"conflicts": ["a"]}, ["b"]) == ("a", "b")
+    assert combine_prior_conflicts(None, None) == ()
+    assert combine_prior_conflicts({"findings": []}, {"conflicts": ["c"]}) == (
+        "c",
+    )
+
+
+def test_prior_conflict_text_is_opaque() -> None:
+    """Prior conflict text is carried verbatim without affecting policy."""
+    supplied = Finding(SOURCE, disposition="rejected")
+    ledger = rebuild_ledger(
+        _found(_index(7, rows=(_row(disposition="fixed"),))),
+        (),
+        (),
+        (supplied,),
+        ("rendered before a formatter change",),
+    )
+    assert ledger.prior_conflicts == ("rendered before a formatter change",)
+    assert ledger.conflicts[0].kind == "disposition"

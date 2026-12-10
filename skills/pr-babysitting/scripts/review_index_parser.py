@@ -94,7 +94,7 @@ def cells(line: str) -> list[str] | None:
     return cells
 
 
-def _outside_fences(body: str) -> str:
+def outside_fences(body: str) -> str:
     """Return a comment body without fenced code examples.
 
     A closing fence must use the opening delimiter character, be at least as
@@ -214,7 +214,7 @@ def parse_index_table(body: str) -> tuple[Finding, ...]:
     findings: list[Finding] = []
     seen_sources: set[tuple[str, str]] = set()
     seen_header = False
-    for line in _outside_fences(body).splitlines():
+    for line in outside_fences(body).splitlines():
         row_cells = cells(line)
         if row_cells is None:
             if seen_header:

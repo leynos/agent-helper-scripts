@@ -13,7 +13,7 @@ from hypothesis import assume, given, settings, strategies as st
 
 import review_index_test_support  # noqa: F401  (loads the shipped helper path)
 
-from review_index_domain import confirmation_state
+from review_index_confirmation import confirmation_state
 from review_index_github import find_index
 from review_index_recovery import rebuild_ledger
 from review_index_types import (

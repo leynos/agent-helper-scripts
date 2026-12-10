@@ -993,21 +993,23 @@ create/update/coordinate, rebuilds a lost ledger without promoting drafts, and
 binds confirmations to a base/head pair. Immutable records live in
 `review_index_types.py`; Markdown parsing in `review_index_parser.py`; comment
 selection in `review_index_github.py`; recovery in `review_index_recovery.py`;
-JSON conversion and payloads in `review_index_records.py`; state interpretation
-in `review_index_states.py`; reconciliation policy in `review_index_domain.py`;
-and conflict messages in `review_index_messages.py`. `find` and `rebuild` read
-the slurped paginated issue-comment pages that `gh api --paginate --slurp`
-prints; `confirmation` reads recovered finding records or a rebuilt ledger. A
-full-ledger handoff supplies both findings and prior conflicts through
-`--github-findings`; `--prior-conflicts` accepts either a bare JSON list of
-messages or an object whose `conflicts` field is such a list. None of the
-commands writes to GitHub. `rebuild` also accepts GitHub findings that are not
-yet in the index. It keeps them with `missing_index_row` set; `rebuild` and
-`confirmation` report such a finding as conflicted, while its serialized
-`conflicted` field remains false unless a genuine conflict was already set. A
-supplied disposition such as `fixed` stays in the finding's `disposition`
-field; an omitted disposition stays unknown. When a finding matches a published
-row, a differing known supplied disposition is retained separately in
+JSON input conversion in `review_index_records.py`; payload rendering in
+`review_index_payloads.py`; state interpretation in `review_index_states.py`;
+confirmation policy in `review_index_confirmation.py`; disposition, evidence,
+note and request policy in `review_index_merge.py`; and conflict messages in
+`review_index_messages.py`. `find` and `rebuild` read the slurped paginated
+issue-comment pages that `gh api --paginate --slurp` prints; `confirmation`
+reads recovered finding records or a rebuilt ledger. A full-ledger handoff
+supplies both findings and prior conflicts through `--github-findings`;
+`--prior-conflicts` accepts either a bare JSON list of messages or an object
+whose `conflicts` field is such a list. None of the commands writes to GitHub.
+`rebuild` also accepts GitHub findings that are not yet in the index. It keeps
+them with `missing_index_row` set and its serialized `conflicted` field false
+unless a genuine conflict was already set. `rebuild` adds no conflict message
+for such a finding, while `confirmation` reports it as conflicted. A supplied
+disposition such as `fixed` stays in the finding's `disposition` field; an
+omitted disposition stays unknown. When a finding matches a published row, a
+differing known supplied disposition is retained separately in
 `github_dispositions`. `tests/review_index_test_support.py` loads the shipped
 entry point by path and holds the shared builders.
 `tests/test_review_index_parsing.py` covers lookup and Markdown parsing;

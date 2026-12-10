@@ -34,9 +34,10 @@ from review_index_types import (
     Finding,
 )
 
-from review_index_domain import (
+from review_index_confirmation import (
     confirmation_state,
 )
+
 
 from review_index_parser import (
     cells,

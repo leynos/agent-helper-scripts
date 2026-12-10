@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import re
 
-from review_index_parser import _outside_fences
+from review_index_parser import outside_fences
 from review_index_types import (
     ABSENT,
     AGREED_MISSING,
@@ -46,7 +46,7 @@ def has_index_marker(body: str) -> bool:
     """
     return any(
         line.strip() == INDEX_MARKER
-        for line in _outside_fences(body).splitlines()
+        for line in outside_fences(body).splitlines()
     )
 
 
@@ -106,7 +106,7 @@ def find_index(
         comment
         for comment in comments
         if has_index_marker(comment.body)
-        and names_pull_request(_outside_fences(comment.body), pr_number)
+        and names_pull_request(outside_fences(comment.body), pr_number)
     ]
     if agreed_comment_id is not None:
         agreed = [comment for comment in indexes if comment.id == agreed_comment_id]

@@ -169,6 +169,15 @@ class Finding:
     missing_index_row : bool
         True when the finding had no matching index row. A restored matching
         row clears this blocker; a genuine ``conflicted`` flag remains.
+
+    Notes
+    -----
+    Published row fields are ``source``, ``label``, ``disposition``,
+    ``evidence``, ``confirmation``, ``confirmed_candidate``, ``request`` and
+    ``confirmation_notes``. The ``github_*`` fields are retained observations;
+    they are evidence to reconcile and never an authoritative replacement for
+    the row. A consumer must not report the finding as confirmed while
+    ``conflicted`` or ``missing_index_row`` is true.
     """
 
     source: str
@@ -306,7 +315,9 @@ class RecoveredLedger:
     conflicts : tuple[Conflict, ...]
         Structured conflicts produced by this recovery.
     prior_conflicts : tuple[str, ...]
-        Conflict messages carried by a full-ledger handoff.
+        Opaque conflict messages carried by a full-ledger handoff. They are
+        preserved verbatim for operator context; matching uses the structured
+        ``conflicts`` records instead.
     posted_drafts : tuple[Draft, ...]
         Drafts that already carry a published permalink.
     """

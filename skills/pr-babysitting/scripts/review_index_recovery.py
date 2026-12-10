@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from review_index_domain import merge_findings
+from review_index_merge import merge_findings
 from review_index_parser import parse_index_table
 from review_index_types import (
     AGREED_MISSING,
