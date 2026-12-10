@@ -65,6 +65,7 @@ __all__ = (
     "NON_EXECUTABLE_LANGUAGES",
     "TestedExample",
     "TestedExampleError",
+    "load_marked_example",
     "load_tested_examples",
 )
 
@@ -283,6 +284,88 @@ def _parse_tested_marker(
             f"{path}:{fence_line}: `tested-example` marker has no identifier"
         )
     return identifier, None
+
+
+def load_marked_example(path: Path, identifier: str) -> TestedExample:
+    """Load one marked example by identifier.
+
+    This focused loader is for a published document that is not yet under the
+    document-wide marker contract, such as a migration guide. It finds the
+    requested marker and its immediately following fence, but it does not
+    validate or require markers on the document's other fences.
+
+    Parameters
+    ----------
+    path
+        Markdown file to scan from disk.
+    identifier
+        The stable identifier carried by the example's marker comment.
+
+    Returns
+    -------
+    TestedExample
+        The marked example.
+
+    Raises
+    ------
+    TestedExampleError
+        If no marker with ``identifier`` is followed immediately by a fence,
+        the identifier appears more than once, or the fence is never closed.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines()
+    marker_lines: list[int] = []
+    index = 0
+    total = len(lines)
+    while index < total:
+        fence_match = _FENCE_OPEN_RE.match(lines[index])
+        if fence_match is not None:
+            # A marker-shaped line inside an illustrative example is part of
+            # that example, not a marker for this document.
+            _body, fence_end = _read_fence_body(
+                lines, index, fence_match.group("fence"), path
+            )
+            index = fence_end + 1
+            continue
+        marker = _MARKER_RE.match(lines[index])
+        if marker is not None and marker.group("identifier") == identifier:
+            marker_lines.append(index + 1)
+        index += 1
+
+    if not marker_lines:
+        raise TestedExampleError(
+            f"{path}: no tested-example marker {identifier!r} was found"
+        )
+    if len(marker_lines) > 1:
+        first, second = marker_lines[0], marker_lines[1]
+        raise TestedExampleError(
+            f"{path}:{second}: duplicate tested-example identifier "
+            f"{identifier!r} (first used at line {first})"
+        )
+
+    marker_index = marker_lines[0] - 1
+    fence_index = marker_index + 1
+    fence_match = (
+        _FENCE_OPEN_RE.match(lines[fence_index])
+        if fence_index < total
+        else None
+    )
+    if fence_match is None:
+        raise TestedExampleError(
+            f"{path}:{marker_lines[0]}: marker {identifier!r} is not "
+            "immediately followed by a fence"
+        )
+    body_lines, _end = _read_fence_body(
+        lines,
+        fence_index,
+        fence_match.group("fence"),
+        path,
+    )
+    return TestedExample(
+        identifier=identifier,
+        language=fence_match.group("language"),
+        body="\n".join(body_lines),
+        line=fence_index + 1,
+    )
 
 
 def _read_fence_body(

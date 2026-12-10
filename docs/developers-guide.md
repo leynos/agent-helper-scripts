@@ -201,6 +201,23 @@ distinction visible when adding new bootstrap behaviour.
 - `install_helper_script`
   - Installs repository-owned helper executables from the managed checkout into
     `${HOME}/.local/bin`.
+- `install_helper_symlink`
+  - Installs a repository-owned helper as an absolute symlink into
+    `${HOME}/.local/bin`.
+  - Resolves a relative `HELPER_TOOLS_REPO_DIR` before creating the link.
+- `apply_helper_sparse_paths <checkout_dir>`
+  - Applies the shared `HELPER_TOOLS_SPARSE_PATHS` selection to an existing
+    checkout.
+  - Uses `git sparse-checkout set --skip-checks` on Git 2.37 or newer and the
+    no-cone initialization path on older Git.
+  - `clone_or_update_helper_tools_repo` applies it through this wrapper.
+- `apply_helper_sparse_paths_with_extra <checkout_dir> [extra_paths...]`
+  - Merges caller paths with the shared selection and applies the same
+    Git-version and cone-mode handling.
+  - `install-skills` and `install-hooks` use it to keep their own paths and the
+    sweep modules together.
+- `fs_symlink` (from `bootstrap-adapters`)
+  - The guarded `ln -sfn` adapter used by `install_helper_symlink`.
 - `build_selected_tools`
   - Builds the home helper list.
   - Adds `get-ai-tooling` when `WITH_AI_TOOLING=1`.
@@ -209,6 +226,15 @@ distinction visible when adding new bootstrap behaviour.
 - `needs`
   - Returns true when the named command is absent from `PATH`.
   - Used as a lightweight guard: `if needs <cmd>; then ...; fi`.
+
+### `get-python-tooling`
+
+- Installs Python tools with `uv tool install`.
+- Installs the `adr-serial-sweep` symlink with `install_helper_symlink`.
+- Warms the sweep's PEP 723 interpreter and dependencies with
+  `uv run --script ... --help` before installing the launcher.
+- Runs with `set -euo pipefail`, so a failed warm-up or symlink creation fails
+  a direct invocation instead of leaving a broken command visible.
 
 ### `rust-entrypoint-system`
 
@@ -228,6 +254,11 @@ distinction visible when adding new bootstrap behaviour.
 - Clones or updates `HELPER_TOOLS_REPO_DIR`.
 - Installs user-level bootstrap tools.
 - Runs the selected home helpers.
+- Reapplies the shared sparse selection after the home helpers run. The
+  installers normally merge the selection through the shared helper, but their
+  direct fallbacks replace it when `bootstrap-common` is unavailable.
+- Exits with status 1 when `scripts/adr_serial_sweep_cli.py` is absent after
+  the restore, before the Kopia snapshot step.
 - Performs Kopia repository connect, restore, and snapshot work when
   `KOPIA_BUCKET` is set.
 - Must not run package-manager commands, privilege escalation, or mutate
@@ -261,6 +292,10 @@ distinction visible when adding new bootstrap behaviour.
 
 - Reuses the managed helper checkout path when `HELPER_TOOLS_REPO_DIR` is
   exported.
+- Sources `bootstrap-common` when it is present and merges its `hooks` and
+  `bin` paths with the shared selection through
+  `apply_helper_sparse_paths_with_extra`; falls back to a direct
+  `git sparse-checkout set` when the helper is unavailable.
 - Fetches the requested helper branch before copying hook files.
 - Copies repository hook files into `~/.claude/hooks`; it no longer registers
   any hook in Claude Code settings. The post-turn quality stop hook moved to
@@ -268,6 +303,15 @@ distinction visible when adding new bootstrap behaviour.
 
 ### `install-skills`
 
+- Sources `bootstrap-common` when it is present. The helper checkout is first
+  narrowed to `skills` for the clone or update, then `skills` and `agents` are
+  reapplied with the shared selection through
+  `apply_helper_sparse_paths_with_extra`. Without the helper it falls back to a
+  direct `git sparse-checkout set skills agents`; that fallback does not
+  restore the shared paths, so the checkout may lack
+  `scripts/adr_serial_sweep_cli.py`.
+- Sets `skills` and `agents` together, replacing the previous separate
+  `git sparse-checkout add agents` step.
 - Clones or updates the `rust-skill`, `python-skill`, `rescript-skill` and
   `typescript-skill` catalogues with sparse checkouts and copies their skills.
 - Moves an existing catalogue checkout to the default branch currently
@@ -2695,9 +2739,103 @@ absent; in CI, where `CI` is set, it fails with a prerequisite message so the
 required gate cannot silently lose the coverage. The workflow installs a stable
 toolchain before `make ci` for this reason.
 
-The style guide is not yet covered by the document-wide tested-example marker
-contract described above, so this focused section contract is the only
-automated check on the guide's Rust example.
+The style guide is now covered by the document-wide tested-example marker
+contract described above: `tests/test_tested_example_contract.py` loads its
+seven marked fences. The focused section contract remains because it checks the
+Rust example's resolvable shape rather than only its marker.
+
+## ADR serial namespace sweep
+
+`adr-serial-sweep` reports the ADR serial namespace visible from the local
+branches, remote-tracking refs, and detached `HEAD` of a checkout. It does not
+scan every fetched ref: a branch whose refspec destination is outside
+`refs/heads` and `refs/remotes` is omitted. It is delivered by these files:
+
+- `adr-serial-sweep` is the launcher symlinked into
+  `${HOME}/.local/bin/adr-serial-sweep`.
+- `scripts/adr_serial_sweep_cli.py` is the Cyclopts front end with the PEP 723
+  runtime metadata.
+- `scripts/adr_serial_sweep_model.py` holds the path parser, report
+  vocabulary, and `GitReader` protocol.
+- `scripts/adr_serial_sweep_git.py` implements the cuprum Git adapter.
+- `scripts/adr_serial_sweep_order.py` collects evidence and applies the
+  tie-break.
+- `scripts/adr_serial_sweep_parse.py` holds the pure Git-output parsers and
+  the partial-clone policy.
+- `scripts/adr_serial_sweep.py` orchestrates the scan.
+- `scripts/adr_serial_sweep_report.py` renders the deterministic report.
+
+`bootstrap-common` owns `HELPER_TOOLS_SPARSE_PATHS` and adds the launcher, all
+seven modules, and the `bootstrap-adapters` shell file it sources to it.
+`install-skills` and `install-hooks` source `bootstrap-common`, which itself
+sources `bootstrap-adapters`, and merge the shared selection with their own
+paths through `apply_helper_sparse_paths_with_extra`, which applies the same
+Git-version and cone-mode handling as the bootstrap, so neither removes the
+sweep modules. `get-python-tooling` calls
+`install_helper_symlink adr-serial-sweep`. When `HELPER_TOOLS_REPO_DIR` is
+unset, the symlink keeps the installed command bound to the checkout the
+bootstrap used, because the launcher resolves its own real path. A later shell
+therefore does not need `HELPER_TOOLS_REPO_DIR`, and setting the variable
+overrides that binding. The CLI runs with `uv run --script`, so a consumer
+repository never needs a copy of the implementation.
+
+The modules follow the scripting standards: Python 3.14, Cyclopts parameters,
+cuprum for every Git process, and `pathlib` for filesystem paths. `sweep()`
+depends only on the `GitReader` protocol. The adapter separates three
+responsibilities: `GitCommandRunner` owns the cuprum invocation, timeout, and
+failure translation; `adr_serial_sweep_parse.py` holds the pure output parsers
+and the partial-clone policy; and `CuprumGitReader` composes them into the port.
+`open_git_reader` is the explicit factory that resolves the repository and
+applies the partial-clone guard, so construction itself performs no I/O. The
+reader runs read-only Git commands (`for-each-ref`, `symbolic-ref`, `rev-parse`,
+`ls-tree`, `log --full-history`, `show`, and `merge-base`). Each command runs
+with a replacement environment that removes inherited repository selectors such
+as `GIT_DIR` and `GIT_WORK_TREE`, strips `GIT_EXEC_PATH`, ambient
+`GIT_CONFIG_*` injection, and inherited pathspec modes, and sets
+`GIT_OPTIONAL_LOCKS=0` and `GIT_NO_LAZY_FETCH=1`. A partial clone is refused
+when the installed Git is older than 2.45 and ignores `GIT_NO_LAZY_FETCH`; a
+full clone works with older Git, so neither case writes objects into the
+checkout.
+
+The exit statuses are `0` for a clean visible scan, `1` for a collision, and
+`2` for an incomplete scan. Evidence failures are recorded in the report and
+force status `2`, so a clean result is never reported after a Git command
+fails. A shallow clone still inventories committed trees and reports any
+introduction commit it can see, but the tie-break is reported as unresolved
+rather than guessed because the history is incomplete.
+
+The tests are:
+
+- `tests/test_adr_serial_sweep.py` exercises parsing, numeric ordering, and the
+  tie-break with an in-memory `GitReader`.
+- `tests/test_adr_serial_sweep_parse.py` covers the pure parsers, version
+  policy, and promisor detection without a repository.
+- `tests/test_adr_serial_sweep_cli.py` injects a fake reader and pins the
+  documented `0`/`1`/`2` status mapping.
+- `tests/test_adr_serial_sweep_properties.py` states the tie-break, serial
+  ordering, and collision-grouping invariants with Hypothesis.
+- `tests/test_adr_serial_sweep_report.py` pins the report variants with syrupy
+  snapshots.
+- `tests/test_adr_serial_sweep_git.py` builds isolated temporary repositories
+  and local bare remotes for the inventory and collision cases.
+- `tests/test_adr_serial_sweep_delivery.py` covers refresh, read-only
+  operation, failure statuses, shallow and blobless history, inherited
+  repository selectors, offline reuse, and launcher delivery.
+- `tests/test_adr_serial_sweep_example.py` executes the marked `sh` examples
+  from the shipped style guide and the migration guide, and proves a failed
+  refresh stops the sweep. `tests/tested_example_test_support.py` provides the
+  focused `load_marked_example` loader for a document not yet under the
+  whole-document marker contract.
+- `tests/test_bootstrap_common.py` covers the shared bootstrap primitives,
+  including the sparse-checkout path list.
+- `tests/test_bootstrap_adr_sequence.py` covers the managed launcher
+  installation, the restore after the installer helpers, the missing-CLI
+  diagnostic, the relative-path symlink under `CDPATH=.`, the environment
+  warm-up, and the integrated `get-python-tooling` → `install-skills` →
+  `install-hooks` sequence with real Git for cone and non-cone selection.
+
+Do not add mandatory CI enforcement for the sweep. An ordinary CI checkout
+cannot establish estate-wide visibility of open branches and forks.
 
 ## Validation expectations
 

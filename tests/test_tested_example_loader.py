@@ -15,7 +15,11 @@ from pathlib import Path
 from hypothesis import given, settings, strategies as st
 import pytest
 
-from tested_example_test_support import TestedExampleError, load_tested_examples
+from tested_example_test_support import (
+    TestedExampleError,
+    load_marked_example,
+    load_tested_examples,
+)
 
 DOCUMENT_NAME = "inline-document.md"
 
@@ -114,6 +118,75 @@ def test_a_marked_mermaid_fence_is_also_accepted_and_not_returned(
         "a marker before a mermaid fence must not cause it to be returned, "
         "since mermaid fences neither require nor reject a marker"
     )
+
+
+def test_a_marked_example_is_loaded_by_identifier(tmp_path: Path) -> None:
+    """The focused loader ignores unmarked fences and returns the requested one."""
+    document_path = _write_document(
+        tmp_path,
+        "```python\nprint('unmarked')\n```\n\n"
+        "<!-- tested-example: chosen -->\n"
+        "```bash\necho chosen\n```\n",
+    )
+
+    example = load_marked_example(document_path, "chosen")
+
+    assert example.identifier == "chosen"
+    assert example.language == "bash"
+    assert example.body == "echo chosen"
+
+
+def test_a_missing_marked_example_is_reported(tmp_path: Path) -> None:
+    """The focused loader names the document when the identifier is absent."""
+    document_path = _write_document(
+        tmp_path,
+        "<!-- tested-example: present -->\n```bash\necho present\n```\n",
+    )
+
+    with pytest.raises(
+        TestedExampleError, match="no tested-example marker 'missing'"
+    ):
+        load_marked_example(document_path, "missing")
+
+
+def test_a_marker_inside_an_unmarked_fence_is_not_selected(
+    tmp_path: Path,
+) -> None:
+    """A marker-shaped line inside a fence is illustrative content, not a marker."""
+    document_path = _write_document(
+        tmp_path,
+        "````markdown\n"
+        "<!-- tested-example: chosen -->\n"
+        "```bash\necho nested\n```\n"
+        "````\n\n"
+        "<!-- tested-example: chosen -->\n"
+        "```bash\necho chosen\n```\n",
+    )
+
+    example = load_marked_example(document_path, "chosen")
+
+    assert example.body == "echo chosen", example.body
+    assert example.line == 9, example.line
+
+
+def test_the_focused_loader_rejects_a_duplicate_identifier(
+    tmp_path: Path,
+) -> None:
+    """Reusing an identifier fails, naming both marker lines."""
+    document_path = _write_document(
+        tmp_path,
+        "<!-- tested-example: shared-name -->\n"
+        "```bash\necho one\n```\n\n"
+        "<!-- tested-example: shared-name -->\n"
+        "```bash\necho two\n```\n",
+    )
+
+    with pytest.raises(TestedExampleError) as excinfo:
+        load_marked_example(document_path, "shared-name")
+    message = str(excinfo.value)
+    assert "duplicate tested-example identifier 'shared-name'" in message, message
+    assert "first used at line 1" in message, message
+    assert f"{document_path}:6" in message, message
 
 
 def test_a_four_backtick_fence_is_recognised_and_returned(

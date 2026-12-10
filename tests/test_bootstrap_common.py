@@ -551,6 +551,29 @@ def test_git_supports_sparse_checkout_skip_checks_detects_version(
     )
 
 
+def test_sparse_paths_include_the_adr_sweep_helper(tmp_path: Path) -> None:
+    """The managed sparse checkout carries the launcher and its two modules."""
+    result = run_bootstrap_script(
+        tmp_path,
+        'printf "%s\\n" "${HELPER_TOOLS_SPARSE_PATHS[@]}"',
+    )
+
+    assert result.returncode == 0, result.stderr
+    sparse_paths = result.stdout.splitlines()
+    assert "adr-serial-sweep" in sparse_paths, sparse_paths
+    assert "bootstrap-adapters" in sparse_paths, sparse_paths
+    for module in (
+        "scripts/adr_serial_sweep.py",
+        "scripts/adr_serial_sweep_cli.py",
+        "scripts/adr_serial_sweep_git.py",
+        "scripts/adr_serial_sweep_model.py",
+        "scripts/adr_serial_sweep_order.py",
+        "scripts/adr_serial_sweep_parse.py",
+        "scripts/adr_serial_sweep_report.py",
+    ):
+        assert module in sparse_paths, sparse_paths
+
+
 def test_install_helper_script_copies_executable(tmp_path: Path) -> None:
     """install_helper_script copies helper content and writes mode 0755."""
     helper_checkout = tmp_path / "helpers"
@@ -613,8 +636,19 @@ def test_clone_or_update_helper_tools_repo_uses_local_git_remote(
         text=True,
     )
     (source_repo / "bootstrap-common").write_text("# bootstrap common\n")
+    (source_repo / "adr-serial-sweep").write_text("#!/usr/bin/env bash\n")
+    (source_repo / "scripts").mkdir()
+    for module in (
+        "adr_serial_sweep.py",
+        "adr_serial_sweep_cli.py",
+        "adr_serial_sweep_git.py",
+        "adr_serial_sweep_model.py",
+        "adr_serial_sweep_order.py",
+        "adr_serial_sweep_report.py",
+    ):
+        (source_repo / "scripts" / module).write_text("# module\n")
     subprocess.run(
-        ["git", "-C", source_repo.as_posix(), "add", "bootstrap-common"],
+        ["git", "-C", source_repo.as_posix(), "add", "--all"],
         check=True,
         capture_output=True,
         text=True,
@@ -661,6 +695,20 @@ def test_clone_or_update_helper_tools_repo_uses_local_git_remote(
     )
     assert checkout.exists(), f"helper checkout should exist at {checkout}"
     assert (checkout / ".git").exists(), f"helper checkout should contain .git at {checkout}"
+    assert (checkout / "adr-serial-sweep").is_file(), (
+        "the sparse checkout must include the launcher"
+    )
+    for module in (
+        "adr_serial_sweep.py",
+        "adr_serial_sweep_cli.py",
+        "adr_serial_sweep_git.py",
+        "adr_serial_sweep_model.py",
+        "adr_serial_sweep_order.py",
+        "adr_serial_sweep_report.py",
+    ):
+        assert (checkout / "scripts" / module).is_file(), (
+            f"the sparse checkout must include {module}"
+        )
 
 
 def test_clone_or_update_helper_tools_repo_uses_adapter_overrides(

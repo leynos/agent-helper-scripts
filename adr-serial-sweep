@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+
+# Run the shared ADR serial namespace sweep from the managed helper checkout.
+# The home-phase bootstrap installs this file as a symlink at
+# ~/.local/bin/adr-serial-sweep. Resolving the script's real path keeps the
+# launcher bound to the checkout it was installed from when
+# HELPER_TOOLS_REPO_DIR is unset in a later shell.
+
+set -euo pipefail
+
+SCRIPT_PATH=$(readlink -f -- "${BASH_SOURCE[0]}")
+SCRIPT_DIR=$(dirname -- "${SCRIPT_PATH}")
+
+if [[ -n ${HELPER_TOOLS_REPO_DIR:-} ]]; then
+  HELPER_ROOT=${HELPER_TOOLS_REPO_DIR}
+elif [[ -f ${SCRIPT_DIR}/scripts/adr_serial_sweep_cli.py ]]; then
+  HELPER_ROOT=${SCRIPT_DIR}
+else
+  HELPER_ROOT=${HOME}/git/agent-helper-scripts
+fi
+
+SWEEP_SCRIPT=${HELPER_ROOT}/scripts/adr_serial_sweep_cli.py
+
+if ! command -v uv >/dev/null 2>&1; then
+  printf '%s\n' \
+    'adr-serial-sweep: error: uv is required; run the helper bootstrap first' >&2
+  exit 2
+fi
+
+if [[ ! -f ${SWEEP_SCRIPT} ]]; then
+  printf 'adr-serial-sweep: error: cannot find %s; run the helper bootstrap or set HELPER_TOOLS_REPO_DIR\n' \
+    "${SWEEP_SCRIPT}" >&2
+  exit 2
+fi
+
+exec uv run --script "${SWEEP_SCRIPT}" "$@"

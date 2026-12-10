@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Installs Python tooling into the user environment using uv.
 # Ensures ~/.local/bin is on PATH, then installs ruff, pyright, ty, pyscn,
-# and basedpyright as uv tools.
+# basedpyright as uv tools, and the repository-owned adr-serial-sweep command.
 # Requires: uv
+
+set -euo pipefail
 
 if [[ "${WITH_TRACE:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
   set -x
@@ -16,9 +18,38 @@ case ":${PATH}:" in
         ;;
 esac
 
+SCRIPT_DIR=$(
+  CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd
+)
+
+# shellcheck source=bootstrap-common
+source "${SCRIPT_DIR}/bootstrap-common"
+
 # Python tooling
 uv tool install ruff
 uv tool install 'pyright[nodejs]'
 uv tool install ty
 uv tool install pyscn
 uv tool install basedpyright
+
+# install-skills and install-hooks replace the shared sparse selection with
+# their own paths. Restore it so the warm-up can read the sweep CLI, which may
+# also be missing when this helper is rerun on its own.
+if git -C "${HELPER_TOOLS_REPO_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  apply_helper_sparse_paths "${HELPER_TOOLS_REPO_DIR}"
+fi
+if [[ ! -f "${HELPER_TOOLS_REPO_DIR}/scripts/adr_serial_sweep_cli.py" ]]; then
+  bootstrap_log "Error: adr-serial-sweep CLI is missing from ${HELPER_TOOLS_REPO_DIR} after restoring the sparse selection"
+  exit 1
+fi
+
+# Warm the PEP 723 interpreter and dependency environment while the bootstrap
+# has network access, so a later offline invocation can reuse the cache.
+uv run --script \
+  "${HELPER_TOOLS_REPO_DIR}/scripts/adr_serial_sweep_cli.py" --help >/dev/null
+
+# Repository-owned helper binary; the symlink keeps the installed command
+# bound to the checkout this bootstrap used, even in later shells. Install it
+# only after the warm-up succeeds, so a failed download cannot leave a broken
+# command visible in ~/.local/bin.
+install_helper_symlink adr-serial-sweep
