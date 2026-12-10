@@ -51,8 +51,8 @@ the finding's retained `github_*` observations and conflict messages, update
 the published index or the GitHub evidence, then edit the handoff to align its
 primary confirmation and candidate with the retained published confirmation,
 remove `conflicted`, the reconciled `github_*` fields and the stale conflict
-messages, and preserve the old evidence. Rebuild only after the evidence
-is reconciled, and never clear the flag without recording the resolution.
+messages, and preserve the old evidence. Rebuild only after the evidence is
+reconciled, and never clear the flag without recording the resolution.
 
 ## Maintain the published index
 
