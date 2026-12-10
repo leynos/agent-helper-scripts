@@ -937,3 +937,35 @@ def test_cli_prior_conflicts_inputs(
     else:
         assert done.returncode == 0, done.stderr
         assert json.loads(done.stdout)["conflicts"] == expected
+
+
+@pytest.mark.parametrize(
+    ("payload", "accepted"),
+    [
+        (None, False),
+        ([{"source": SOURCE}], True),
+        ({"findings": [{"source": SOURCE}], "conflicts": ["m"]}, True),
+    ],
+    ids=["null", "findings-list", "ledger"],
+)
+def test_cli_github_findings_inputs(
+    tmp_path: Path,
+    rebuild_pages: Path,
+    payload: object,
+    accepted: bool,
+) -> None:
+    """GitHub findings accept a list or ledger, and reject an explicit null."""
+    findings = _write(tmp_path, "findings.json", payload)
+    done = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings),
+        str(rebuild_pages),
+    )
+    if accepted:
+        assert done.returncode == 0, done.stderr
+    else:
+        assert done.returncode == 2
+        assert "expected a JSON list of findings" in done.stderr

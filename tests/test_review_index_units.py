@@ -68,6 +68,7 @@ from review_index_payloads import (
 from review_index_recovery import rebuild_ledger
 
 from review_index_records import (
+    NO_GITHUB_FINDINGS,
     NO_PRIOR_CONFLICTS,
     combine_prior_conflicts,
     drafts_from_payload,
@@ -424,7 +425,12 @@ def test_payloads_render_without_parsing() -> None:
 def test_combine_prior_conflicts_reads_both_inputs() -> None:
     """The pure combination reads a full ledger, then the dedicated input."""
     assert combine_prior_conflicts({"conflicts": ["a"]}, ["b"]) == ("a", "b")
-    assert combine_prior_conflicts(None, NO_PRIOR_CONFLICTS) == ()
+    assert (
+        combine_prior_conflicts(
+            NO_GITHUB_FINDINGS, NO_PRIOR_CONFLICTS
+        )
+        == ()
+    )
     with pytest.raises(ValueError, match="prior conflicts"):
         combine_prior_conflicts(None, None)
     assert combine_prior_conflicts({"findings": []}, {"conflicts": ["c"]}) == (

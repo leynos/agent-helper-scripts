@@ -154,20 +154,24 @@ def prior_conflicts_from_payload(payload: object) -> tuple[str, ...]:
     return tuple(values)
 
 
+NO_GITHUB_FINDINGS = object()
+"""Sentinel distinguishing absent GitHub findings from an explicit null."""
+
 NO_PRIOR_CONFLICTS = object()
 """Sentinel distinguishing an absent prior-conflicts input from null."""
 
 
 def combine_prior_conflicts(
-    github_payload: object,
+    github_payload: object = NO_GITHUB_FINDINGS,
     prior_payload: object = NO_PRIOR_CONFLICTS,
 ) -> tuple[str, ...]:
     """Combine prior conflicts from a full-ledger and a dedicated input.
 
     Parameters
     ----------
-    github_payload : object
-        Decoded ``--github-findings`` value, or None when absent.
+    github_payload : object, optional
+        Decoded ``--github-findings`` value. Defaults to the sentinel for an
+        absent option.
     prior_payload : object, optional
         Decoded ``--prior-conflicts`` value. Defaults to the sentinel for an
         absent option; an explicit JSON null is invalid.
@@ -179,7 +183,7 @@ def combine_prior_conflicts(
         first, then the dedicated input.
     """
     combined: tuple[str, ...] = ()
-    if github_payload is not None:
+    if github_payload is not NO_GITHUB_FINDINGS:
         combined = conflicts_from_payload(github_payload)
     if prior_payload is not NO_PRIOR_CONFLICTS:
         combined = (*combined, *prior_conflicts_from_payload(prior_payload))

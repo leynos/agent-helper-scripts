@@ -33,6 +33,7 @@ from review_index_confirmation import confirmation_state
 from review_index_github import find_index
 from review_index_payloads import ledger_payload, lookup_payload
 from review_index_records import (
+    NO_GITHUB_FINDINGS,
     NO_PRIOR_CONFLICTS,
     combine_prior_conflicts,
     comment_pages,
@@ -119,11 +120,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         github_payload = (
             _read_json(arguments.github_findings)
             if arguments.github_findings
-            else None
+            else NO_GITHUB_FINDINGS
         )
         github_findings = (
             findings_from_payload(github_payload)
-            if github_payload is not None
+            if github_payload is not NO_GITHUB_FINDINGS
             else ()
         )
         prior_payload = (
