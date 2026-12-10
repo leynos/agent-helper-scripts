@@ -1,4 +1,10 @@
-"""Focused unit tests for review-index reconciliation rules."""
+"""Focused unit tests for review-index records and policy rules.
+
+The module covers field validation, conflict records, merge helpers, payload and
+parser boundaries. It exercises :mod:`review_index_records`,
+:mod:`review_index_payloads`, :mod:`review_index_parser`,
+:mod:`review_index_confirmation` and :mod:`review_index_merge` directly.
+"""
 
 from __future__ import annotations
 

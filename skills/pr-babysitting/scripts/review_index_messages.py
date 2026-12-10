@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Render review-index conflict records into ledger messages."""
+"""Render structured review-index conflicts as ledger messages.
+
+The module turns :class:`review_index_types.Conflict` records into the text
+lines carried by a ledger. It is called by :mod:`review_index_payloads` when
+rendering command output and by the conflict-message tests; it performs no
+parsing or reconciliation.
+"""
 
 from __future__ import annotations
 

@@ -1,4 +1,10 @@
-"""Command-line and handoff tests for the review-index helper."""
+"""Command-line tests for the review-index helper.
+
+The module covers command output, input validation and error exits, including
+the read-only guarantees. It drives the shipped ``review_index.py`` entry point
+through the shared subprocess helper and exercises the records and payload
+modules indirectly.
+"""
 
 from __future__ import annotations
 
@@ -969,3 +975,24 @@ def test_cli_github_findings_inputs(
     else:
         assert done.returncode == 2
         assert "expected a JSON list of findings" in done.stderr
+
+
+def test_cli_rebuild_refuses_an_uneditable_index(tmp_path: Path) -> None:
+    """rebuild --no-edit exits 2 and emits no ledger."""
+    pages = _write(
+        tmp_path, "pages.json", [[{"id": 7, "body": _index(7).body}]]
+    )
+    done = _run_helper("rebuild", "--pr", "326", "--no-edit", str(pages))
+    assert done.returncode == 2
+    assert "not editable" in done.stderr
+    assert done.stdout.strip() == ""
+
+
+def test_cli_rebuild_updates_an_editable_index(tmp_path: Path) -> None:
+    """rebuild without --no-edit still reports an update action."""
+    pages = _write(
+        tmp_path, "pages.json", [[{"id": 7, "body": _index(7).body}]]
+    )
+    done = _run_helper("rebuild", "--pr", "326", str(pages))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["lookup"]["action"] == "update"

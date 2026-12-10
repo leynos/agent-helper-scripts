@@ -1,4 +1,10 @@
-"""Reconciliation, recovery and confirmation tests for the review-index helper."""
+"""Recovery, merge and confirmation policy tests.
+
+The module covers rebuild outcomes, disposition and evidence merging, conflict
+records and confirmation states. It exercises :mod:`review_index_merge`,
+:mod:`review_index_confirmation`, :mod:`review_index_recovery` and the shared
+test support helpers.
+"""
 
 from __future__ import annotations
 

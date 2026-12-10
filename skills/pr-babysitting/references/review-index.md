@@ -49,11 +49,18 @@ An ambiguous create or edit requires a fresh readback before retrying.
 A persisted `conflicted` flag is not cleared by recovery. To reconcile it, read
 the finding's retained `github_*` observations and conflict messages, update
 the published index or the GitHub evidence, then edit the handoff to align its
-primary confirmation, candidate, disposition and request with the reconciled
-row, remove `conflicted`, the reconciled `github_*` fields and the stale
-conflict messages, and preserve the old evidence. Rebuild only after the
-evidence is reconciled, and never clear the flag without recording the
-resolution.
+primary confirmation, candidate, disposition, request and confirmation notes
+with the reconciled row, remove `conflicted`, the reconciled `github_*` fields
+and the stale conflict messages, and preserve the old evidence. When the
+reconciled row keeps an unrecognized confirmation cell as a note and the
+handoff carries a different note, keep both observations and align the note
+list so the next rebuild does not report the same notes conflict. Rebuild only
+after the evidence is reconciled, and never clear the flag without recording
+the resolution.
+
+When `rebuild` uses `--prior-conflicts`, remove resolved messages from that
+input as well as from the handoff; otherwise they are reintroduced into the
+rebuilt ledger.
 
 ## Maintain the published index
 

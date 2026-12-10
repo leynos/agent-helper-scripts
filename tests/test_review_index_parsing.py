@@ -1,4 +1,10 @@
-"""Lookup and Markdown parsing tests for the review-index helper."""
+"""Lookup and Markdown parsing tests for the review-index helper.
+
+The module covers comment selection, marker and PR identity, table and cell
+parsing, fence handling and confirmation-cell parsing. It exercises
+:mod:`review_index_github`, :mod:`review_index_parser` and
+:mod:`review_index_types`.
+"""
 
 from __future__ import annotations
 

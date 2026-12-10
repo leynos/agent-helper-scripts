@@ -1,4 +1,10 @@
-"""Handoff replay and restoration tests for the review-index helper."""
+"""In-memory handoff replay and restoration tests.
+
+The module covers disposition, request and confirmation preservation across
+replayed findings lists, including persisted conflicts and restored rows. It
+exercises :mod:`review_index_recovery`, :mod:`review_index_merge` and
+:mod:`review_index_confirmation` through the shared replay helper.
+"""
 
 from __future__ import annotations
 

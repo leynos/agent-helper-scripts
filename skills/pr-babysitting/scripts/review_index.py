@@ -74,6 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rebuild.add_argument("--evidence")
     rebuild.add_argument("--github-findings")
     rebuild.add_argument("--prior-conflicts")
+    rebuild.add_argument("--no-edit", action="store_true")
     rebuild.add_argument("pages", nargs="?", default="-")
 
     confirm = commands.add_parser(
@@ -108,7 +109,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(lookup_payload(lookup), indent=2, sort_keys=True))
             return 0
         lookup = find_index(
-            pages, arguments.pr, agreed_comment_id=arguments.agreed_id
+            pages,
+            arguments.pr,
+            agreed_comment_id=arguments.agreed_id,
+            can_edit=not arguments.no_edit,
         )
         drafts = (
             drafts_from_payload(_read_json(arguments.drafts)) if arguments.drafts else ()

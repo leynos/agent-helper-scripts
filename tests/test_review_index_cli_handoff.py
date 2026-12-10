@@ -1,4 +1,10 @@
-"""CLI handoff round-trip tests for the review-index helper."""
+"""CLI JSON handoff round-trip tests for the review-index helper.
+
+The module covers findings-list and full-ledger handoffs, persisted conflicts
+and restoration through the command line. It exercises the shipped
+``review_index.py`` entry point and the recovery, merge and confirmation
+modules through the shared subprocess helper.
+"""
 
 from __future__ import annotations
 

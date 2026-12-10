@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
-"""Render review-index command payloads as JSON-ready mappings."""
+"""Convert review-index records into JSON-ready command payloads.
+
+The module turns an :class:`review_index_types.IndexLookup` or
+:class:`review_index_types.RecoveredLedger` into the mappings printed by
+``review_index.py``. It uses :mod:`review_index_messages` for conflict text and
+:mod:`review_index_types` for record shapes; it performs no input parsing or
+reconciliation.
+"""
 
 from __future__ import annotations
 
 from review_index_messages import format_conflict
 from review_index_types import IndexLookup, RecoveredLedger
+
 
 
 def lookup_payload(lookup: IndexLookup) -> dict[str, object]:

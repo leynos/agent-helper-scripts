@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Convert review-index JSON input records."""
+"""Validate and convert review-index JSON input at the CLI boundary.
+
+The functions accept decoded JSON read by ``review_index.py`` and return the
+immutable records defined by :mod:`review_index_types`. They use
+:mod:`review_index_states` for explicit confirmation states and perform no
+reconciliation or payload rendering.
+"""
 
 from __future__ import annotations
 

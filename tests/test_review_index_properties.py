@@ -1,10 +1,10 @@
 """Property tests for the shipped review-index helper.
 
-The helper's decisions must not depend on how GitHub splits comments into
-pages, a confirmation must bind exactly to its base/head pair, and recovery
-must keep exactly the drafts that have no published permalink. The example
-tables in `test_review_index_parsing.py` pin the named cases; these properties
-check the same invariants across generated partitions and records.
+The module checks page-partition invariance, candidate-bound confirmation and
+draft recovery across generated inputs. It exercises
+:mod:`review_index_github`, :mod:`review_index_parser`,
+:mod:`review_index_recovery`, :mod:`review_index_confirmation` and the shared
+test support helpers.
 """
 
 from __future__ import annotations
