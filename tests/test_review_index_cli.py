@@ -927,3 +927,36 @@ def test_cli_rejects_a_malformed_prior_conflicts_payload(
     )
     assert done.returncode == 2
     assert "prior conflicts" in done.stderr
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"conflicts": ["a", "b"]}, ["a", "b"]),
+        ({}, None),
+        ({"conflicts": [1]}, None),
+    ],
+    ids=["valid-object", "missing-key", "malformed-list"],
+)
+def test_cli_reads_or_rejects_a_prior_conflicts_object(
+    tmp_path: Path, payload: object, expected: list[str] | None
+) -> None:
+    """An object payload must carry a conflicts list of strings."""
+    pages = _write(
+        tmp_path, "pages.json", [[{"id": 7, "body": _index(7).body}]]
+    )
+    prior = _write(tmp_path, "prior.json", payload)
+    done = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--prior-conflicts",
+        str(prior),
+        str(pages),
+    )
+    if expected is None:
+        assert done.returncode == 2
+        assert "prior conflicts" in done.stderr
+    else:
+        assert done.returncode == 0, done.stderr
+        assert json.loads(done.stdout)["conflicts"] == expected

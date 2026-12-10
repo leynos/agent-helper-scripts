@@ -143,7 +143,11 @@ def prior_conflicts_from_payload(payload: object) -> tuple[str, ...]:
     if isinstance(payload, list):
         values = payload
     elif isinstance(payload, dict):
-        values = payload.get("conflicts", [])
+        if "conflicts" not in payload:
+            raise ValueError(
+                "prior conflicts object is missing the conflicts field"
+            )
+        values = payload["conflicts"]
     else:
         raise ValueError("prior conflicts must be a list or an object")
     if not isinstance(values, list) or not all(
