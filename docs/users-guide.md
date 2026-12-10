@@ -1745,29 +1745,50 @@ can still prevent a clean verdict. If the observation deadline arrives first,
 pending checks and missing current-head reviews are reported as incomplete,
 never as clean.
 
-Actions monitoring correlates an explicit repository, expected commit SHA, run
-ID and attempt; PR-head, synthetic-merge and post-merge integration evidence
-are kept distinct, and the latest run on a branch is never substituted for the
-assigned candidate. Candidates are resolved from the pull request's own check
-links or from an exact commit; checks that are not Actions runs are classified
-separately rather than monitored, and every candidate is verified before it is
-watched. A deadline bounds the watcher itself, and reaching it stops only local
-observation: `scrutineer` never reruns, cancels, dispatches, approves or
-merges, and it does not cancel hosted runs when the deadline is reached. Only
-`status=completed` with `conclusion=success` counts as success; pending,
-cancelled, skipped and neutral states are preserved, and CLI, credential or API
-problems are reported as `infrastructure-error` rather than as a workflow
-failure. Every observed run and attempt contributes run metadata and watcher
-output (`run.json`, `watch.log`) to a private bundle under `/tmp`, alongside a
-root `summary.md`. Failed-step logs (`failed.log`) are captured only for a run
-that reaches `status=completed` with a non-success `conclusion`; a run still
-pending at the deadline is reported with the evidence gathered so far and its
-last known status, treated as neither success nor failure, and it has no
-failure-log artefact. When capture does not apply, the bundle carries a short
-`failed-log.omitted` note recording the observed status and conclusion, so a
-missing failure log is never ambiguous. Missing, expired or inaccessible logs
-are reported explicitly, with the reason, rather than read as success.
-`scrutineer` never edits tracked files.
+For a github.com pull request, `scrutineer` prefers GitHub Event Streams for a
+check-suite wait when `gh` is 2.105.0 or later, preview access is enabled, and
+the runtime can run the joined foreground observer loop. It reconciles the live
+PR head and complete check set on attach, reconnect, event, and independent
+status checkpoints; a suite completion is a prompt to refresh, not a verdict
+that all CI passed. It treats a listener timeout as an observation checkpoint
+and an intentional terminal stop as a separate outcome. When the stream is
+unavailable, a check or run is not represented in it, or the runtime cannot run
+the joined observer loop, bounded polling remains the fallback: `gh run watch`
+for Actions runs, and direct status reads for a pull request whose only
+coverage is a commit status. For a pull request with both, the eligible stream
+stays active while periodic reads cover the uncovered status. Stream
+observations are retained as listener output and reconciliation snapshots in
+the private evidence bundle, separate from run and attempt evidence.
+
+The polling fallback correlates an explicit repository, expected commit SHA,
+run ID and attempt; PR-head, synthetic-merge and post-merge integration
+evidence are kept distinct, and the latest run on a branch is never substituted
+for the assigned candidate. Candidates are resolved from the pull request's own
+check links or from an exact commit; checks that are not Actions runs are
+classified separately rather than passed to an Actions run watcher, though the
+status-only loop and mixed-check refresh still observe their commit statuses.
+Every candidate is verified before it is watched. A deadline bounds the watcher
+itself, and reaching it stops only local observation: `scrutineer` never
+reruns, cancels, dispatches, approves or merges, and it does not cancel hosted
+runs when the deadline is reached. Only `status=completed` with
+`conclusion=success` counts as success; pending, cancelled, skipped and neutral
+states are preserved, and CLI, credential or API problems are reported as
+`infrastructure-error` rather than as a workflow failure. Every observed run
+and attempt contributes evidence to a private bundle under `/tmp`, alongside a
+root `summary.md`: `watch.bound` for every bounded call. `watch.log` is present
+when the watcher actually started; a new `run.json` is present only when the
+latest snapshot read succeeded, and a failed snapshot writes
+`run.snapshot.failed`. A call deferred by backoff has a deferral marker and
+`watch.bound` but no new watcher output; that is distinct from a failed or
+missing capture, which is recorded explicitly. Failed-step logs (`failed.log`)
+are captured only for a run that reaches `status=completed` with a non-success
+`conclusion`; a run still pending at the deadline is reported with the evidence
+gathered so far and its last known status, treated as neither success nor
+failure, and it has no failure-log artefact. When capture does not apply, the
+bundle carries a short `failed-log.omitted` note recording the observed status
+and conclusion, so a missing failure log is never ambiguous. Missing, expired
+or inaccessible logs are reported explicitly, with the reason, rather than read
+as success. `scrutineer` never edits tracked files.
 
 `journeyman` delivers one full approved ExecPlan, or one named plateau of it,
 end-to-end. It may delegate small, bounded, measurable, testable work items to

@@ -43,14 +43,194 @@ CodeRabbit's progress is the `CodeRabbit` commit status on the head, read
 through `repos/OWNER/REPO/commits/HEAD_SHA/status`, not a check run; see
 [formal review observation](awaiting-coderabbit.md#formal-review-after-readiness).
 
+## Wait for PR CI
+
+Use one transport-selection procedure for hosted pull-request checks. Prefer
+GitHub Event Streams when the pull request is on github.com, `gh` is 2.105.0 or
+later, Event Streams preview access is enabled for the authenticated account,
+and the runtime can run the joined background observer loop below, read its
+local logs, and stop the listener during the call. Use the
+[bounded polling fallback](#bounded-ci-polling-fallback) for standalone Actions
+runs, exact-commit or post-merge jobs, older CLIs, non-github.com hosts,
+accounts without preview access, runtimes that cannot run the joined observer
+loop, and waits whose only coverage is required commit statuses, which the
+stream does not carry. For an eligible PR with Actions checks and an uncovered
+required status, keep the stream for the Actions checks and poll only the
+uncovered status; reserve full polling for a wait with no eligible stream
+coverage. Check `gh --version` before selecting the stream; an older CLI uses
+the fallback.
+
+### Prefer the event stream
+
+Record the live PR URL, base, head, and the complete applicable check set
+before listening. The set includes non-required, skipped, and non-Actions
+checks; do not reduce it to `gh pr checks --required`.
+
+The executable observer, including its bounded preflight, shared-backoff gate,
+listener lifecycle, reconciliation, rate-limit persistence, and per-call
+evidence, is published once in
+[`agents/subagents.yml`](https://github.com/leynos/agent-helper-scripts/blob/main/agents/subagents.yml)
+under the scrutineer instructions. This section defines the contract it must
+satisfy rather than restating the script.
+
+Record `execution_allowance_seconds` from the runtime's foreground limit
+(default 1800), `status_checkpoint_seconds` from the assignment (default 60),
+and `reconcile_timeout_seconds` (default 30). Record the expected check names
+for this candidate in `$bundle_dir/expected-checks.txt`, one per line, and
+capture the expected head and base. A plain entry matches a check name or
+commit-status context, not a workflow name. Check the shared
+`status-check.backoff` and `status-check.blocked` state before resolving the
+URL; while it is active, record `stop_reason=backoff` and start no listener. A
+rate-limited URL read records the shared state too. A failed copy of a
+non-empty expected-checks input is an observation error, not an empty list. Run
+the listener as a joined background child of one foreground observer call; the
+call does not return until that child is joined. The observer reads the child's
+local logs, reconciles after every attach or reconnect notice and every event,
+and performs an independent status checkpoint at each interval. Each call
+writes to its own `stream-call-*` directory. The listener's own timeout leaves
+a five-second cleanup margin inside the selected bound. Each reconciliation
+reads the complete `statusCheckRollup` from `gh pr view`, not the deduplicated
+`gh pr checks` view, so duplicate names from different providers and optional
+failures remain visible. If `$bundle_dir/expected-checks.txt` is non-empty,
+every named check or context must appear before the set can be terminal. A
+`workflow::name` entry additionally requires a check-suite app slug/name or a
+status creator login from one bounded GraphQL query over the commit's
+`statusCheckRollup.contexts` when the rollup row omits provider identity. That
+query must be complete: an absent connection, a missing cursor, a cursor that
+does not advance, or more than ten pages is incomplete evidence, not a missing
+check, and is left for the next checkpoint. Each read is bounded by
+`reconcile_timeout_seconds` and the remaining call deadline. A failed or
+timed-out `gh pr view` records `observation-error`, as does a `gh pr checks`
+exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
+standard error. A `124` is the bounded read itself, not a transport failure. A
+rate-limited `gh pr view` skips the `gh pr checks` request for that checkpoint
+and records the shared backoff or block; a rate-limited `gh pr checks` records
+the same. A `gh pr checks` exit `8` or `124`, or an empty table, keeps the wait
+open until the next complete read, because a rerun can start between the two
+reads. Before a terminal stop, one bounded `gh pr view` read revalidates the
+live head and base; a change records `superseded`. A changed head or base
+records `superseded`, never `terminal`.
+
+The observer polls only local log files between GitHub reads; the independent
+status checkpoint is the only periodic API read. Each call writes its own
+`stream-call-*` directory and points `stream-latest` at it, so a later call
+does not overwrite earlier notices, events, reconciliation files, or exit
+records. `wait "$listen_pid" || stream_status=$?` preserves the listener status
+under `set -e`. Let `gh event listen` handle its own reconnects and
+`Retry-After` backoff; do not replace them with a tight retry loop.
+
+The listener prints `Listening for events.` when it attaches, and
+`Listening for events on a new subscription.` when it recreates an expired or
+missing subscription. Treat both as attachment notices. Events appear on stdout
+as one CloudEvent JSON object per line. GitHub does not replay events. An
+intentional stop and a transport error are different outcomes: the former
+records `stop_reason=terminal`, while the latter preserves the listener's exit
+status for the hand-off.
+
+The foreground observer, not the listener, decides when to stop:
+
+1. On every attach or reconnect notice, reconcile the live base/head and the
+   complete check set before waiting for another event.
+2. If every applicable check is terminal, every expected check is present, and
+   the live head/base still match the recorded candidate, stop the listener and
+   report the observed results. Do not wait for a suite event that may never
+   arrive.
+3. If the head or base changed, stop with `stop_reason=superseded` and reassess
+   the new candidate from its own live state.
+4. On every event, repeat the same live reconciliation. An event is a prompt to
+   refresh, never a verdict: one suite completion says nothing about the other
+   suites or checks on the PR.
+5. The independent status checkpoint covers commit statuses that produce no
+   suite event; it is the bounded wake-up when only such a status remains.
+6. Treat listener exit status `8` as an observation checkpoint, not a failed
+   check or a reason to abandon the assignment. Re-read live state and start
+   another bounded call while work remains pending and budget remains.
+7. Treat an outer `timeout` status `124` as the observation deadline only when
+   the chosen bound was the remaining assignment budget. If the execution
+   allowance or the 30-minute cap expired first, record a bounded-call
+   checkpoint, re-read live state, and continue while assignment budget remains.
+8. A failed or timed-out `gh pr view` records `stop_reason=observation-error`;
+   it is a read failure, not a check conclusion. Treat any other listener or
+   API error as a transport failure, not a check conclusion, and preserve it
+   separately. A `403` naming Event Streams enablement means preview access is
+   unavailable: record that and use the fallback. Do not retry it.
+
+Creating or reusing the subscription is only part of observation. Do not delete
+subscriptions, edit the PR, or mutate checks as part of this wait. GitHub's
+check-suite events do not cover REST commit statuses, and the absence of an
+event does not mean every check completed.
+
+### Bounded CI polling fallback
+
+Use the scrutineer's published Actions monitoring procedure in
+[`agents/subagents.yml`](https://github.com/leynos/agent-helper-scripts/blob/main/agents/subagents.yml)
+when the stream does not apply, and to capture run and attempt evidence after
+a stream event. That procedure resolves candidates, verifies every run
+identity, watches with `gh run watch --exit-status`, snapshots the observed
+attempt, and captures private failure logs. When a pull request has no
+candidate Actions run, it reads the complete `statusCheckRollup` directly on
+the same bounded schedule, without a watcher, revalidates the live head and
+base, requires every expected check, and stops on a terminal observation,
+supersession, a block, or the call bound. It preserves `status-check.last`
+across calls so the next read is due no more often than every 60 seconds,
+refreshes the Actions run links before a terminal stop so a newly started run
+is verified and watched as `new-runs`, and revalidates the live head and base
+after that refresh before accepting a terminal observation. A `bounded-call`
+stop means the foreground allowance expired first, while `deadline` means no
+assignment budget remains.
+
+Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
+by the smaller of the runtime's foreground allowance, the remaining assignment
+budget, and `status_checkpoint_seconds` (default 60). A due status refresh runs
+before the watcher, within the remaining call deadline; if it cannot fit, a
+`status-check.due` marker defers it to the start of the next call, before the
+next watcher. Only exit `0`, `1`, or `8` with a non-empty `gh pr checks` table
+counts as a completed read; exit `1` is a failed check, not a read error. Any
+other failure preserves a `status-check-<call>-*.error`, leaves
+`status-check.due` set, and records `status-check.backoff` from the later of
+`x-ratelimit-reset` and `Retry-After`. If a rate-limit response names neither,
+the recorder probes the applicable quota's reset within the call bound; a
+usable reset writes a timed backoff, and only when no usable reset is available
+does `status-check.blocked` stop further API calls. A read that fails without
+rate-limit evidence keeps `status-check.due` and its error file without
+starting a backoff. The same shared state gates candidate resolution and
+verification, so a limit observed for one run is not bypassed by switching to
+another; a deferred step records `<step>.deferred` and reports incomplete
+evidence. A call under an active backoff or block skips the watcher and records
+the bounded-call checkpoint; it also writes `status-check.deferred`, which
+defers the attempt snapshot, latest-attempt recheck, and failure-log read so no
+further GitHub request is made until the backoff expires or a reset is
+available. Those deferred reads record `view.deferred`, `recheck.deferred`, or
+`failed-log.deferred` and leave the evidence incomplete. A post-watcher refresh
+runs only when the watcher did not time out and the status checkpoint has
+elapsed again. A watcher that reaches the status checkpoint returns `124` and
+the refresh is deferred to the start of the next call, before the next watcher.
+If all work is terminal, stop rather than restarting the watcher. Each call
+writes its own `watch-call-*` directory, so a later checkpoint cannot overwrite
+an earlier watcher log or bound. Read those statuses no more often than every
+60 seconds while pending, and use the same observation budget. For a PR with
+both an eligible check-suite stream and uncovered commit statuses, keep the
+stream for the covered CI and give only the uncovered statuses their own
+bounded refresh checkpoints; do not switch the whole wait to polling. Respect
+`Retry-After` and rate-limit reset; do not switch transports to bypass backoff.
+If the wait extends past the deadline, record incomplete evidence rather than a
+pass.
+
+The fallback preserves the exact run ID, attempt, tested commit, workflow
+event, conclusion, and failure logs. A PR-level suite event is transport
+evidence: it does not identify a workflow run or attempt. Re-resolve and verify
+the candidate after an event before attributing any outcome to a run or attempt.
+
 ## Scrutineer assignment
 
 ```text
-Observe hosted CI for <repository/PR>, published head <SHA>, base <SHA>.
-Identify every relevant run/check, event, tested commit, and attempt. Watch the
-runs using the established watcher and gh run watch --exit-status; retrieve
-failing-step logs. Do not mutate the repository, rerun/cancel CI, post comments,
-request reviews, or merge.
+Observe hosted CI for <repository/PR>, published head <SHA>, base <SHA>, with
+observation budget <DURATION>. Use the PR CI wait procedure above: prefer the
+Event Streams path when eligible and use the bounded polling fallback
+otherwise. The fallback watches Actions runs with `gh run watch` and reads
+commit statuses directly when no Actions run exists. Identify every relevant run/check, event, tested commit, and attempt;
+retrieve failing-step logs. Do not mutate the repository, rerun/cancel CI, post
+comments, request reviews, or merge.
 
 Return the candidate, run/check URLs, conclusions, failed job/step summaries,
 redacted log extracts, superseded-run mappings, missing/pending checks, and
@@ -58,17 +238,24 @@ watcher/API failures separately from actual CI failures. Preserve the evidence
 bundle and identify the next observation or supervisor decision needed.
 ```
 
-Typical watcher operations:
+Fallback watcher operations:
 
 ```bash
-gh run watch RUN_ID --repo OWNER/REPO --exit-status
-gh run view RUN_ID --repo OWNER/REPO --attempt ATTEMPT --log-failed
+# watch_seconds is a positive remaining bound from the scrutineer procedure.
+if [ "${watch_seconds:-0}" -gt 0 ]; then
+  timeout "${watch_seconds}s" gh run watch RUN_ID --repo OWNER/REPO \
+    --exit-status --interval 30
+fi
+# Retrieve failed-step logs only through the scrutineer's gated step: it
+# requires no active shared backoff and a current completed non-success
+# attempt snapshot.
 ```
 
 If failed-step logs are unavailable, preserve that error and obtain the
 relevant job log using the supported fallback in the scrutineer workflow. Do
 not report an empty log as a passing run. On a rerun, refresh the attempt and
-candidate metadata; the watcher alone is not an immutable run-attempt receipt.
+candidate metadata; neither the watcher nor a stream event is an immutable
+run-attempt receipt.
 
 For repair validation, provide a separate assignment naming focused tests,
 required Makefile gates, exact candidate/worktree, sequential resource

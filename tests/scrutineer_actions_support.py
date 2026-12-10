@@ -40,12 +40,16 @@ import re
 import shutil
 import subprocess
 import textwrap
+import threading
 import time
 import typing as typ
+from collections.abc import Sequence
 from pathlib import Path
 
 from cmd_mox.ipc import Invocation
 from subagent_manifest import load_subagent_entry
+
+T = typ.TypeVar("T")
 
 if typ.TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -53,10 +57,18 @@ if typ.TYPE_CHECKING:
 BASH = shutil.which("bash")
 TIMEOUT = shutil.which("timeout")
 JQ = shutil.which("jq")
+TEE = shutil.which("tee")
+MKFIFO = shutil.which("mkfifo")
 
 MISSING_PREREQUISITES = [
     name
-    for name, path in (("bash", BASH), ("timeout", TIMEOUT), ("jq", JQ))
+    for name, path in (
+        ("bash", BASH),
+        ("timeout", TIMEOUT),
+        ("jq", JQ),
+        ("tee", TEE),
+        ("mkfifo", MKFIFO),
+    )
     if path is None
 ]
 
@@ -84,6 +96,132 @@ PR_CHECKS_TSV_DUPLICATED = PR_CHECKS_TSV + (
 
 ACTIONS_RUN_IDS = ("34537498828", "34537499940")
 NON_ACTIONS_CHECKS = ("Kody Code Review", "Sourcery review", "CodeRabbit")
+CHECK_SUITE_EVENT = "com.github.pull_request.check_suite.status.changed.v1"
+#: One CloudEvent line shaped after `gh event listen` stdout.
+STREAM_EVENT = (
+    '{"id":"evt-1","type":"com.github.pull_request.check_suite.status.changed.v1",'
+    '"data":{"conclusion":"success","api_url":"https://api.github.com/repos/'
+    'octo/example/check-suites/1"}}\n'
+)
+TERMINAL_ROLLUP: tuple[dict[str, object], ...] = (
+    {
+        "__typename": "CheckRun",
+        "name": "Makefile gates",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "workflowName": "CI",
+    },
+)
+PENDING_ROLLUP: tuple[dict[str, object], ...] = (
+    {
+        "__typename": "CheckRun",
+        "name": "Makefile gates",
+        "status": "IN_PROGRESS",
+        "conclusion": "",
+        "workflowName": "CI",
+    },
+)
+
+
+@dc.dataclass(frozen=True)
+class StreamOptions:
+    """Canned Event Streams listener behaviour."""
+
+    event_exit: int = 0
+    event_delay: float = 0.0
+    handshake_after_pending: bool = False
+    event_notices: Sequence[str] | None = None
+    event_events: Sequence[str] | None = None
+    event_marker: str = "event-listener.marker"
+
+
+@dc.dataclass(frozen=True)
+class RateLimitOptions:
+    """Canned rate-limit responses."""
+
+    rate_limit_reset: int | None = None
+    pr_view_rate_limit_after: int | None = None
+    graphql_rate_limit_calls: tuple[int, ...] = ()
+    run_base_rate_limit: bool = False
+
+
+@dc.dataclass(frozen=True)
+class RunAttemptOptions:
+    """Canned run, attempt and watcher responses."""
+
+    run_list: Sequence[dict[str, object]] | None = None
+    candidate: dict[str, object] | None = None
+    latest_attempt: str | None = None
+    watch_exit: int = 0
+    watch_delay: float = 0.0
+    watch_stderr: str = ""
+    watcher_marker: str = "watcher-started.marker"
+    logs_exit: int = 0
+
+
+@dc.dataclass(frozen=True)
+class FallbackOptions:
+    """Canned PR-check and rollup responses for the fallback."""
+
+    pr_checks: str = PR_CHECKS_TSV
+    pr_checks_sequence: list[str] | None = None
+    pr_checks_delay: float = 0.0
+    pr_checks_exit: int = 8
+    pr_checks_stderr: str = ""
+    pr_checks_output: str | None = None
+    status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
+    status_check_rollup_sequence: list[list[dict[str, object]]] | None = None
+    pr_view_head_sequence: list[str] | None = None
+    pr_view_exit: int = 0
+    pr_view_stderr: str = ""
+    pr_view_delay: float = 0.0
+    pr_view_base: str | None = None
+    pr_view_exit_sequence: list[int] | None = None
+    pr_view_omit_base_after: int | None = None
+    recheck_exit: int = 0
+    recheck_stderr: str = ""
+    graphql_rollup: Sequence[dict[str, object]] | None = None
+    run_base: str | None = None
+
+
+@dc.dataclass(frozen=True, init=False)
+class GhDoubleOptions:
+    """Grouped canned responses and failure settings for the doubled gh."""
+
+    stream: StreamOptions
+    rate_limit: RateLimitOptions
+    run_attempt: RunAttemptOptions
+    fallback: FallbackOptions
+
+    def __init__(self, **kwargs: object) -> None:
+        """Build the grouped options from flat keyword arguments."""
+        stream_fields = {field.name for field in dc.fields(StreamOptions)}
+        rate_fields = {field.name for field in dc.fields(RateLimitOptions)}
+        run_fields = {field.name for field in dc.fields(RunAttemptOptions)}
+        fallback_fields = {field.name for field in dc.fields(FallbackOptions)}
+        stream_values: dict[str, object] = {}
+        rate_values: dict[str, object] = {}
+        run_values: dict[str, object] = {}
+        fallback_values: dict[str, object] = {}
+        for key, value in kwargs.items():
+            if key in stream_fields:
+                stream_values[key] = value
+            elif key in rate_fields:
+                rate_values[key] = value
+            elif key in run_fields:
+                run_values[key] = value
+            elif key in fallback_fields:
+                fallback_values[key] = value
+            else:
+                raise TypeError(f"unknown GhDoubleOptions field: {key}")
+        object.__setattr__(self, "stream", StreamOptions(**stream_values))
+        object.__setattr__(
+            self, "rate_limit", RateLimitOptions(**rate_values)
+        )
+        object.__setattr__(
+            self, "run_attempt", RunAttemptOptions(**run_values)
+        )
+        object.__setattr__(self, "fallback", FallbackOptions(**fallback_values))
 
 
 class GhContractViolation(RuntimeError):
@@ -100,6 +238,7 @@ class Assignment:
     attempt: str = "2"
     expected_sha: str = "9769ee4b0f51ca8a96531357920cedff54dcc6ee"
     base_ref: str = "main"
+    base_oid: str = "b47e6a1c9d2f3e4a5b6c7d8e9f0a1b2c3d4e5f60"
 
 
 def scrutineer_snippets() -> list[str]:
@@ -128,6 +267,11 @@ def snippet_containing(needle: str) -> str:
     return matches[0]
 
 
+def shared_rate_limit_snippet() -> str:
+    """Return the shared rate-limit recorder block."""
+    return snippet_containing("record_rate_limit() {")
+
+
 def _flag_value(args: Sequence[str], flag: str) -> str | None:
     """Return the value following ``flag``, or None when it is absent."""
     if flag not in args:
@@ -149,30 +293,66 @@ class GhDouble:
     def __init__(
         self,
         assignment: Assignment,
+        options: GhDoubleOptions | None = None,
         *,
-        pr_checks: str = PR_CHECKS_TSV,
-        run_list: Sequence[dict[str, object]] | None = None,
-        candidate: dict[str, object] | None = None,
-        latest_attempt: str | None = None,
-        watch_exit: int = 0,
-        watch_delay: float = 0.0,
-        logs_exit: int = 0,
         bundle_dir: Path | None = None,
-        watcher_marker: str = "watcher-started.marker",
     ) -> None:
-        """Store the assignment and the canned responses and failure settings."""
+        """Store the assignment, canned responses, and evidence bundle."""
+        settings = options or GhDoubleOptions()
+        stream = settings.stream
+        rate = settings.rate_limit
+        run = settings.run_attempt
+        fallback = settings.fallback
         self.assignment = assignment
-        self.pr_checks = pr_checks
-        self.run_list = run_list
-        self.candidate = candidate
-        self.latest_attempt = latest_attempt or assignment.attempt
-        self.watch_exit = watch_exit
-        self.watch_delay = watch_delay
-        self.logs_exit = logs_exit
+        self.pr_checks = fallback.pr_checks
+        self.pr_checks_sequence = fallback.pr_checks_sequence
+        self.pr_checks_delay = fallback.pr_checks_delay
+        self.pr_checks_exit = fallback.pr_checks_exit
+        self.pr_checks_stderr = fallback.pr_checks_stderr
+        self.pr_checks_output = fallback.pr_checks_output
+        self.status_check_rollup = fallback.status_check_rollup
+        self.status_check_rollup_sequence = (
+            fallback.status_check_rollup_sequence
+        )
+        self.pr_view_head_sequence = fallback.pr_view_head_sequence
+        self.pr_view_exit = fallback.pr_view_exit
+        self.pr_view_stderr = fallback.pr_view_stderr
+        self.pr_view_delay = fallback.pr_view_delay
+        self.pr_view_base = fallback.pr_view_base
+        self.recheck_exit = fallback.recheck_exit
+        self.recheck_stderr = fallback.recheck_stderr
+        self.graphql_rollup = fallback.graphql_rollup
+        self.graphql_rate_limit_calls = frozenset(
+            rate.graphql_rate_limit_calls
+        )
+        self.graphql_calls = 0
+        self.run_base = fallback.run_base
+        self.run_base_rate_limit = rate.run_base_rate_limit
+        self.pr_view_rate_limit_after = rate.pr_view_rate_limit_after
+        self.pr_view_exit_sequence = fallback.pr_view_exit_sequence
+        self.pr_view_omit_base_after = fallback.pr_view_omit_base_after
+        self.pr_view_count = 0
+        self.run_list = run.run_list
+        self.candidate = run.candidate
+        self.latest_attempt = run.latest_attempt or assignment.attempt
+        self.watch_exit = run.watch_exit
+        self.watch_delay = run.watch_delay
+        self.watch_stderr = run.watch_stderr
+        self.rate_limit_reset = rate.rate_limit_reset
+        self.logs_exit = run.logs_exit
+        self.event_exit = stream.event_exit
+        self.event_delay = stream.event_delay
+        self.handshake_after_pending = stream.handshake_after_pending
+        self.pending_served = threading.Event()
+        self.event_notices = stream.event_notices
+        self.event_events = stream.event_events
         self.bundle_dir = bundle_dir
-        self.watcher_marker = watcher_marker
+        self.watcher_marker = run.watcher_marker
+        self.event_marker = stream.event_marker
         self.violations: list[str] = []
-        self.invocations: list[list[str]] = []
+        self._records: list[tuple[list[str], float]] = []
+        self._record_lock = threading.Lock()
+        self._cursors: dict[str, int] = {}
 
     # -- validation -------------------------------------------------------- #
 
@@ -258,26 +438,115 @@ class GhDouble:
             for run_id in ACTIONS_RUN_IDS
         ]
 
+    def _pr_url(self) -> str:
+        """Return the web URL of the assigned pull request."""
+        return (
+            f"https://github.com/{self.assignment.repo}/pull/"
+            f"{self.assignment.pr_number}"
+        )
+
+    def _next_from(
+        self,
+        name: str,
+        sequence: Sequence[T] | None,
+        default: T,
+    ) -> T:
+        """Return the next canned value without mutating the sequence."""
+        if not sequence:
+            return default
+        index = self._cursors.get(name, 0)
+        value = sequence[min(index, len(sequence) - 1)]
+        self._cursors[name] = index + 1
+        return value
+
+    def _next_pr_checks(self) -> str:
+        """Return the next canned `gh pr checks` output."""
+        return self._next_from(
+            "pr_checks", self.pr_checks_sequence, self.pr_checks
+        )
+
+    def _next_status_rollup(self) -> Sequence[dict[str, object]]:
+        """Return the next canned status rollup."""
+        return self._next_from(
+            "rollup",
+            self.status_check_rollup_sequence,
+            self.status_check_rollup,
+        )
+
+    def _next_view_head(self) -> str:
+        """Return the next canned PR head read by `gh pr view`."""
+        return self._next_from(
+            "head",
+            self.pr_view_head_sequence,
+            self.assignment.expected_sha,
+        )
+
+    def _next_view_exit(self) -> int:
+        """Return the next canned `gh pr view` exit status."""
+        return self._next_from(
+            "exit", self.pr_view_exit_sequence, self.pr_view_exit
+        )
+
     def _handle_pr(self, args: Sequence[str]) -> tuple[str, str, int]:
-        """Answer ``gh pr view`` with the PR identity and ``gh pr checks`` with the table."""
+        """Validate a PR command and dispatch to its view or checks handler."""
         self._check_repo(args)
         self._check_positional(args, self.assignment.pr_number, "PR number")
         if args[1] == "view":
-            self._check_flags(args, ["--json"])
+            return self._handle_pr_view(args)
+        return self._handle_pr_checks(args)
+
+    def _handle_pr_view(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer ``gh pr view`` with the requested PR fields."""
+        self._check_flags(args, ["--json"])
+        if _flag_value(args, "--jq") == ".url":
+            return (f"{self._pr_url()}\n", "", 0)
+        self.pr_view_count += 1
+        view_exit = self._next_view_exit()
+        if view_exit != 0:
+            return ("", self.pr_view_stderr, view_exit)
+        if self.pr_view_delay:
+            time.sleep(self.pr_view_delay)
+        if self.pr_view_rate_limit_after is not None \
+            and self.pr_view_count > self.pr_view_rate_limit_after:
             return (
-                json.dumps(
-                    {
-                        "number": int(self.assignment.pr_number),
-                        "headRefOid": self.assignment.expected_sha,
-                        "baseRefName": self.assignment.base_ref,
-                    }
-                ),
                 "",
-                0,
+                "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
+                1,
             )
-        # `gh pr checks` exits nonzero whenever a check is failing or pending;
-        # the procedure must not gate its parse on that.
-        return (self.pr_checks, "", 8)
+        rollup = list(self._next_status_rollup())
+        if self.handshake_after_pending and any(
+            entry.get("status") == "IN_PROGRESS"
+            or entry.get("state") in {"PENDING", "EXPECTED"}
+            for entry in rollup
+        ):
+            self.pending_served.set()
+        payload = {
+            "number": int(self.assignment.pr_number),
+            "headRefOid": self._next_view_head(),
+            "baseRefName": self.assignment.base_ref,
+            "baseRefOid": self.pr_view_base or self.assignment.base_oid,
+            "url": self._pr_url(),
+            "statusCheckRollup": rollup,
+        }
+        if self.pr_view_omit_base_after is not None \
+            and self.pr_view_count > self.pr_view_omit_base_after:
+            payload.pop("baseRefOid")
+        requested = (_flag_value(args, "--json") or "").split(",")
+        payload = {
+            key: value for key, value in payload.items() if key in requested
+        }
+        return (json.dumps(payload), "", 0)
+
+    def _handle_pr_checks(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer ``gh pr checks`` with the recorded table."""
+        if self.pr_checks_delay:
+            time.sleep(self.pr_checks_delay)
+        output = (
+            self.pr_checks_output
+            if self.pr_checks_output is not None
+            else self._next_pr_checks()
+        )
+        return (output, self.pr_checks_stderr, self.pr_checks_exit)
 
     def _handle_run_list(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh run list`` after checking the commit filter and flags."""
@@ -302,7 +571,7 @@ class GhDouble:
             (self.bundle_dir / self.watcher_marker).touch()
         if self.watch_delay:
             time.sleep(self.watch_delay)
-        return (f"✓ {self.assignment.repo} CI\n", "", self.watch_exit)
+        return (f"✓ {self.assignment.repo} CI\n", self.watch_stderr, self.watch_exit)
 
     def _handle_run_view(self, args: Sequence[str]) -> tuple[str, str, int]:
         """Answer ``gh run view`` with the failed-step log or the run's JSON."""
@@ -320,13 +589,164 @@ class GhDouble:
                 return ("", LOG_RETRIEVAL_ERROR, self.logs_exit)
             return (FAILED_STEP_LOG, "", 0)
         self._check_flags(args, ["--json"])
-        requested = (_flag_value(args, "--json") or "").split(",")
+        requested = [
+            field.strip()
+            for field in (_flag_value(args, "--json") or "").split(",")
+            if field.strip()
+        ]
         candidate = (
             self._default_candidate() if self.candidate is None else dict(self.candidate)
         )
+        if (
+            set(requested) == {"attempt", "status", "conclusion", "headSha"}
+            and self.recheck_exit != 0
+        ):
+            return ("", self.recheck_stderr, self.recheck_exit)
         if "attempt" in requested and self.latest_attempt is not None:
             candidate["attempt"] = int(self.latest_attempt)
+        if requested:
+            candidate = {
+                key: value for key, value in candidate.items() if key in requested
+            }
         return (json.dumps(candidate), "", 0)
+
+    def _handle_api(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Dispatch a doubled gh api endpoint."""
+        path = next((arg for arg in args[1:] if not arg.startswith("-")), "")
+        if path == "rate_limit":
+            return self._handle_rate_limit(args)
+        if path.startswith("repos/") and "/actions/runs/" in path:
+            return self._handle_run_base(path)
+        if path == "graphql":
+            return self._handle_graphql(args)
+        self.violations.append(f"unexpected gh api path: {path}")
+        return ("", f"unexpected gh api path: {path}\n", 2)
+
+    def _handle_rate_limit(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer the rate-limit quota read."""
+        self._check_flags(args, ["--jq"])
+        reset = self.rate_limit_reset or 0
+        return (f"{reset}\n", "", 0)
+
+    def _handle_run_base(self, path: str) -> tuple[str, str, int]:
+        """Answer the workflow-run metadata read."""
+        repo_path = self.assignment.repo
+        if repo_path.count("/") == 2:
+            repo_path = repo_path.split("/", 1)[1]
+        expected_prefix = (
+            f"repos/{repo_path}/actions/runs/{self.assignment.run_id}"
+        )
+        self._require(
+            path == expected_prefix,
+            f"run path must be {expected_prefix!r}, got {path!r}",
+        )
+        if self.run_base_rate_limit:
+            return (
+                "",
+                "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
+                1,
+            )
+        return (
+            json.dumps(
+                {
+                    "pull_requests": [
+                        {
+                            "number": int(self.assignment.pr_number),
+                            "base": {
+                                "sha": (
+                                    self.assignment.base_oid
+                                    if self.run_base is None
+                                    else self.run_base
+                                )
+                            },
+                        }
+                    ]
+                }
+            ),
+            "",
+            0,
+        )
+
+    def _handle_graphql(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer the provider rollup GraphQL query."""
+        fields = {}
+        for index, arg in enumerate(args):
+            if arg == "-f" and index + 1 < len(args):
+                key, _, value = args[index + 1].partition("=")
+                fields[key] = value
+        repo_path = self.assignment.repo
+        if repo_path.count("/") == 2:
+            repo_path = repo_path.split("/", 1)[1]
+        owner, _, name = repo_path.partition("/")
+        self._require(
+            fields.get("owner") == owner
+            and fields.get("name") == name
+            and fields.get("oid") == self.assignment.expected_sha,
+            f"GraphQL inputs must address {owner}/{name}"
+            f"@{self.assignment.expected_sha}, got {fields}",
+        )
+        self.graphql_calls += 1
+        if self.graphql_calls in self.graphql_rate_limit_calls:
+            return (
+                "",
+                "HTTP 429: API rate limit exceeded. Retry-After: 600\n",
+                1,
+            )
+        nodes = list(self.graphql_rollup or ())
+        payload = {
+            "data": {
+                "repository": {
+                    "object": {
+                        "statusCheckRollup": {
+                            "contexts": {
+                                "pageInfo": {"hasNextPage": False},
+                                "nodes": nodes,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return (json.dumps(payload), "", 0)
+
+    def _handle_event_listen(self, args: Sequence[str]) -> tuple[str, str, int]:
+        """Answer ``gh event listen`` with recorded notices, events, and status."""
+        self._check_flags(args, ["--resource", "--event", "--timeout"])
+        resource = _flag_value(args, "--resource")
+        self._require(
+            resource == self._pr_url(),
+            f"--resource must be {self._pr_url()!r}, got {resource!r}",
+        )
+        event = _flag_value(args, "--event")
+        self._require(
+            event == CHECK_SUITE_EVENT,
+            f"--event must be {CHECK_SUITE_EVENT!r}, got {event!r}",
+        )
+        timeout = _flag_value(args, "--timeout")
+        self._require(
+            bool(timeout),
+            f"--timeout must bound the listener, got {timeout!r}",
+        )
+        if self.bundle_dir is not None:
+            (self.bundle_dir / self.event_marker).touch()
+        if self.handshake_after_pending:
+            if not self.pending_served.wait(timeout=10):
+                self.violations.append(
+                    "the pending read did not precede listener exit"
+                )
+        elif self.event_delay:
+            time.sleep(self.event_delay)
+        notices = (
+            ("Listening for events.\n",)
+            if self.event_notices is None
+            else tuple(self.event_notices)
+        )
+        events = (
+            (STREAM_EVENT,)
+            if self.event_events is None
+            else tuple(self.event_events)
+        )
+        return ("".join(events), "".join(notices), self.event_exit)
 
     def handler(self) -> Callable[[Invocation], tuple[str, str, int]]:
         """Return the cmd-mox handler for the doubled `gh`."""
@@ -334,7 +754,8 @@ class GhDouble:
         def handle(invocation: Invocation) -> tuple[str, str, int]:
             """Record the call and route it to the matching ``gh`` handler."""
             args = list(invocation.args)
-            self.invocations.append(args)
+            with self._record_lock:
+                self._records.append((args, time.time()))
             match args[:2]:
                 case ["pr", "view"] | ["pr", "checks"]:
                     return self._handle_pr(args)
@@ -344,16 +765,41 @@ class GhDouble:
                     return self._handle_run_watch(args)
                 case ["run", "view"]:
                     return self._handle_run_view(args)
+                case ["event", "listen"]:
+                    return self._handle_event_listen(args)
+                case ["api", _]:
+                    return self._handle_api(args)
                 case _:
                     self.violations.append(f"unexpected gh invocation: {args}")
                     return ("", f"unexpected gh invocation: {args}\n", 2)
 
         return handle
 
+    @property
+    def invocations(self) -> list[list[str]]:
+        """Return recorded argument lists in call order."""
+        with self._record_lock:
+            return [args for args, _ in self._records]
+
     def calls(self, *prefix: str) -> list[list[str]]:
         """Return recorded invocations whose leading arguments match."""
         width = len(prefix)
-        return [args for args in self.invocations if tuple(args[:width]) == prefix]
+        with self._record_lock:
+            return [
+                args
+                for args, _ in self._records
+                if tuple(args[:width]) == prefix
+            ]
+
+    def call_times(self, *prefix: str) -> list[float]:
+        """Return wall-clock start times for matching invocations."""
+        width = len(prefix)
+        with self._record_lock:
+            return [
+                when
+                for args, when in self._records
+                if tuple(args[:width]) == prefix
+            ]
 
 
 # Real `--log-failed` output is tab separated as `job\tstep\ttimestamp message`,
@@ -375,7 +821,12 @@ def child_environment(bundle_dir: Path, **extra: str) -> dict[str, str]:
     `BASH_ENV` is dropped deliberately: a startup file that edits `PATH` would
     shadow the shim with a real `gh`.
     """
-    environment = os.environ | {"BUNDLE_DIR": str(bundle_dir)} | extra
+    base = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("BASH_FUNC_")
+    }
+    environment = base | {"BUNDLE_DIR": str(bundle_dir)} | extra
     environment.pop("BASH_ENV", None)
     return environment
 
@@ -414,6 +865,8 @@ def preamble(assignment: Assignment, *, deadline_offset: int = 300) -> str:
         run_id="{assignment.run_id}"
         attempt="{assignment.attempt}"
         expected_sha="{assignment.expected_sha}"
+        expected_head="{assignment.expected_sha}"
+        expected_base="{assignment.base_oid}"
         bundle_dir="$BUNDLE_DIR"
         deadline_epoch=$(( $(date +%s) + ({deadline_offset}) ))
         """

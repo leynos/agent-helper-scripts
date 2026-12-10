@@ -13,21 +13,29 @@ everything would leave every scenario above passing for the wrong reason.
 
 from __future__ import annotations
 
+import dataclasses as dc
+import json
+import shlex
+import subprocess
+import time
 import typing as typ
 
 import pytest
 from cmd_mox import CmdMox, EnvironmentManager, skip_if_unsupported
 from pytest_bdd import given, parsers, scenarios, then, when
 from scrutineer_actions_support import (
+    BASH,
     MISSING_PREREQUISITES,
     PR_CHECKS_TSV_DUPLICATED,
     Assignment,
     GhDouble,
+    GhDoubleOptions,
     assert_gh_is_doubled,
     child_environment,
     preamble,
     run_script,
     scrutineer_snippets,
+    shared_rate_limit_snippet,
     snippet_containing,
 )
 
@@ -43,14 +51,14 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
         allow_module_level=True,
     )
 
-PUBLISHED_SNIPPET_COUNT = 7
+PUBLISHED_SNIPPET_COUNT = 10
 
 # Each procedure is selected by a fragment unique to it, so reordering the
 # manifest cannot silently swap one procedure for another.
-PR_RESOLUTION = "gh pr checks"
+PR_RESOLUTION = "pr-checks.tsv"
 COMMIT_RESOLUTION = "gh run list"
 VERIFICATION = "candidate_state="
-RECHECK = "attempt.superseded"
+RECHECK = "--json attempt,status,conclusion,headSha"
 
 scenarios("features/scrutineer_actions_discovery.feature")
 
@@ -77,8 +85,8 @@ def _execute(context: dict[str, typ.Any], procedure: str) -> None:
     bundle_dir = typ.cast("Path", context["bundle_dir"])
     double = GhDouble(
         context["double_assignment"] or assignment,
+        GhDoubleOptions(**context["options"]),
         bundle_dir=bundle_dir,
-        **context["options"],
     )
     manager = EnvironmentManager()
     with CmdMox(environment=manager) as mox:
@@ -95,7 +103,7 @@ def _execute(context: dict[str, typ.Any], procedure: str) -> None:
         assert shim_dir is not None, "cmd-mox must expose its shim directory"
         assert_gh_is_doubled(environment, shim_dir)
         completed = run_script(
-            preamble(assignment) + procedure,
+            preamble(assignment) + shared_rate_limit_snippet() + "\n" + procedure,
             bundle_dir=bundle_dir,
             environment=environment,
         )
@@ -434,3 +442,210 @@ def test_required_flags_are_enforced(tmp_path: Path) -> None:
     assert any("--exit-status" in violation for violation in context["double"].violations), (
         context["double"].violations
     )
+
+
+def test_resolution_and_verification_defer_during_backoff(
+    tmp_path: Path,
+) -> None:
+    """A shared backoff gates resolution and verification across runs."""
+    context: dict[str, typ.Any] = {
+        "bundle_dir": tmp_path,
+        "assignment": Assignment(),
+        "double_assignment": None,
+        "options": {},
+    }
+    (tmp_path / "status-check.backoff").write_text(
+        str(int(time.time()) + 600), encoding="utf-8"
+    )
+
+    _execute(context, snippet_containing(PR_RESOLUTION))
+    assert context["completed"].returncode == 0, context["completed"].stderr
+    assert context["double"].calls("pr", "view") == []
+    assert context["double"].calls("pr", "checks") == []
+    assert (tmp_path / "resolution.deferred").is_file()
+
+    for run_id in (Assignment().run_id, "99999999999"):
+        (tmp_path / "verification.deferred").unlink(missing_ok=True)
+        context["assignment"] = dc.replace(Assignment(), run_id=run_id)
+        _execute(context, snippet_containing(VERIFICATION))
+        assert context["completed"].returncode == 0, context["completed"].stderr
+        assert context["double"].calls("run", "view") == []
+        assert (tmp_path / "verification.deferred").is_file()
+
+
+def test_run_base_read_defers_when_the_gate_is_active(
+    tmp_path: Path,
+) -> None:
+    """A base-read rate limit must gate the run-bound base read."""
+    reset_at = int(time.time()) + 600
+    context: dict[str, typ.Any] = {
+        "bundle_dir": tmp_path,
+        "assignment": Assignment(),
+        "double_assignment": None,
+        "options": {
+            "pr_view_exit": 1,
+            "pr_view_stderr": (
+                "HTTP 403: API rate limit exceeded.\n"
+                f"x-ratelimit-reset: {reset_at}\n"
+            ),
+        },
+    }
+
+    _execute(context, snippet_containing(VERIFICATION))
+
+    assert context["completed"].returncode == 0, context["completed"].stderr
+    assert not any(
+        "actions/runs" in part
+        for call in context["double"].calls("api")
+        for part in call
+    ), "the run-bound base read must wait for the shared gate"
+    incomplete = (tmp_path / "verification.incomplete").read_text()
+    assert "base read incomplete" in incomplete, incomplete
+
+
+def test_run_base_read_does_not_overwrite_a_sha_mismatch(
+    tmp_path: Path,
+) -> None:
+    """A head mismatch established first must survive the run-base step."""
+    assignment = Assignment()
+    context: dict[str, typ.Any] = {
+        "bundle_dir": tmp_path,
+        "assignment": assignment,
+        "double_assignment": None,
+        "options": {
+            "candidate": {
+                "databaseId": int(assignment.run_id),
+                "workflowName": "CI",
+                "event": "pull_request",
+                "headSha": "0" * 40,
+                "status": "completed",
+                "conclusion": "failure",
+                "attempt": int(assignment.attempt),
+                "url": (
+                    f"https://github.com/{assignment.repo}/actions/runs/"
+                    f"{assignment.run_id}"
+                ),
+            },
+            "run_base": "f" * 40,
+        },
+    }
+
+    _execute(context, snippet_containing(VERIFICATION))
+
+    assert context["completed"].returncode == 0, context["completed"].stderr
+    identity = (tmp_path / "candidate-identity.txt").read_text()
+    assert "state=sha-mismatch" in identity, identity
+    assert not any(
+        "actions/runs" in part
+        for call in context["double"].calls("api")
+        for part in call
+    ), "a head mismatch must not trigger the run-bound base read"
+
+
+def test_pure_matchers_and_decisions_leave_the_bundle_unchanged(
+    tmp_path: Path,
+) -> None:
+    """Predicates and decisions read inputs without writing evidence."""
+    rollup = tmp_path / "rollup.json"
+    rollup.write_text(
+        json.dumps(
+            {
+                "statusCheckRollup": [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "Makefile gates",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "workflowName": "CI",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    quoted = shlex.quote(str(rollup))
+    script = shared_rate_limit_snippet() + f'''
+set -u
+bundle_dir={shlex.quote(str(tmp_path))}
+repo=octo/example
+expected_head=head1
+expected_base=base1
+live_head=head1
+live_base=base1
+reconcile_result=ok
+checks_gate=0
+provider_rate_limited=0
+provider_incomplete=0
+terminal_observed=1
+expected_entry_present "Makefile gates" {quoted}
+plain=$?
+expected_entry_present "Other::Makefile gates" {quoted}
+provider=$?
+expected_entry_present "CI" {quoted}
+workflow_only=$?
+dc_reconcile=ok
+dc_live_head=head1
+dc_live_base=base1
+dc_expected_head=head1
+dc_expected_base=base1
+dc_checks_gate=0
+dc_provider_result=complete
+dc_terminal=1
+decide_checkpoint
+checkpoint=$checkpoint_decision
+confirm_result=ok
+confirm_head=head1
+confirm_base=base1
+confirm_terminal=1
+dc_confirm_result=ok
+dc_confirm_head=head1
+dc_confirm_base=base1
+dc_confirm_terminal=1
+dc_provider_result=complete
+dc_expected_head=head1
+dc_expected_base=base1
+decide_confirmation
+printf '%s %s %s %s %s\\n' "$plain" "$provider" "$workflow_only" \
+  "$checkpoint" "$checkpoint_decision"
+'''
+    completed = subprocess.run(  # noqa: S603 - fixed arguments.
+        [BASH, "-c", script],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    stdout = completed.stdout.split()
+    assert stdout[:2] == ["0", "3"]
+    assert stdout[2] != "0", (
+        "a workflow name alone must not satisfy a plain check expectation"
+    )
+    assert stdout[3:] == ["confirm", "terminal"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["rollup.json"]
+
+
+def test_resolution_records_a_first_rate_limit(tmp_path: Path) -> None:
+    """A rate-limited view records shared state and skips the checks read."""
+    context: dict[str, typ.Any] = {
+        "bundle_dir": tmp_path,
+        "assignment": Assignment(),
+        "double_assignment": None,
+        "options": {},
+    }
+    reset_at = int(time.time()) + 600
+    context["options"] = {
+        "pr_view_exit": 1,
+        "pr_view_stderr": (
+            "HTTP 403: API rate limit exceeded.\n"
+            f"x-ratelimit-reset: {reset_at}\n"
+        ),
+    }
+
+    _execute(context, snippet_containing(PR_RESOLUTION))
+
+    assert context["completed"].returncode == 0, context["completed"].stderr
+    assert context["double"].calls("pr", "checks") == []
+    assert int((tmp_path / "status-check.backoff").read_text()) == reset_at
+    assert (tmp_path / "pr-checks.tsv").read_text() == ""

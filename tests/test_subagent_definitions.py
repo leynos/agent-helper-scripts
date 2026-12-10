@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import cast
 
+import re
+
 import pytest
 from subagent_manifest import (
     load_provider,
@@ -534,6 +536,7 @@ def test_scrutineer_report_marks_logs_as_canonical_evidence() -> None:
         "deterministic commit gates",
         "CodeRabbit review monitoring",
         "GitHub Actions",
+        "GitHub Event Streams",
         "gh run watch",
         "summary bundle",
     ],
@@ -548,13 +551,37 @@ def test_scrutineer_description_advertises_monitoring(capability: str) -> None:
     )
 
 
+def test_scrutineer_description_names_stream_default_and_polling_fallback() -> None:
+    """Event Streams is the default; polling is the bounded fallback."""
+    entry = load_subagent_entry("scrutineer")
+    description = _normalized(cast("str", entry["description"]))
+
+    assert (
+        "preferring GitHub Event Streams for pull-request check-suite waits"
+        in description
+    ), "Event Streams must be the named preference for hosted PR waits"
+    assert (
+        "falling back to bounded polling: `gh run watch` for standalone"
+        " Actions runs, and direct status reads for uncovered commit statuses,"
+        " older CLIs, and unavailable preview access"
+    ) in description, (
+        "the fallback must scope gh run watch to standalone Actions runs and "
+        "use direct status reads for commit statuses, older CLIs, and "
+        "unavailable preview access"
+    )
+    assert not re.search(
+        r"default[^.]*gh run watch|gh run watch[^.]*default",
+        description,
+    ), "gh run watch must not be presented as the default"
+
+
 @pytest.mark.parametrize(
     "required",
     [
         'gh run watch "$run_id" --repo "$repo" --exit-status',
         "--interval 30",
-        'timeout "${remaining_seconds}s"',
-        "remaining_seconds=$(( deadline_epoch - $(date +%s) ))",
+        'timeout "${watch_seconds}s"',
+        "remaining_assignment=$(( deadline_epoch - fallback_start ))",
         'gh run view "$run_id" --repo "$repo" --attempt "$attempt"',
         "--json status,conclusion,headSha,attempt,jobs,url",
         "--log-failed",
