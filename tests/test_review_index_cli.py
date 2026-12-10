@@ -904,8 +904,16 @@ def rebuild_pages(tmp_path: Path) -> Path:
         ({"conflicts": ["first", "second"]}, ["first", "second"]),
         ({}, None),
         ({"conflicts": [1]}, None),
+        (None, None),
     ],
-    ids=["bare-list", "scalar", "valid-object", "missing-key", "malformed-list"],
+    ids=[
+        "bare-list",
+        "scalar",
+        "valid-object",
+        "missing-key",
+        "malformed-list",
+        "null",
+    ],
 )
 def test_cli_prior_conflicts_inputs(
     tmp_path: Path,

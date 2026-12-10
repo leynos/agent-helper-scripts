@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert review-index JSON records and render command payloads."""
+"""Convert review-index JSON input records."""
 
 from __future__ import annotations
 
@@ -154,8 +154,13 @@ def prior_conflicts_from_payload(payload: object) -> tuple[str, ...]:
     return tuple(values)
 
 
+NO_PRIOR_CONFLICTS = object()
+"""Sentinel distinguishing an absent prior-conflicts input from null."""
+
+
 def combine_prior_conflicts(
-    github_payload: object, prior_payload: object
+    github_payload: object,
+    prior_payload: object = NO_PRIOR_CONFLICTS,
 ) -> tuple[str, ...]:
     """Combine prior conflicts from a full-ledger and a dedicated input.
 
@@ -163,8 +168,9 @@ def combine_prior_conflicts(
     ----------
     github_payload : object
         Decoded ``--github-findings`` value, or None when absent.
-    prior_payload : object
-        Decoded ``--prior-conflicts`` value, or None when absent.
+    prior_payload : object, optional
+        Decoded ``--prior-conflicts`` value. Defaults to the sentinel for an
+        absent option; an explicit JSON null is invalid.
 
     Returns
     -------
@@ -175,7 +181,7 @@ def combine_prior_conflicts(
     combined: tuple[str, ...] = ()
     if github_payload is not None:
         combined = conflicts_from_payload(github_payload)
-    if prior_payload is not None:
+    if prior_payload is not NO_PRIOR_CONFLICTS:
         combined = (*combined, *prior_conflicts_from_payload(prior_payload))
     return combined
 

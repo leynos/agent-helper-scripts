@@ -33,6 +33,7 @@ from review_index_confirmation import confirmation_state
 from review_index_github import find_index
 from review_index_payloads import ledger_payload, lookup_payload
 from review_index_records import (
+    NO_PRIOR_CONFLICTS,
     combine_prior_conflicts,
     comment_pages,
     drafts_from_payload,
@@ -128,7 +129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prior_payload = (
             _read_json(arguments.prior_conflicts)
             if arguments.prior_conflicts
-            else None
+            else NO_PRIOR_CONFLICTS
         )
         prior_conflicts = combine_prior_conflicts(
             github_payload, prior_payload

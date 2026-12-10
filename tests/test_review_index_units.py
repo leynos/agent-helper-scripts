@@ -68,6 +68,7 @@ from review_index_payloads import (
 from review_index_recovery import rebuild_ledger
 
 from review_index_records import (
+    NO_PRIOR_CONFLICTS,
     combine_prior_conflicts,
     drafts_from_payload,
     findings_from_payload,
@@ -423,7 +424,9 @@ def test_payloads_render_without_parsing() -> None:
 def test_combine_prior_conflicts_reads_both_inputs() -> None:
     """The pure combination reads a full ledger, then the dedicated input."""
     assert combine_prior_conflicts({"conflicts": ["a"]}, ["b"]) == ("a", "b")
-    assert combine_prior_conflicts(None, None) == ()
+    assert combine_prior_conflicts(None, NO_PRIOR_CONFLICTS) == ()
+    with pytest.raises(ValueError, match="prior conflicts"):
+        combine_prior_conflicts(None, None)
     assert combine_prior_conflicts({"findings": []}, {"conflicts": ["c"]}) == (
         "c",
     )
@@ -441,3 +444,22 @@ def test_prior_conflict_text_is_opaque() -> None:
     )
     assert ledger.prior_conflicts == ("rendered before a formatter change",)
     assert ledger.conflicts[0].kind == "disposition"
+
+
+def test_changed_prior_text_does_not_change_structured_conflicts() -> None:
+    """A changed prior message does not alter policy or matching."""
+    index = _index(7, rows=(_row(disposition="fixed"),))
+    supplied = Finding(SOURCE, disposition="rejected")
+    first = rebuild_ledger(_found(index), (), (), (supplied,))
+    changed = ("a rendered message that differs from the formatter output",)
+    second = rebuild_ledger(
+        _found(index), (), (), first.findings, changed
+    )
+    assert second.prior_conflicts == changed
+    assert [conflict.kind for conflict in second.conflicts] == [
+        conflict.kind for conflict in first.conflicts
+    ]
+    assert second.findings[0].conflicted == first.findings[0].conflicted
+    assert confirmation_state(
+        second.findings[0], Candidate(BASE, HEAD)
+    ) == confirmation_state(first.findings[0], Candidate(BASE, HEAD))
