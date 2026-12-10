@@ -31,6 +31,7 @@ import sys
 
 from review_index_confirmation import confirmation_state
 from review_index_github import find_index
+from review_index_parser import parse_index_table
 from review_index_payloads import ledger_payload, lookup_payload
 from review_index_records import (
     NO_GITHUB_FINDINGS,
@@ -42,7 +43,7 @@ from review_index_records import (
     findings_from_payload,
 )
 from review_index_recovery import rebuild_ledger
-from review_index_types import Candidate
+from review_index_types import FOUND, Candidate
 
 
 def _read_json(source: str) -> object:
@@ -135,12 +136,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         prior_conflicts = combine_prior_conflicts(
             github_payload, prior_payload
         )
+        index_findings = (
+            parse_index_table(lookup.comment.body)
+            if lookup.state == FOUND and lookup.comment is not None
+            else ()
+        )
         ledger = rebuild_ledger(
             lookup,
             drafts,
             evidence,
             github_findings,
             prior_conflicts,
+            index_findings=index_findings,
         )
         payload = ledger_payload(ledger)
         payload["lookup"] = lookup_payload(lookup)

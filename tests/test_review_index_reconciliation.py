@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 
 from review_index_test_support import (
+    _rebuild,
     BASE,
     CONFIRMATION,
     HEAD,
     OTHER_BASE,
     REQUEST,
     SOURCE,
-    _found,
     _index,
     _row,
     _run_helper,
@@ -69,7 +69,7 @@ def test_differing_confirmation_notes_are_preserved() -> None:
             confirmation_notes=("handoff note",),
         ),
     )
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     finding = ledger.findings[0]
     assert any("confirmed:" in note for note in finding.confirmation_notes)
     assert "handoff note" in finding.confirmation_notes
@@ -85,7 +85,7 @@ def test_merge_fills_a_request_on_a_known_disposition() -> None:
     github = (
         Finding(SOURCE, disposition="fixed", request=REQUEST),
     )
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     assert ledger.findings[0].disposition == "fixed"
     assert ledger.findings[0].request == REQUEST
 
@@ -107,7 +107,7 @@ def test_rebuild_preserves_unknown_findings_and_pending_drafts() -> None:
         LocalEvidence(revision=BASE, summary="gates passed"),
         LocalEvidence(revision=HEAD, summary="spelling failed"),
     )
-    ledger = rebuild_ledger(_found(index), drafts, evidence)
+    ledger = _rebuild(index, drafts=drafts, evidence=evidence)
     assert [finding.disposition for finding in ledger.findings] == [
         UNKNOWN,
         "fixed",
@@ -127,8 +127,7 @@ def test_rebuild_without_an_index_keeps_pending_drafts() -> None:
     ledger = rebuild_ledger(
         find_index((), 326),
         (Draft("unposted"),),
-        (LocalEvidence(BASE, "gates"),),
-    )
+        (LocalEvidence(BASE, "gates"),), index_findings=())
     assert ledger.findings == ()
     assert [draft.body for draft in ledger.pending_drafts] == ["unposted"]
     assert [item.revision for item in ledger.evidence] == [BASE]
@@ -138,15 +137,15 @@ def test_rebuild_refuses_a_competing_index() -> None:
     """Recovery does not return an empty ledger when the index is ambiguous."""
     lookup = find_index(((_index(7), _index(8)),), 326)
     with pytest.raises(ValueError, match="competing"):
-        rebuild_ledger(lookup, (), ())
+        rebuild_ledger(lookup, (), (), index_findings=())
 
 
 def test_rebuild_reads_an_edited_banner_in_place() -> None:
     """A changed index body replaces the earlier rows rather than merging them."""
     first = _index(7, rows=(_row(disposition="fixed"),))
     edited = _index(7, rows=(_row(disposition="rejected", evidence="evidence"),))
-    before = rebuild_ledger(_found(first), (), ())
-    after = rebuild_ledger(_found(edited), (), ())
+    before = _rebuild(first)
+    after = _rebuild(edited)
     assert before.findings[0].disposition == "fixed"
     assert after.findings[0].disposition == "rejected"
     assert after.findings[0].evidence == "evidence"
@@ -156,7 +155,7 @@ def test_rebuild_preserves_a_github_finding_missing_from_the_index() -> None:
     """Recovery keeps an unresolved GitHub finding the index does not name."""
     index = _index(7, rows=(_row(disposition="fixed"),))
     github = (Finding(f"{SOURCE}-2"),)
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     assert [finding.source for finding in ledger.findings] == [
         f"{SOURCE}-2",
         SOURCE,
@@ -177,7 +176,7 @@ def test_rebuild_prefers_the_published_disposition_and_fills_unknown() -> None:
         Finding(SOURCE, disposition="rejected", evidence="new"),
         Finding(f"{SOURCE}-2", evidence="edited"),
     )
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     by_source = {finding.source: finding for finding in ledger.findings}
     assert by_source[SOURCE].disposition == "fixed"
     assert by_source[f"{SOURCE}-2"].disposition == UNKNOWN
@@ -194,7 +193,7 @@ def test_merge_does_not_promote_a_pending_row_to_confirmed() -> None:
             confirmed_candidate=Candidate(BASE, HEAD),
         ),
     )
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     finding = ledger.findings[0]
     assert finding.confirmation == PENDING
     assert finding.confirmed_candidate is None
@@ -219,9 +218,7 @@ def test_merge_preserves_a_later_response_beside_a_known_disposition() -> None:
             confirmed_candidate=Candidate(BASE, HEAD),
         ),
     )
-    finding = rebuild_ledger(
-        _found(index), (), (), github
-    ).findings[0]
+    finding = _rebuild(index, github).findings[0]
     assert finding.disposition == "fixed"
     assert finding.evidence == "index evidence"
     assert finding.github_evidence == ("later evidence",)
@@ -327,9 +324,7 @@ def test_merge_does_not_adopt_a_contradictory_pending_response() -> None:
             confirmed_candidate=Candidate(BASE, HEAD),
         ),
     )
-    finding = rebuild_ledger(
-        _found(index), (), (), github
-    ).findings[0]
+    finding = _rebuild(index, github).findings[0]
     assert finding.confirmation == UNAVAILABLE
     assert finding.confirmed_candidate is None
     assert finding.github_confirmation == ""
@@ -350,8 +345,8 @@ def test_merge_tracks_an_edited_source_banner() -> None:
         confirmation=f"{CONFIRMATION}-edited",
         confirmed_candidate=Candidate(OTHER_BASE, HEAD),
     )
-    before = rebuild_ledger(_found(index), (), (), (first,))
-    after = rebuild_ledger(_found(index), (), (), (edited,))
+    before = _rebuild(index, (first,))
+    after = _rebuild(index, (edited,))
     assert before.findings[0].github_evidence == ("first banner",)
     assert after.findings[0].github_evidence == ("edited banner",)
     assert after.findings[0].github_confirmation == f"{CONFIRMATION}-edited"
@@ -371,7 +366,7 @@ def test_unindexed_finding_reports_conflicted() -> None:
             confirmed_candidate=Candidate(BASE, HEAD),
         ),
     )
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     finding = ledger.findings[0]
     assert finding.missing_index_row is True
     assert finding.conflicted is False
@@ -396,9 +391,7 @@ def test_retained_auxiliary_conflict_is_persisted() -> None:
             github_confirmed_candidate=Candidate(OTHER_BASE, HEAD),
         ),
     )
-    finding = rebuild_ledger(
-        _found(index), (), (), github
-    ).findings[0]
+    finding = _rebuild(index, github).findings[0]
     assert finding.conflicted is True
     assert (
         confirmation_state(
@@ -416,7 +409,7 @@ def test_merge_rejects_duplicate_supplied_identities() -> None:
         Finding(SOURCE, evidence="two"),
     )
     with pytest.raises(ValueError, match="duplicate supplied finding identity"):
-        rebuild_ledger(_found(index), (), (), github)
+        _rebuild(index, github)
 
 
 def test_confirmation_state_reports_a_conflict() -> None:
@@ -489,7 +482,7 @@ def test_merge_keeps_an_unbound_response_unpaired() -> None:
             github_confirmed_candidate=Candidate(BASE, HEAD),
         ),
     )
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     finding = ledger.findings[0]
     assert finding.github_confirmation == f"{CONFIRMATION}-primary"
     assert finding.github_confirmed_candidate is None
@@ -506,7 +499,7 @@ def test_merge_reports_a_differing_supplied_disposition() -> None:
     """A supplied disposition that differs from the index is reported."""
     index = _index(7, rows=(_row(disposition="fixed"),))
     github = (Finding(SOURCE, disposition="rejected"),)
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     assert ledger.findings[0].disposition == "fixed"
     conflict = next(
         conflict
@@ -521,7 +514,7 @@ def test_merge_reports_and_retains_an_unknown_row_supplied_disposition() -> None
     """A supplied disposition on an unknown row is reported and retained."""
     index = _index(7, rows=(_row(disposition="", evidence="", confirmation=""),))
     github = (Finding(SOURCE, disposition="fixed"),)
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     finding = ledger.findings[0]
     assert finding.disposition == UNKNOWN
     assert finding.github_dispositions == ("fixed",)
@@ -550,7 +543,7 @@ def test_rebuild_reports_an_unbound_response_differing_from_the_row() -> None:
     finding = Finding(
         SOURCE, confirmation=f"{CONFIRMATION}-unbound"
     )
-    ledger = rebuild_ledger(_found(index), (), (), (finding,))
+    ledger = _rebuild(index, (finding,))
     result = ledger.findings[0]
     assert result.conflicted is True
     assert any("differs from published" in conflict for conflict in _messages(ledger.conflicts))
@@ -562,7 +555,7 @@ def test_rebuild_reports_a_same_url_response_that_became_unbound() -> None:
         7, rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),)
     )
     finding = Finding(SOURCE, confirmation=CONFIRMATION)
-    ledger = rebuild_ledger(_found(index), (), (), (finding,))
+    ledger = _rebuild(index, (finding,))
     result = ledger.findings[0]
     assert result.conflicted is True
     assert any("differs from published" in conflict for conflict in _messages(ledger.conflicts))
@@ -577,7 +570,7 @@ def test_rebuild_ignores_an_auxiliary_state_beside_a_bound_response() -> None:
         confirmed_candidate=Candidate(BASE, HEAD),
         github_confirmation=PENDING,
     )
-    first = rebuild_ledger(_found(index), (), (), (finding,))
+    first = _rebuild(index, (finding,))
     assert not any(
         "competing supplied confirmations" in conflict
         for conflict in _messages(first.conflicts)
@@ -587,9 +580,7 @@ def test_rebuild_ignores_an_auxiliary_state_beside_a_bound_response() -> None:
         confirmation_state(first.findings[0], Candidate(BASE, HEAD))
         == PENDING
     )
-    second = rebuild_ledger(
-        _found(index), (), (), first.findings
-    )
+    second = _rebuild(index, first.findings)
     assert not any(
         "competing supplied confirmations" in conflict
         for conflict in _messages(second.conflicts)
@@ -602,9 +593,7 @@ def test_rebuild_ignores_an_auxiliary_state_beside_a_bound_response() -> None:
         7,
         rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),),
     )
-    third = rebuild_ledger(
-        _found(bound), (), (), second.findings
-    )
+    third = _rebuild(bound, second.findings)
     assert third.findings[0].conflicted is False
     assert (
         confirmation_state(third.findings[0], Candidate(BASE, HEAD))
@@ -629,7 +618,7 @@ def test_rebuild_reports_a_list_pair_beside_a_supplied_response() -> None:
             ),
         ),
     )
-    ledger = rebuild_ledger(_found(index), (), (), (finding,))
+    ledger = _rebuild(index, (finding,))
     result = ledger.findings[0]
     assert result.conflicted is True
     assert any("retained auxiliary" in conflict for conflict in _messages(ledger.conflicts))
@@ -649,7 +638,7 @@ def test_merge_reports_an_edited_response_candidate() -> None:
             confirmed_candidate=Candidate(OTHER_BASE, HEAD),
         ),
     )
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     assert ledger.findings[0].confirmed_candidate == (
         Candidate(BASE, HEAD)
     )
@@ -666,7 +655,7 @@ def test_merge_retains_an_unbound_response() -> None:
     """A response URL without a candidate is retained but stays unconfirmed."""
     index = _index(7, rows=(_row(confirmation="pending"),))
     github = (Finding(SOURCE, confirmation=CONFIRMATION),)
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     finding = ledger.findings[0]
     assert finding.confirmation == PENDING
     assert finding.github_confirmation == CONFIRMATION
@@ -683,7 +672,7 @@ def test_merge_reports_competing_request_links() -> None:
     """Distinct index and supplied requests are both reported."""
     index = _index(7, rows=(_row(confirmation=f"pending: {REQUEST}"),))
     github = (Finding(SOURCE, request=REQUEST_ALT),)
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     assert ledger.findings[0].request == REQUEST
     conflict = next(
         conflict
@@ -706,7 +695,7 @@ def test_merge_reports_the_same_response_with_different_candidates() -> None:
             github_confirmed_candidate=Candidate(BASE, HEAD),
         ),
     )
-    ledger = rebuild_ledger(_found(index), (), (), github)
+    ledger = _rebuild(index, github)
     conflict = next(
         conflict
         for conflict in _messages(ledger.conflicts)
@@ -755,13 +744,9 @@ def test_repeated_recovery_keeps_evidence_entries_stable() -> None:
             github_evidence=("banner",),
         ),
     )
-    first = rebuild_ledger(_found(index), (), (), supplied)
-    second = rebuild_ledger(
-        _found(index), (), (), first.findings
-    )
-    third = rebuild_ledger(
-        _found(index), (), (), second.findings
-    )
+    first = _rebuild(index, supplied)
+    second = _rebuild(index, first.findings)
+    third = _rebuild(index, second.findings)
     assert second.findings[0].github_evidence == ("one; two", "banner")
     assert third.findings[0].github_evidence == ("one; two", "banner")
 
@@ -772,13 +757,11 @@ def test_unavailable_supplied_url_reports_one_conflict_before_and_after_replay()
     """The same unbound URL is classified the same way on each rebuild."""
     index = _index(7, rows=(_row(confirmation="unavailable"),))
     finding = Finding(SOURCE, confirmation=CONFIRMATION)
-    first = rebuild_ledger(_found(index), (), (), (finding,))
+    first = _rebuild(index, (finding,))
     first_messages = _messages(first.conflicts)
     assert len(first_messages) == 1
     assert "supplied auxiliary" in first_messages[0]
-    second = rebuild_ledger(
-        _found(index), (), (), first.findings
-    )
+    second = _rebuild(index, first.findings)
     assert _messages(second.conflicts) == first_messages
 
 
@@ -786,7 +769,7 @@ def test_rebuild_refuses_an_uneditable_index() -> None:
     """An uneditable lookup is not a recovery subject."""
     lookup = find_index(((_index(7),),), 326, can_edit=False)
     with pytest.raises(ValueError, match="not editable"):
-        rebuild_ledger(lookup, (), ())
+        rebuild_ledger(lookup, (), (), index_findings=())
 
 
 
@@ -797,15 +780,13 @@ def test_pending_auxiliary_state_survives_a_pending_rebuild() -> None:
     finding = Finding(
         SOURCE, confirmation=PENDING, github_confirmation=PENDING
     )
-    first = rebuild_ledger(_found(pending_row), (), (), (finding,))
+    first = _rebuild(pending_row, (finding,))
     assert first.findings[0].github_confirmation == PENDING
     bound = _index(
         7,
         rows=(_row(confirmation=f"{CONFIRMATION} for {BASE}..{HEAD}"),),
     )
-    second = rebuild_ledger(
-        _found(bound), (), (), first.findings
-    )
+    second = _rebuild(bound, first.findings)
     assert second.findings[0].conflicted is False
     assert (
         confirmation_state(second.findings[0], Candidate(BASE, HEAD))

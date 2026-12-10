@@ -16,7 +16,6 @@ from review_index_test_support import (
     REQUEST_THIRD,
     _index,
     _row,
-    _found,
 )
 
 from review_index_types import (

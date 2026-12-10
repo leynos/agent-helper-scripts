@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Rebuild a lost local ledger from a selected index and handoff records.
 
-Recovery parses the selected index, merges it with supplied findings and
-returns structured conflicts for the JSON boundary to render.
+Recovery receives index findings already parsed by the adapter, merges them
+with supplied findings and returns structured conflicts for the JSON boundary
+to render.
 """
 
 from __future__ import annotations
@@ -10,12 +11,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from review_index_merge import merge_findings
-from review_index_parser import parse_index_table
 from review_index_types import (
     AGREED_MISSING,
     COMPETING,
     COORDINATE,
-    FOUND,
     Draft,
     Finding,
     IndexLookup,
@@ -30,6 +29,8 @@ def rebuild_ledger(
     local_evidence: Iterable[LocalEvidence],
     github_findings: Iterable[Finding] = (),
     prior_conflicts: Iterable[str] = (),
+    *,
+    index_findings: Iterable[Finding],
 ) -> RecoveredLedger:
     """Rebuild the local ledger from a selected index and retained records.
 
@@ -43,6 +44,8 @@ def rebuild_ledger(
         The index lookup. A competing, uneditable or agreed-missing result is
         not a recovery subject and raises instead of returning a partial
         ledger.
+    index_findings : Iterable[Finding]
+        Findings already parsed from the selected index by the adapter layer.
     drafts : Iterable[Draft]
         Local drafts, each carrying its published permalink when it has one.
     local_evidence : Iterable[LocalEvidence]
@@ -64,7 +67,8 @@ def rebuild_ledger(
     ValueError
         Raised when the lookup is competing, uneditable or agreed-missing,
         because recovery needs the agreed editable index rather than a
-        silent empty result.
+        silent empty result. This is the recovery contract, not a CLI-only
+        condition.
     """
     if lookup.state == COMPETING:
         raise ValueError(
@@ -79,13 +83,9 @@ def rebuild_ledger(
             "the selected index is not editable by this identity;"
             " coordinate before recovery"
         )
-    index_findings = (
-        parse_index_table(lookup.comment.body)
-        if lookup.state == FOUND and lookup.comment is not None
-        else ()
-    )
+    index_finding_list = tuple(index_findings)
     draft_list = tuple(drafts)
-    findings, conflicts = merge_findings(index_findings, github_findings)
+    findings, conflicts = merge_findings(index_finding_list, github_findings)
     return RecoveredLedger(
         findings=findings,
         pending_drafts=tuple(

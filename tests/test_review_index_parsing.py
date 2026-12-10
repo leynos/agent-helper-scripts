@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from review_index_test_support import (
+    _rebuild,
     BASE,
     CONFIRMATION,
     HEAD,
@@ -13,7 +14,6 @@ from review_index_test_support import (
     REQUEST,
     SOURCE,
     _comment,
-    _found,
     _index,
     _row,
 )
@@ -48,9 +48,6 @@ from review_index_github import (
     find_index,
 )
 
-from review_index_recovery import (
-    rebuild_ledger,
-)
 
 
 @pytest.mark.parametrize(
@@ -325,20 +322,15 @@ def test_confirmation_note_preserves_literal_pipes() -> None:
             confirmation_notes=("handoff note",),
         ),
     )
-    first = rebuild_ledger(_found(index), (), (), github)
+    first = _rebuild(index, github)
     notes = first.findings[0].confirmation_notes
     assert "one || one" in notes
     assert "handoff note" in notes
-    second = rebuild_ledger(
-        _found(index),
-        (),
-        (),
-        (Finding(
+    second = _rebuild(index, (Finding(
             SOURCE,
             confirmation=UNAVAILABLE,
             confirmation_notes=notes,
-        ),),
-    )
+        ),))
     assert second.findings[0].confirmation_notes == notes
 
 

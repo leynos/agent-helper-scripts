@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from review_index_test_support import (
+    _rebuild,
     BASE,
     CONFIRMATION,
     HEAD,
@@ -14,7 +15,6 @@ from review_index_test_support import (
     SOURCE,
     _row,
     REQUEST_ALT,
-    _found,
     _index,
 )
 
@@ -65,7 +65,6 @@ from review_index_payloads import (
     lookup_payload,
 )
 
-from review_index_recovery import rebuild_ledger
 
 from review_index_records import (
     NO_GITHUB_FINDINGS,
@@ -441,13 +440,7 @@ def test_combine_prior_conflicts_reads_both_inputs() -> None:
 def test_prior_conflict_text_is_opaque() -> None:
     """Prior conflict text is carried verbatim without affecting policy."""
     supplied = Finding(SOURCE, disposition="rejected")
-    ledger = rebuild_ledger(
-        _found(_index(7, rows=(_row(disposition="fixed"),))),
-        (),
-        (),
-        (supplied,),
-        ("rendered before a formatter change",),
-    )
+    ledger = _rebuild(_index(7, rows=(_row(disposition="fixed"),)), (supplied,), prior=("rendered before a formatter change",))
     assert ledger.prior_conflicts == ("rendered before a formatter change",)
     assert ledger.conflicts[0].kind == "disposition"
 
@@ -456,11 +449,9 @@ def test_changed_prior_text_does_not_change_structured_conflicts() -> None:
     """A changed prior message does not alter policy or matching."""
     index = _index(7, rows=(_row(disposition="fixed"),))
     supplied = Finding(SOURCE, disposition="rejected")
-    first = rebuild_ledger(_found(index), (), (), (supplied,))
+    first = _rebuild(index, (supplied,))
     changed = ("a rendered message that differs from the formatter output",)
-    second = rebuild_ledger(
-        _found(index), (), (), first.findings, changed
-    )
+    second = _rebuild(index, first.findings, prior=changed)
     assert second.prior_conflicts == changed
     assert [conflict.kind for conflict in second.conflicts] == [
         conflict.kind for conflict in first.conflicts

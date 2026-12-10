@@ -178,6 +178,12 @@ class Finding:
     they are evidence to reconcile and never an authoritative replacement for
     the row. A consumer must not report the finding as confirmed while
     ``conflicted`` or ``missing_index_row`` is true.
+
+    ``merge_pair`` may fill empty ``evidence`` and ``request`` values from the
+    supplied finding and unions supplied ``confirmation_notes`` with the
+    published notes. ``ledger_payload`` emits those enriched values unchanged,
+    so the recovered fields are not always an exact readback of the maintained
+    index row.
     """
 
     source: str

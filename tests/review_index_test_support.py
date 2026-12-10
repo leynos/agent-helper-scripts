@@ -27,12 +27,15 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from review_index_github import find_index  # noqa: E402
+from review_index_parser import parse_index_table  # noqa: E402
 from review_index_recovery import rebuild_ledger  # noqa: E402
 from review_index_types import (  # noqa: E402
     FOUND,
     Comment,
+    Draft,
     Finding,
     IndexLookup,
+    LocalEvidence,
     RecoveredLedger,
 )
 
@@ -148,8 +151,26 @@ def _write(tmp_path: Path, name: str, payload: object) -> Path:
     return path
 
 
+def _rebuild(
+    index: Comment,
+    findings: tuple[Finding, ...] = (),
+    drafts: tuple[Draft, ...] = (),
+    evidence: tuple[LocalEvidence, ...] = (),
+    prior: tuple[str, ...] = (),
+) -> RecoveredLedger:
+    """Rebuild a ledger from one index comment and supplied findings."""
+    return rebuild_ledger(
+        _found(index),
+        drafts,
+        evidence,
+        findings,
+        prior,
+        index_findings=parse_index_table(index.body),
+    )
+
+
 def _replay(
     index: Comment, findings: tuple[Finding, ...]
 ) -> RecoveredLedger:
     """Rebuild the ledger for one index and a findings-list handoff."""
-    return rebuild_ledger(_found(index), (), (), findings)
+    return _rebuild(index, findings)
