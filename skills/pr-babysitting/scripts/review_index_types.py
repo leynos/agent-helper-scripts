@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from urllib.parse import urlsplit
 
 
 ABSENT = "absent"
@@ -65,11 +66,19 @@ def is_response_url(value: str) -> bool:
     Returns
     -------
     bool
-        True when the whole value is an ``http`` or ``https`` URL without
-        whitespace, angle brackets or parentheses. A malformed token such as
-        ``http-not-a-link`` is rejected.
+        True when the whole value is an ``http`` or ``https`` URL with a
+        hostname, without whitespace, angle brackets or parentheses. A
+        malformed token such as ``http-not-a-link``, and a hostless URL such
+        as ``https:///pull/326``, are rejected: a finding must keep a source
+        the reader can follow.
     """
-    return _RESPONSE_URL.fullmatch(value) is not None
+    if _RESPONSE_URL.fullmatch(value) is None:
+        return False
+    try:
+        hostname = urlsplit(value).hostname
+    except ValueError:
+        return False
+    return bool(hostname)
 
 
 @dataclass(frozen=True)

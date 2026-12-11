@@ -38,6 +38,7 @@ from review_index_types import (
     UPDATE,
     Candidate,
     Finding,
+    is_response_url,
 )
 
 from review_index_confirmation import (
@@ -512,6 +513,39 @@ def test_parse_index_table_rejects_a_non_url_source() -> None:
         parse_index_table(body)
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https:///pull/326",
+        "https://:8080/pull/326",
+        "https://user@/pull/326",
+        "http://[::1/pull/326",
+    ],
+)
+def test_response_url_requires_a_hostname(value: str) -> None:
+    """A URL without a hostname cannot identify a followable response."""
+    assert not is_response_url(value)
+
+
+def test_parse_index_table_rejects_a_hostless_source() -> None:
+    """A bare source URL without a hostname is a malformed row."""
+    body = _index(
+        7, rows=("| https:///pull/326 | fixed | evidence | pending |",)
+    ).body
+    with pytest.raises(ValueError, match="no source permalink"):
+        parse_index_table(body)
+
+
+def test_parse_index_table_rejects_a_hostless_markdown_link() -> None:
+    """A Markdown source link without a hostname is a malformed row."""
+    body = _index(
+        7,
+        rows=("| [Finding](https:///pull/326) | fixed | evidence | pending |",),
+    ).body
+    with pytest.raises(ValueError, match="no source permalink"):
+        parse_index_table(body)
+
+
 def test_confirmed_cell_rejects_a_malformed_response_url() -> None:
     """A captured URL with a trailing angle bracket becomes a note."""
     cell = (
@@ -524,3 +558,13 @@ def test_confirmed_cell_rejects_a_malformed_response_url() -> None:
     assert finding.confirmation == UNAVAILABLE
     assert finding.confirmation_notes
     assert ">" in finding.confirmation_notes[0]
+
+
+def test_confirmed_cell_rejects_a_hostless_response_url() -> None:
+    """A confirmation URL without a hostname stays unavailable."""
+    cell = f"https:///pull/326 for {BASE}..{HEAD}"
+    finding = parse_index_table(
+        _index(7, rows=(_row(confirmation=cell),)).body
+    )[0]
+    assert finding.confirmation == UNAVAILABLE
+    assert finding.confirmation_notes == (cell,)

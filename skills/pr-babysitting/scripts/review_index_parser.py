@@ -144,7 +144,10 @@ def _source_identity(cell: str) -> tuple[str, str] | None:
     text = cell.strip()
     link = _SOURCE_LINK.fullmatch(text)
     if link:
-        return link.group("url"), link.group("label").strip()
+        url = link.group("url")
+        if not is_response_url(url):
+            return None
+        return url, link.group("label").strip()
     if text.startswith("http"):
         parts = text.split(None, 1)
         if not is_response_url(parts[0]):
