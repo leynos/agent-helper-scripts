@@ -527,6 +527,53 @@ def test_response_url_requires_a_hostname(value: str) -> None:
     assert not is_response_url(value)
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://github.com:notaport/pull/326",
+        "https://github.com:99999/pull/326",
+        "https://999.999.999.999/pull/326",
+        "https://exa_mple.com/pull/326",
+        "https://-bad.example/pull/326",
+    ],
+)
+def test_response_url_requires_a_valid_host_and_port(value: str) -> None:
+    """A malformed port or host cannot identify a followable response."""
+    assert not is_response_url(value)
+
+
+def test_response_url_accepts_a_valid_port() -> None:
+    """An explicit valid port and a labelled DNS host remain usable."""
+    assert is_response_url(
+        "https://github.com:443/leynos/agent-helper-scripts/pull/326"
+    )
+    assert is_response_url(SOURCE)
+
+
+def test_parse_index_table_rejects_a_bad_port_source() -> None:
+    """A bare source with a malformed port is a malformed row."""
+    body = _index(
+        7,
+        rows=(
+            "| https://github.com:notaport/pull/326 | fixed | evidence | pending |",
+        ),
+    ).body
+    with pytest.raises(ValueError, match="no source permalink"):
+        parse_index_table(body)
+
+
+def test_parse_index_table_rejects_a_bad_port_markdown_link() -> None:
+    """A Markdown source link with a malformed port is a malformed row."""
+    body = _index(
+        7,
+        rows=(
+            "| [Finding](https://github.com:notaport/pull/326) | fixed | evidence | pending |",
+        ),
+    ).body
+    with pytest.raises(ValueError, match="no source permalink"):
+        parse_index_table(body)
+
+
 def test_parse_index_table_rejects_a_hostless_source() -> None:
     """A bare source URL without a hostname is a malformed row."""
     body = _index(
@@ -563,6 +610,16 @@ def test_confirmed_cell_rejects_a_malformed_response_url() -> None:
 def test_confirmed_cell_rejects_a_hostless_response_url() -> None:
     """A confirmation URL without a hostname stays unavailable."""
     cell = f"https:///pull/326 for {BASE}..{HEAD}"
+    finding = parse_index_table(
+        _index(7, rows=(_row(confirmation=cell),)).body
+    )[0]
+    assert finding.confirmation == UNAVAILABLE
+    assert finding.confirmation_notes == (cell,)
+
+
+def test_confirmed_cell_rejects_a_bad_port_response_url() -> None:
+    """A confirmation URL with a malformed port stays unavailable."""
+    cell = f"https://github.com:notaport/pull/326 for {BASE}..{HEAD}"
     finding = parse_index_table(
         _index(7, rows=(_row(confirmation=cell),)).body
     )[0]

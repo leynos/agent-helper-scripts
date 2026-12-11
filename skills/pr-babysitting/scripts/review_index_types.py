@@ -9,6 +9,7 @@ retained across a handoff, so policy code can decide what must be reconciled.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ipaddress
 import re
 from urllib.parse import urlsplit
 
@@ -54,6 +55,31 @@ UNKNOWN = "unknown"
 
 _RESPONSE_URL = re.compile(r"https?://[^\s()<>]+")
 
+_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def _valid_host(hostname: str) -> bool:
+    """Return whether a parsed hostname is a DNS name or an IP literal.
+
+    A DNS name uses dot-separated labels of letters, digits and inner
+    hyphens. An all-numeric host must be a valid IPv4 address, and a host
+    containing a colon must be a valid IPv6 address.
+    """
+    if ":" in hostname:
+        try:
+            ipaddress.IPv6Address(hostname)
+        except ValueError:
+            return False
+        return True
+    labels = hostname.split(".")
+    if all(label.isdigit() for label in labels):
+        try:
+            ipaddress.IPv4Address(hostname)
+        except ValueError:
+            return False
+        return True
+    return all(_HOST_LABEL.fullmatch(label) is not None for label in labels)
+
 
 def is_response_url(value: str) -> bool:
     """Return whether a value is one complete supported response URL.
@@ -67,18 +93,20 @@ def is_response_url(value: str) -> bool:
     -------
     bool
         True when the whole value is an ``http`` or ``https`` URL with a
-        hostname, without whitespace, angle brackets or parentheses. A
-        malformed token such as ``http-not-a-link``, and a hostless URL such
-        as ``https:///pull/326``, are rejected: a finding must keep a source
-        the reader can follow.
+        valid host and port, without whitespace, angle brackets or
+        parentheses. A malformed token such as ``http-not-a-link``, a
+        hostless URL such as ``https:///pull/326``, a non-numeric or
+        out-of-range port, and an invalid DNS or IP host are rejected: a
+        finding must keep a source the reader can follow.
     """
     if _RESPONSE_URL.fullmatch(value) is None:
         return False
     try:
-        hostname = urlsplit(value).hostname
+        parsed = urlsplit(value)
+        _ = parsed.port
     except ValueError:
         return False
-    return bool(hostname)
+    return bool(parsed.hostname) and _valid_host(parsed.hostname)
 
 
 @dataclass(frozen=True)
