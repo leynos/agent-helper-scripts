@@ -82,6 +82,13 @@ The [scratch layout contract](../skills/scratch/references/layout.md) is
 authoritative for category placement, `scratch.toml` metadata, provenance,
 retention and cleanup decisions.
 
+The `pr-babysitting` review workflow uses the same sidecar for its delivery
+ledger and retained evidence: `active/pr-<number>-review/` holds coordination
+state, ownership and unposted drafts, and `evidence/pr-<number>-review/` holds
+retained logs and captures. See the
+[review index reference](../skills/pr-babysitting/references/review-index.md#find-or-recover-the-ledger-and-index)
+for recovery and retention rules.
+
 ## Bootstrap flags
 
 The supported user-facing flags are documented in
@@ -1022,6 +1029,46 @@ existing fix PR is reused only as a base branch, because a PR belongs to one
 stack; only a newly created fix PR becomes a stack layer. Its contract test
 keeps every decision and constraint cited by the shipped skill, and proves each
 input changes the result.
+
+The review-index workflow has an executable half.
+`skills/pr-babysitting/scripts/review_index.py` is the installed entry point:
+it locates one published index across paginated issue-comment pages, reports
+create/update/coordinate, rebuilds a lost ledger without promoting drafts, and
+binds confirmations to a base/head pair. Immutable records live in
+`review_index_types.py`; Markdown parsing in `review_index_parser.py`; comment
+selection in `review_index_github.py`; recovery in `review_index_recovery.py`;
+JSON input conversion in `review_index_records.py`; payload rendering in
+`review_index_payloads.py`; state interpretation in `review_index_states.py`;
+confirmation policy in `review_index_confirmation.py`; disposition, evidence,
+note and request policy in `review_index_merge.py`; and conflict messages in
+`review_index_messages.py`. `find` and `rebuild` read the slurped paginated
+issue-comment pages that `gh api --paginate --slurp` prints; `confirmation`
+reads recovered finding records or a rebuilt ledger. A full-ledger handoff
+supplies both findings and prior conflicts through `--github-findings`;
+`--prior-conflicts` accepts either a bare JSON list of messages or an object
+whose `conflicts` field is such a list. None of the commands writes to GitHub.
+`rebuild` also accepts GitHub findings that are not yet in the index. It keeps
+them with `missing_index_row` set and its serialized `conflicted` field false
+unless a genuine conflict was already set. `rebuild` adds no conflict message
+for such a finding, while `confirmation` reports it as conflicted. A supplied
+disposition such as `fixed` stays in the finding's `disposition` field; an
+omitted disposition stays unknown. When a finding matches a published row, a
+differing known supplied disposition is retained separately in
+`github_dispositions`. `tests/review_index_test_support.py` loads the shipped
+entry point by path and holds the shared builders.
+`tests/test_review_index_parsing.py` covers lookup and Markdown parsing;
+`tests/test_review_index_reconciliation.py` covers recovery, merging and
+confirmation; `tests/test_review_index_cli.py` covers the commands and handoff
+round trips; `tests/test_review_index_units.py` covers the reconciliation rules
+directly. `tests/test_review_index_properties.py` checks page-partition,
+candidate-binding and draft invariants;
+`tests/test_review_index_gh_boundary.py` drives a recorded `gh` stand-in and
+feeds its paginated output to the helper.
+`tests/pr_review_index_contract_support.py` holds the section-local rule table
+and forbidden-clause map that `tests/test_pr_review_index_contract.py` applies
+to `review-index.md`, `comments.md` and the CodeRabbit evidence reference. Each
+rule must appear in its governing section, and contrary guidance in that
+section fails. The same test pins the users' guide and migration-guide headings.
 
 ### PR-readiness behavioural specification
 
