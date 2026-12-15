@@ -268,6 +268,10 @@ queue requests, blocking dependencies, owner, next action, and last meaningful
 transition. Record unknown values as unknown; never invent evidence to complete
 the record.
 
+Use the [review index and scratch ledger](references/review-index.md) to find
+or recover the existing index and ledger, trace each published disposition to
+its source, and record its separate confirmation state.
+
 Use the read queries in [observation and merge](references/operations.md).
 Reconcile by identity and candidate, not by the last comment seen or a single
 aggregate green badge. Refresh after every push, rebase, retarget, review
@@ -677,7 +681,9 @@ confirm or identify the remaining defect. Use the focused templates in
 Reply to review-banner findings and pre-merge checks in a **new top-level issue
 comment**, always mentioning `@coderabbitai`. Link the relevant review/banner
 and address each finding explicitly; a batch reply is fine when none are
-omitted. Do not reply to a banner in an unrelated line thread.
+omitted. Begin every standalone response with the exact permalink of each
+source it answers and ask CodeRabbit for reciprocal links. Use native inline
+replies for inline findings.
 
 Actively await CodeRabbit's response using
 [awaiting CodeRabbit](references/awaiting-coderabbit.md), then read its full
@@ -797,6 +803,10 @@ Immediately before an authorized squash merge, refresh and verify:
 7. Applicable ExecPlan completeness/correctness, proof-specific, and
    original-issue assessments cover the accepted candidate, with no unresolved
    substantive concern.
+
+In the merge-readiness comment, link the published review index and record the
+reviewed base/head, scope gaps, approved deferrals, unresolved exceptions and
+pending confirmations.
 
 For an ordinary PR, use a squash merge guarded by the accepted head SHA, as
 shown in `references/operations.md`. Never use an administrator bypass. For

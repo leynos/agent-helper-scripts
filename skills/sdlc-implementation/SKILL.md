@@ -63,7 +63,10 @@ inapplicable Lody work without inventing one.
 Use one delivery ledger shared with `pr-babysitting`, outside the tracked
 product diff. Record the actual base/head, work ownership, milestone evidence,
 review coverage, pending actions, and blockers. Do not create competing CI or
-review ledgers. Missing tools or authority remain explicit blockers.
+review ledgers. Use the
+[review index and scratch ledger](../pr-babysitting/references/review-index.md)
+for ownership, evidence retention and links to published dispositions. Missing
+tools or authority remain explicit blockers.
 
 ## 2. Deliver one coherent milestone at a time
 
@@ -153,6 +156,9 @@ Authorized publication/merge actions, stopping point, and concrete blockers:
 ```
 
 <!-- markdownlint-enable MD013 -->
+
+Alongside the packet, hand over the scratch ledger path, the existing published
+review index URL and the status of pending drafts.
 
 The completeness assessment covers the whole approved plan, so naming a
 delivered subset in the packet does not bound it. A managed-stack layer records

@@ -34,6 +34,8 @@ A focused reply can use this skeleton. Replace every placeholder, omit claims
 not supported by evidence, and post only through the approved reply route:
 
 ```text
+In response to: <source permalink>
+
 @coderabbitai Please reconcile <live row or thread> for <current head> on
 <current base>.
 
@@ -44,8 +46,13 @@ Evidence: <source and test links, repair commit, scoped commands/results>.
 Previous inspection: <actual commit/scope and any limitations>.
 
 Please <recompute this named check / confirm this specific disposition /
-identify any required inspection still missing>. This is a focused follow-up,
-not a claim that an earlier failed review completed successfully.
+identify any required inspection still missing>. In your reply, link the
+source, the fix or evidence you reviewed, and the reviewed base/head; identify
+anything you could not reassess, and confirm or reject the disposition above.
+This is a focused follow-up, not a claim that an earlier failed review
+completed successfully.
+
+Published review index: <issue comment permalink>.
 ```
 
 For a documentation percentage, include the population, numerator, denominator,
@@ -68,11 +75,17 @@ so their long lines are not ours to wrap. -->
 
 <!-- markdownlint-disable MD013 -->
 ```text
-@coderabbitai Have the following failed checks now been resolved?
+In response to: <pre-merge summary or review permalink>
+
+@coderabbitai Have the following failed checks now been resolved for <published head SHA>, based on <base SHA>?
 
 If further work is required, please provide an AI agent prompt for the remaining work to be done to address these failures.
 
+In your reply, link each source, each fix or evidence for its disposition, and the reviewed base/head; identify anything you could not reassess.
+
 Do not treat warnings as optional or aspirational. Where a change is out of scope for this PR, propose a GitHub issue unless one exists already. (Treat o11y, code safety, documentation and validation coverage as in scope).
+
+Published review index: <issue comment permalink>.
 
 <table rows here, with heading>
 ```
