@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from review_index_test_support import (
     BASE,
     HEAD,
@@ -66,6 +68,39 @@ def test_cli_rebuild_accepts_github_findings_and_round_trips(tmp_path: Path) -> 
     )
     assert second.returncode == 0, second.stderr
     assert json.loads(second.stdout) == json.loads(first.stdout)
+
+
+@pytest.mark.parametrize(
+    ("finding", "message"),
+    [
+        ({}, "source is missing"),
+        ({"source": None}, "source is not a string"),
+        ({"source": 5}, "source is not a string"),
+        ({"source": "https:///pull/326"}, "not a supported response URL"),
+    ],
+    ids=["missing", "null", "number", "hostless"],
+)
+def test_cli_rebuild_rejects_an_unusable_handoff_source(
+    tmp_path: Path, finding: dict[str, object], message: str
+) -> None:
+    """A retained handoff finding without a followable source is rejected."""
+    pages_path = _write(
+        tmp_path, "pages.json", [[{"id": 7, "body": _index(7).body}]]
+    )
+    findings_path = _write(
+        tmp_path, "github-findings.json", {"findings": [finding]}
+    )
+    done = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(pages_path),
+    )
+    assert done.returncode == 2
+    assert message in done.stderr
+    assert done.stdout == ""
 
 
 def test_handoff_round_trip_preserves_auxiliary_evidence(
