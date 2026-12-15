@@ -552,6 +552,7 @@ def test_cli_confirmation_rejects_an_unusable_source(
     )
     assert done.returncode == 2
     assert message in done.stderr
+    assert done.stdout == ""
 
 
 def test_unavailable_index_does_not_restore_an_old_confirmation(
