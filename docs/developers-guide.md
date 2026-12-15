@@ -1010,8 +1010,13 @@ for such a finding, while `confirmation` reports it as conflicted. A supplied
 disposition such as `fixed` stays in the finding's `disposition` field; an
 omitted disposition stays unknown. When a finding matches a published row, a
 differing known supplied disposition is retained separately in
-`github_dispositions`. `tests/review_index_test_support.py` loads the shipped
-entry point by path and holds the shared builders.
+`github_dispositions`. `review_index_records.py` type-checks every field it
+converts: a finding needs a followable `source` permalink (the same
+`is_response_url` rule the parser applies), and a `null` or numeric value for
+an optional text field such as `label`, comment `body`, draft `body`, evidence
+`revision` or `summary`, or a candidate `base`/`head` is a field error rather
+than being coerced with `str()`. `tests/review_index_test_support.py` loads the
+shipped entry point by path and holds the shared builders.
 `tests/test_review_index_parsing.py` covers lookup and Markdown parsing;
 `tests/test_review_index_reconciliation.py` covers recovery, merging and
 confirmation; `tests/test_review_index_cli.py` covers the commands and handoff

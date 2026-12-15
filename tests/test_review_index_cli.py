@@ -505,6 +505,86 @@ def test_cli_rejects_an_unsupported_response_url(
     assert "not a supported response URL" in done.stderr
 
 
+@pytest.mark.parametrize(
+    ("finding", "message"),
+    [
+        (
+            {
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            },
+            "source is missing",
+        ),
+        (
+            {
+                "source": None,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            },
+            "source is not a string",
+        ),
+        (
+            {
+                "source": 5,
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            },
+            "source is not a string",
+        ),
+        (
+            {
+                "source": "https:///pull/326",
+                "confirmation": CONFIRMATION,
+                "confirmed_candidate": {"base": BASE, "head": HEAD},
+            },
+            "not a supported response URL",
+        ),
+    ],
+    ids=["missing", "null", "number", "hostless"],
+)
+def test_cli_confirmation_rejects_an_unusable_source(
+    tmp_path: Path, finding: dict[str, object], message: str
+) -> None:
+    """The confirmation command refuses a finding with no followable source."""
+    findings_path = _write(tmp_path, "findings.json", [finding])
+    done = _run_helper(
+        "confirmation", "--base", BASE, "--head", HEAD, str(findings_path)
+    )
+    assert done.returncode == 2
+    assert message in done.stderr
+
+
+@pytest.mark.parametrize(
+    ("finding", "message"),
+    [
+        ({}, "source is missing"),
+        ({"source": None}, "source is not a string"),
+        ({"source": 5}, "source is not a string"),
+        ({"source": "https:///pull/326"}, "not a supported response URL"),
+    ],
+    ids=["missing", "null", "number", "hostless"],
+)
+def test_cli_rebuild_rejects_an_unusable_handoff_source(
+    tmp_path: Path, finding: dict[str, object], message: str
+) -> None:
+    """A retained handoff finding without a followable source is rejected."""
+    pages_path = _write(
+        tmp_path, "pages.json", [[{"id": 7, "body": _index(7).body}]]
+    )
+    findings_path = _write(
+        tmp_path, "github-findings.json", {"findings": [finding]}
+    )
+    done = _run_helper(
+        "rebuild",
+        "--pr",
+        "326",
+        "--github-findings",
+        str(findings_path),
+        str(pages_path),
+    )
+    assert done.returncode == 2
+    assert message in done.stderr
+    assert done.stdout == ""
 
 
 def test_unavailable_index_does_not_restore_an_old_confirmation(

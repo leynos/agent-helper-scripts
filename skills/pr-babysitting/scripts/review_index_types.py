@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Immutable record types shared by the review-index helper.
 
-The types in this module carry no parsing, rendering or reconciliation
-behaviour. They distinguish the published review index from the observations
-retained across a handoff, so policy code can decide what must be reconciled.
+The types in this module carry no Markdown parsing, rendering or
+reconciliation behaviour. They distinguish the published review index from
+the observations retained across a handoff, so policy code can decide what
+must be reconciled. ``is_response_url`` lives here because every adapter that
+builds a source or response identity applies the same URL rule.
 """
 
 from __future__ import annotations

@@ -43,7 +43,7 @@ from review_index_records import (
     findings_from_payload,
 )
 from review_index_recovery import rebuild_ledger
-from review_index_types import FOUND, Candidate
+from review_index_types import FOUND, Candidate, IndexLookup, RecoveredLedger
 
 
 def _read_json(source: str) -> object:
@@ -51,6 +51,52 @@ def _read_json(source: str) -> object:
     if source == "-":
         return json.load(sys.stdin)
     return json.loads(Path(source).read_text(encoding="utf-8"))
+
+
+def _rebuild_command(
+    arguments: argparse.Namespace, lookup: IndexLookup
+) -> RecoveredLedger:
+    """Assemble validated rebuild inputs from their JSON sources."""
+    drafts = (
+        drafts_from_payload(_read_json(arguments.drafts))
+        if arguments.drafts
+        else ()
+    )
+    evidence = (
+        evidence_from_payload(_read_json(arguments.evidence))
+        if arguments.evidence
+        else ()
+    )
+    github_payload = (
+        _read_json(arguments.github_findings)
+        if arguments.github_findings
+        else NO_GITHUB_FINDINGS
+    )
+    github_findings = (
+        findings_from_payload(github_payload)
+        if github_payload is not NO_GITHUB_FINDINGS
+        else ()
+    )
+    prior_payload = (
+        _read_json(arguments.prior_conflicts)
+        if arguments.prior_conflicts
+        else NO_PRIOR_CONFLICTS
+    )
+    prior_conflicts = combine_prior_conflicts(github_payload, prior_payload)
+    index_findings = (
+        parse_index_table(lookup.comment.body)
+        if lookup.state == FOUND and lookup.comment is not None
+        else ()
+    )
+    return rebuild_ledger(
+        lookup.state,
+        lookup.action,
+        drafts,
+        evidence,
+        github_findings,
+        prior_conflicts,
+        index_findings=index_findings,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -99,61 +145,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(states, indent=2, sort_keys=True))
             return 0
         pages = comment_pages(_read_json(arguments.pages))
-        if arguments.command == "find":
-            lookup = find_index(
-                pages,
-                arguments.pr,
-                agreed_comment_id=arguments.agreed_id,
-                can_edit=not arguments.no_edit,
-            )
-            print(json.dumps(lookup_payload(lookup), indent=2, sort_keys=True))
-            return 0
         lookup = find_index(
             pages,
             arguments.pr,
             agreed_comment_id=arguments.agreed_id,
             can_edit=not arguments.no_edit,
         )
-        drafts = (
-            drafts_from_payload(_read_json(arguments.drafts)) if arguments.drafts else ()
-        )
-        evidence = (
-            evidence_from_payload(_read_json(arguments.evidence))
-            if arguments.evidence
-            else ()
-        )
-        github_payload = (
-            _read_json(arguments.github_findings)
-            if arguments.github_findings
-            else NO_GITHUB_FINDINGS
-        )
-        github_findings = (
-            findings_from_payload(github_payload)
-            if github_payload is not NO_GITHUB_FINDINGS
-            else ()
-        )
-        prior_payload = (
-            _read_json(arguments.prior_conflicts)
-            if arguments.prior_conflicts
-            else NO_PRIOR_CONFLICTS
-        )
-        prior_conflicts = combine_prior_conflicts(
-            github_payload, prior_payload
-        )
-        index_findings = (
-            parse_index_table(lookup.comment.body)
-            if lookup.state == FOUND and lookup.comment is not None
-            else ()
-        )
-        ledger = rebuild_ledger(
-            lookup.state,
-            lookup.action,
-            drafts,
-            evidence,
-            github_findings,
-            prior_conflicts,
-            index_findings=index_findings,
-        )
+        if arguments.command == "find":
+            print(json.dumps(lookup_payload(lookup), indent=2, sort_keys=True))
+            return 0
+        ledger = _rebuild_command(arguments, lookup)
         payload = ledger_payload(ledger)
         payload["lookup"] = lookup_payload(lookup)
         print(json.dumps(payload, indent=2, sort_keys=True))

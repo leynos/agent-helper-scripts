@@ -23,6 +23,19 @@ from review_index_types import (
 )
 
 
+def _text_field(item: dict[str, object], key: str) -> str:
+    """Read an optional text field, rejecting a non-string value.
+
+    A missing field keeps the empty-string default the earlier format used;
+    a present ``null`` or any other non-string is a field error rather than
+    being coerced with ``str()``.
+    """
+    value = item.get(key, "")
+    if not isinstance(value, str):
+        raise ValueError(f"{key} is not a string")
+    return value
+
+
 def comment_pages(payload: object) -> tuple[tuple[Comment, ...], ...]:
     """Convert a slurped paginated listing or a flat listing into pages.
 
@@ -50,7 +63,7 @@ def comment_pages(payload: object) -> tuple[tuple[Comment, ...], ...]:
                 ident = int(item["id"])
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError("comment is missing a numeric id") from error
-            comments.append(Comment(id=ident, body=str(item.get("body", ""))))
+            comments.append(Comment(id=ident, body=_text_field(item, "body")))
         converted.append(tuple(comments))
     return tuple(converted)
 
@@ -76,7 +89,7 @@ def drafts_from_payload(payload: object) -> tuple[Draft, ...]:
             raise ValueError("published_url is not a string or null")
         drafts.append(
             Draft(
-                body=str(item.get("body", "")),
+                body=_text_field(item, "body"),
                 published_url=published,
             )
         )
@@ -99,8 +112,8 @@ def evidence_from_payload(payload: object) -> tuple[LocalEvidence, ...]:
             raise ValueError("evidence record is not a JSON object")
         evidence.append(
             LocalEvidence(
-                revision=str(item.get("revision", "")),
-                summary=str(item.get("summary", "")),
+                revision=_text_field(item, "revision"),
+                summary=_text_field(item, "summary"),
             )
         )
     return tuple(evidence)
@@ -203,17 +216,26 @@ def candidate_field(item: dict[str, object], key: str) -> Candidate | None:
         return None
     if not isinstance(value, dict):
         raise ValueError(f"{key} is not a JSON object")
-    try:
-        return Candidate(str(value["base"]), str(value["head"]))
-    except KeyError as error:
-        raise ValueError(f"{key} is missing base or head") from error
+    if "base" not in value or "head" not in value:
+        raise ValueError(f"{key} is missing base or head")
+    base = value["base"]
+    head = value["head"]
+    if not isinstance(base, str) or not isinstance(head, str):
+        raise ValueError(f"{key} base and head must be strings")
+    return Candidate(base, head)
 
 
 def _confirmation_field(
     item: dict[str, object], confirmed: Candidate | None
 ) -> str:
     """Read a validated published confirmation string."""
-    confirmation = str(item.get("confirmation", UNAVAILABLE))
+    if "confirmation" not in item:
+        confirmation = UNAVAILABLE
+    else:
+        raw_confirmation = item["confirmation"]
+        if not isinstance(raw_confirmation, str):
+            raise ValueError("confirmation is not a string")
+        confirmation = raw_confirmation
     state = confirmation_state_text(confirmation)
     if state is not None and confirmed is not None:
         raise ValueError("contradictory confirmation state and candidate")
@@ -322,6 +344,18 @@ def _github_confirmations_field(
     return tuple(_confirmation_pair(value) for value in raw)
 
 
+def _source_field(item: dict[str, object]) -> str:
+    """Read the required finding source permalink, validating its form."""
+    if "source" not in item:
+        raise ValueError("finding source is missing")
+    source = item["source"]
+    if not isinstance(source, str):
+        raise ValueError("finding source is not a string")
+    if not is_response_url(source):
+        raise ValueError("finding source is not a supported response URL")
+    return source
+
+
 def _finding_record(item: dict[str, object]) -> Finding:
     """Convert one JSON finding record, validating every auxiliary field."""
     confirmed = candidate_field(item, "confirmed_candidate")
@@ -344,8 +378,8 @@ def _finding_record(item: dict[str, object]) -> Finding:
     if not isinstance(missing, bool):
         raise ValueError("missing_index_row is not a JSON Boolean")
     return Finding(
-        source=str(item.get("source", "")),
-        label=str(item.get("label", "")),
+        source=_source_field(item),
+        label=_text_field(item, "label"),
         disposition=disposition,
         evidence=evidence,
         confirmation=confirmation,

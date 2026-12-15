@@ -76,7 +76,9 @@ from review_index_records import (
     NO_GITHUB_FINDINGS,
     NO_PRIOR_CONFLICTS,
     combine_prior_conflicts,
+    comment_pages,
     drafts_from_payload,
+    evidence_from_payload,
     findings_from_payload,
     candidate_field,
     notes_field,
@@ -361,6 +363,34 @@ def test_conflict_records_render_separately_from_policy() -> None:
     assert REQUEST_ALT in message
 
 
+def test_finding_record_requires_a_followable_source() -> None:
+    """A valid source URL is required and retained unchanged."""
+    finding = findings_from_payload([{"source": SOURCE}])[0]
+    assert finding.source == SOURCE
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        ({}, "source is missing"),
+        ({"source": None}, "source is not a string"),
+        ({"source": 5}, "source is not a string"),
+        ({"source": "https:///pull/326"}, "not a supported response URL"),
+        (
+            {"source": "https://github.com:notaport/pull/326"},
+            "not a supported response URL",
+        ),
+    ],
+    ids=["missing", "null", "number", "hostless", "bad-port"],
+)
+def test_finding_record_rejects_an_unusable_source(
+    item: dict[str, object], message: str
+) -> None:
+    """A missing or malformed handoff source is rejected."""
+    with pytest.raises(ValueError, match=message):
+        findings_from_payload([item])
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -368,8 +398,10 @@ def test_conflict_records_render_separately_from_policy() -> None:
         ("disposition", None),
         ("evidence", None),
         ("conflicted", "false"),
+        ("confirmation", None),
+        ("label", None),
     ],
-    ids=["request", "disposition", "evidence", "conflicted"],
+    ids=["request", "disposition", "evidence", "conflicted", "confirmation", "label"],
 )
 def test_finding_record_rejects_malformed_fields(
     field: str, value: object
@@ -377,6 +409,50 @@ def test_finding_record_rejects_malformed_fields(
     """A malformed finding field raises an error naming that field."""
     with pytest.raises(ValueError, match=field):
         findings_from_payload([{"source": SOURCE, field: value}])
+
+
+@pytest.mark.parametrize(
+    ("candidate", "message"),
+    [
+        ({"base": None, "head": HEAD}, "must be strings"),
+        ({"base": BASE, "head": 5}, "must be strings"),
+    ],
+    ids=["null-base", "number-head"],
+)
+def test_candidate_field_rejects_non_string_commits(
+    candidate: dict[str, object], message: str
+) -> None:
+    """A candidate commit must be a string, not coerced from null or a number."""
+    with pytest.raises(ValueError, match=message):
+        findings_from_payload(
+            [{"source": SOURCE, "confirmed_candidate": candidate}]
+        )
+
+
+@pytest.mark.parametrize(
+    ("converter", "item", "message"),
+    [
+        (comment_pages, [{"id": 1, "body": None}], "body is not a string"),
+        (drafts_from_payload, [{"body": 5}], "body is not a string"),
+        (
+            evidence_from_payload,
+            [{"revision": None, "summary": "x"}],
+            "revision is not a string",
+        ),
+        (
+            evidence_from_payload,
+            [{"revision": BASE, "summary": 5}],
+            "summary is not a string",
+        ),
+    ],
+    ids=["comment-body", "draft-body", "evidence-revision", "evidence-summary"],
+)
+def test_text_fields_reject_non_string_values(
+    converter: object, item: object, message: str
+) -> None:
+    """Each text field is type-checked rather than coerced with str()."""
+    with pytest.raises(ValueError, match=message):
+        converter(item)  # type: ignore[operator]
 
 
 def test_draft_parser_normalizes_an_empty_permalink() -> None:
