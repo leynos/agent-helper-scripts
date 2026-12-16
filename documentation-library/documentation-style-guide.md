@@ -723,10 +723,6 @@ Every ADR must include the following sections in order:
   the problem or question that prompted the decision. Include enough background
   for readers unfamiliar with the history.
 
-When an accepted ADR needs a targeted correction rather than replacement, add an
-`Amended by ADR-nnnn (YYYY-MM-DD)` banner to its Status section and an
-`## Amendments` section that preserves the original decision as history.
-
 ### Conditional sections
 
 Include these sections as appropriate to the decision's complexity:
@@ -750,6 +746,26 @@ Include these sections as appropriate to the decision's complexity:
   be resolved before acceptance.
 - **Architectural rationale:** Explain how the decision aligns with broader
   architectural principles and project goals.
+
+### Amendment and supersession
+
+An accepted ADR is a historical record of the decision made at that time.
+Preserve its original context, decision, and consequences; do not rewrite them
+to describe later behaviour.
+
+When an accepted ADR needs a targeted correction rather than replacement, add an
+`Amended by ADR-nnnn (YYYY-MM-DD)` banner to its Status section and an
+`## Amendments` section that preserves the original decision as history.
+
+For a changed decision, create a new ADR with the next sequence number and link
+to the decision it supersedes. Set the original ADR's status to `Superseded`
+and link to the new ADR. Preserve both records.
+
+Link the replacing ADR from every design document and index that referenced the
+superseded decision.
+
+Run the documentation and spelling gates after either change so links and
+terminology stay current.
 
 ### Formatting guidance
 

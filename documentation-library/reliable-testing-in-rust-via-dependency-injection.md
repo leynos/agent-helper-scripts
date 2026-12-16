@@ -87,7 +87,7 @@ condition without touching the actual process environment.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mockable::{MockEnv, Env};
+    use mockable::MockEnv;
 
     #[test]
     fn test_get_api_key_present() {
@@ -143,7 +143,7 @@ use mockable::DefaultEnv;
 
 fn main() {
     let env = DefaultEnv;
-    if let Some(api_key) = get_api_key(&env) {
+    if get_api_key(&env).is_some() {
         println!("API Key found!");
     } else {
         println!("API Key not configured.");
