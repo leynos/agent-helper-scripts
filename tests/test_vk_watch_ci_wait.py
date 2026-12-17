@@ -35,6 +35,10 @@ MIGRATION_GUIDE = (ROOT / "docs/v0-3-0-migration-guide.md").read_text(
 )
 
 VK_GUIDE = "https://github.com/leynos/vk/blob/main/docs/users-guide.md"
+PREFER_VK_WATCH_URL = (
+    "https://github.com/leynos/agent-helper-scripts/blob/main/"
+    "skills/pr-babysitting/references/operations.md#prefer-vk-watch"
+)
 CONTRACT_HEADING = "Prefer `vk watch`"
 CONTRACT_ANCHOR = "operations.md#prefer-vk-watch"
 EXIT_CODES = {0, 1, 2, 3, 4, 5, 8, 130}
@@ -125,15 +129,45 @@ def test_contract_names_the_invocation() -> None:
     assert "vk_watch --required" in contract, (
         "the block must start with the required-set watch"
     )
-    assert '--expect-head "$head_sha" --timeout 45m --json "$pr_url"' in contract, (
-        "the block must pin the head and ask for JSON"
-    )
+    assert '--expect-head "$head_sha" --timeout "${vk_left}s" --json "$pr_url"' in (
+        contract
+    ), "the block must pin the head, ask for JSON and set the timeout from the budget"
     assert "full 40-character head SHA" in contract, (
         "the contract must demand the full head SHA"
     )
-    assert "never wrap it in a shorter `timeout`" in contract, (
+    assert "never wrap the block in a shorter `timeout`" in contract, (
         "the contract must forbid a shorter outer timeout"
     )
+
+
+def test_contract_takes_the_deadline_from_its_caller() -> None:
+    """The timeout comes from the caller's deadline, not from a number in the block."""
+    contract = _contract()
+
+    for phrase in (
+        "`vk_deadline`",
+        "works out the time left before every invocation, including the rerun",
+        "never more than 24 hours",
+        "`no-budget` means no time was left",
+        "`bad-deadline` means `vk_deadline` was missing",
+        "do not edit the timeout",
+    ):
+        assert phrase in contract, f"the contract must state: {phrase}"
+    assert "--timeout 45m" not in contract, "the block must not hard-code a timeout"
+
+
+def test_the_scrutineer_passes_its_deadline_and_reports_missing_budget() -> None:
+    """The scrutineer rule must match the block: deadline in, no watch without time."""
+    bullet = _scrutineer_vk_bullet()
+
+    for phrase in (
+        "`vk_deadline`",
+        "remaining observation budget",
+        "without editing its timeout",
+        "starts no watch when no time is left",
+        "`no-budget` is reported as incomplete CI evidence",
+    ):
+        assert phrase in bullet, f"the scrutineer rule must state: {phrase}"
 
 
 #: What each exit-code bullet must say, so inverting its handling fails.
@@ -359,8 +393,8 @@ def test_comenq_scopes_vk_watch_to_the_ci_wait() -> None:
     """The review skill must say what a green ``vk watch`` does not prove."""
     section = normalize(_h2(COMENQ, "CI wait transport"))
 
-    assert "(../pr-babysitting/references/operations.md#prefer-vk-watch)" in section, (
-        "the skill must link the contract with a relative path"
+    assert f"({PREFER_VK_WATCH_URL})" in section, (
+        "the skill must link the contract with the canonical absolute path"
     )
     assert re.search(
         r"A passing `vk watch` covers CI only: it does not replace "

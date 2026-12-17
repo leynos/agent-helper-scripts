@@ -20,19 +20,35 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 ROOT = Path(__file__).resolve().parents[1]
 OPERATIONS = ROOT / "skills/pr-babysitting/references/operations.md"
 HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
 PR_URL = "https://github.com/OWNER/REPO/pull/7"
-REQUIRED_ARGS = (
-    f"watch --required --expect-head {HEAD_SHA} --timeout 45m --json {PR_URL}"
-)
-PLAIN_ARGS = f"watch --expect-head {HEAD_SHA} --timeout 45m --json {PR_URL}"
+#: The stub clock's first reading, and the budget most tests give the block.
+NOW = 1_700_000_000
+BUDGET = 2700
+MAX_TIMEOUT = 86400
+
+
+def _args(*, required: bool, seconds: int = BUDGET) -> str:
+    """Return the ``vk`` arguments the block must pass for ``seconds`` left."""
+    flag = "--required " if required else ""
+    return (
+        f"watch {flag}--expect-head {HEAD_SHA} --timeout {seconds}s "
+        f"--json {PR_URL}"
+    )
+
+
+REQUIRED_ARGS = _args(required=True)
+PLAIN_ARGS = _args(required=False)
 
 STUB = """#!/bin/bash
 n=$(( $(cat "$VK_STUB_DIR/count" 2>/dev/null || echo 0) + 1 ))
@@ -43,12 +59,22 @@ echo "$*" >>"$VK_STUB_DIR/calls"
 exit "$(cat "$VK_STUB_DIR/$n.rc")"
 """
 
+# A date that reads ``+%s`` from a script, one line per call, so a test can
+# move the clock between the block's budget checks.
+CLOCK = """#!/bin/bash
+[ "$*" = "+%s" ] || exec /bin/date "$@"
+n=$(( $(cat "$VK_STUB_DIR/clock.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" >"$VK_STUB_DIR/clock.n"
+line=$(sed -n "${n}p" "$VK_STUB_DIR/clock")
+echo "${line:-$(tail -n 1 "$VK_STUB_DIR/clock")}"
+"""
+
 pytestmark = pytest.mark.skipif(
     shutil.which("jq") is None, reason="jq is required by the documented procedure"
 )
 
 
-def procedure_block() -> str:
+def _procedure_block() -> str:
     """Return the one ``bash`` fence of the ``Prefer `vk watch``` section."""
     text = OPERATIONS.read_text(encoding="utf-8")
     body = re.search(
@@ -61,7 +87,7 @@ def procedure_block() -> str:
 
 
 @dataclass
-class Step:
+class _Step:
     """One scripted ``vk`` call."""
 
     rc: int
@@ -70,39 +96,40 @@ class Step:
 
 
 @dataclass
-class Result:
+class _Result:
     """What running the block left behind."""
 
     stdout: str
     returncode: int
+    stderr: str
     calls: list[str]
     files: dict[str, str]
     home_files: list[str]
     outcome: dict[str, str] = field(default_factory=dict)
 
 
-def diagnostic(code: str, exit_code: int) -> str:
+def _diagnostic(code: str, exit_code: int) -> str:
     """Return one stderr diagnostic line as ``vk`` writes it."""
     return json.dumps(
         {"kind": "vk.watch.diagnostic", "code": code, "exit_code": exit_code}
     )
 
 
-def result_doc(**fields: object) -> str:
+def _result_doc(**fields: object) -> str:
     """Return one stdout result document."""
     return json.dumps({"kind": "vk.watch.result", "verdict": "satisfied", **fields})
 
 
-def run_block(
+def _run_block(
     block: str,
-    steps: list[Step],
+    steps: list[_Step],
     tmp_path: Path,
     earlier: dict[str, str] | None = None,
-) -> Result:
-    """Execute ``block`` under ``bash -e`` with the stub ``vk`` on ``PATH``.
-
-    ``earlier`` names evidence files that a previous run of the block left.
-    """
+    *,
+    deadline: str | None = str(NOW + BUDGET),
+    clock: tuple[int, ...] = (NOW,),
+) -> _Result:
+    """Execute ``block`` under ``bash -e`` with a stub ``vk`` and clock."""
     stub_dir = tmp_path / "stub"
     bin_dir = tmp_path / "bin"
     evidence = tmp_path / "evidence"
@@ -114,6 +141,12 @@ def run_block(
     vk = bin_dir / "vk"
     vk.write_text(STUB, encoding="utf-8")
     vk.chmod(0o755)
+    date = bin_dir / "date"
+    date.write_text(CLOCK, encoding="utf-8")
+    date.chmod(0o755)
+    (stub_dir / "clock").write_text(
+        "".join(f"{reading}\n" for reading in clock), encoding="utf-8"
+    )
     for number, step in enumerate(steps, start=1):
         (stub_dir / f"{number}.rc").write_text(str(step.rc), encoding="utf-8")
         (stub_dir / f"{number}.out").write_text(step.out, encoding="utf-8")
@@ -127,6 +160,8 @@ def run_block(
         "pr_url": PR_URL,
         "evidence_dir": str(evidence),
     }
+    if deadline is not None:
+        env["vk_deadline"] = deadline
     done = subprocess.run(
         ["bash", "-e", "-c", block],
         env=env,
@@ -138,8 +173,9 @@ def run_block(
     calls_file = stub_dir / "calls"
     calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
     last = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
-    return Result(
+    return _Result(
         stdout=done.stdout,
+        stderr=done.stderr,
         returncode=done.returncode,
         calls=calls,
         files={
@@ -153,62 +189,62 @@ def run_block(
 
 CASES = {
     "pass": (
-        [Step(0, result_doc(evidence_complete=True, requirements_complete=True))],
+        [_Step(0, _result_doc(evidence_complete=True, requirements_complete=True))],
         "pass", "0", [REQUIRED_ARGS],
     ),
     "pass without requirements_complete": (
-        [Step(0, result_doc(evidence_complete=True))],
+        [_Step(0, _result_doc(evidence_complete=True))],
         "pass", "0", [REQUIRED_ARGS],
     ),
     "pass with evidence incomplete": (
-        [Step(0, result_doc(evidence_complete=False, requirements_complete=True))],
+        [_Step(0, _result_doc(evidence_complete=False, requirements_complete=True))],
         "pass-incomplete", "0", [REQUIRED_ARGS],
     ),
     "pass with requirements incomplete": (
-        [Step(0, result_doc(evidence_complete=True, requirements_complete=False))],
+        [_Step(0, _result_doc(evidence_complete=True, requirements_complete=False))],
         "pass-incomplete", "0", [REQUIRED_ARGS],
     ),
     "checks failed": (
-        [Step(1, result_doc(verdict="failed", evidence_complete=True))],
+        [_Step(1, _result_doc(verdict="failed", evidence_complete=True))],
         "failed", "1", [REQUIRED_ARGS],
     ),
     "host configuration missing": (
-        [Step(2, err=diagnostic("host_config_missing", 2))],
+        [_Step(2, err=_diagnostic("host_config_missing", 2))],
         "fallback", "2", [REQUIRED_ARGS],
     ),
     "other usage error": (
-        [Step(2, err=diagnostic("invalid_option", 2))],
+        [_Step(2, err=_diagnostic("invalid_option", 2))],
         "usage", "2", [REQUIRED_ARGS],
     ),
     "authentication": (
-        [Step(3, err=diagnostic("access_denied", 3))],
+        [_Step(3, err=_diagnostic("access_denied", 3))],
         "fallback", "3", [REQUIRED_ARGS],
     ),
     "superseded": (
-        [Step(4, err=diagnostic("head_superseded", 4))],
+        [_Step(4, err=_diagnostic("head_superseded", 4))],
         "superseded", "4", [REQUIRED_ARGS],
     ),
     "observation unavailable": (
-        [Step(5, err=diagnostic("requirements_unavailable", 5))],
+        [_Step(5, err=_diagnostic("requirements_unavailable", 5))],
         "fallback", "5", [REQUIRED_ARGS],
     ),
     "timeout": (
-        [Step(8, err=diagnostic("timeout", 8))],
+        [_Step(8, err=_diagnostic("timeout", 8))],
         "timeout", "8", [REQUIRED_ARGS],
     ),
-    "interrupted": ([Step(130)], "interrupted", "130", [REQUIRED_ARGS]),
-    "unlisted status": ([Step(7)], "unexpected", "7", [REQUIRED_ARGS]),
+    "interrupted": ([_Step(130)], "interrupted", "130", [REQUIRED_ARGS]),
+    "unlisted status": ([_Step(7)], "unexpected", "7", [REQUIRED_ARGS]),
     "no required checks, retry passes": (
         [
-            Step(5, err=diagnostic("no_required_checks", 5)),
-            Step(0, result_doc(evidence_complete=True)),
+            _Step(5, err=_diagnostic("no_required_checks", 5)),
+            _Step(0, _result_doc(evidence_complete=True)),
         ],
         "pass", "0", [REQUIRED_ARGS, PLAIN_ARGS],
     ),
     "no required checks, retry fails": (
         [
-            Step(5, err=diagnostic("no_required_checks", 5)),
-            Step(1, result_doc(verdict="failed", evidence_complete=True)),
+            _Step(5, err=_diagnostic("no_required_checks", 5)),
+            _Step(1, _result_doc(verdict="failed", evidence_complete=True)),
         ],
         "failed", "1", [REQUIRED_ARGS, PLAIN_ARGS],
     ),
@@ -220,7 +256,7 @@ def test_outcome_status_and_vk_calls(case: str, tmp_path: Path) -> None:
     """Each documented exit is reported, with the documented ``vk`` calls."""
     steps, outcome, status, calls = CASES[case]
 
-    result = run_block(procedure_block(), steps, tmp_path)
+    result = _run_block(_procedure_block(), steps, tmp_path)
 
     assert result.returncode == 0, f"the block must finish under bash -e: {result.stdout}"
     assert result.outcome.get("vk_outcome") == outcome, f"{case}: wrong outcome"
@@ -234,7 +270,7 @@ def test_every_invocation_keeps_its_own_files(case: str, tmp_path: Path) -> None
     """Stdout, stderr and status are kept apart for every invocation."""
     steps, _, _, calls = CASES[case]
 
-    result = run_block(procedure_block(), steps, tmp_path)
+    result = _run_block(_procedure_block(), steps, tmp_path)
 
     expected = {
         f"vk-watch-{n}.{ext}" for n in range(1, len(calls) + 1) for ext in ("json", "err", "status")
@@ -249,16 +285,16 @@ def test_every_invocation_keeps_its_own_files(case: str, tmp_path: Path) -> None
         )
 
 
-def assert_retry_keeps_first_diagnostic(result: Result) -> None:
-    """Require the rerun, with the first diagnostic kept beside the second."""
+def _assert_retry_keeps_first_diagnostic(result: _Result) -> None:
+    """Require the rerun, with the first _diagnostic kept beside the second."""
     assert len(result.calls) == 2, "no_required_checks must rerun the watch once"
     assert result.calls[1] == PLAIN_ARGS, "the rerun must drop --required"
     assert "no_required_checks" in result.files["vk-watch-1.err"], (
-        "the rerun must not overwrite the first diagnostic"
+        "the rerun must not overwrite the first _diagnostic"
     )
 
 
-def assert_status_survives_errexit(result: Result) -> None:
+def _assert_status_survives_errexit(result: _Result) -> None:
     """Require a non-zero ``vk`` exit to reach the reporting line under -e."""
     assert result.returncode == 0, "a non-zero vk exit must not end the shell"
     assert result.outcome.get("vk_outcome") == "fallback", (
@@ -267,31 +303,31 @@ def assert_status_survives_errexit(result: Result) -> None:
 
 
 RETRY_STEPS = [
-    Step(5, err=diagnostic("no_required_checks", 5)),
-    Step(0, result_doc(evidence_complete=True)),
+    _Step(5, err=_diagnostic("no_required_checks", 5)),
+    _Step(0, _result_doc(evidence_complete=True)),
 ]
-ERREXIT_STEPS = [Step(3, err=diagnostic("access_denied", 3))]
+ERREXIT_STEPS = [_Step(3, err=_diagnostic("access_denied", 3))]
 
 
 def test_the_retry_reruns_once_and_keeps_the_first_diagnostic(tmp_path: Path) -> None:
     """The documented block reruns without ``--required`` exactly once."""
-    assert_retry_keeps_first_diagnostic(
-        run_block(procedure_block(), RETRY_STEPS, tmp_path)
+    _assert_retry_keeps_first_diagnostic(
+        _run_block(_procedure_block(), RETRY_STEPS, tmp_path)
     )
 
 
 def test_a_failing_vk_does_not_end_the_shell_under_errexit(tmp_path: Path) -> None:
     """The documented block reaches its report after exit 3 under ``bash -e``."""
-    assert_status_survives_errexit(
-        run_block(procedure_block(), ERREXIT_STEPS, tmp_path)
+    _assert_status_survives_errexit(
+        _run_block(_procedure_block(), ERREXIT_STEPS, tmp_path)
     )
 
 
 def test_a_second_no_required_checks_is_not_retried_again(tmp_path: Path) -> None:
     """The rerun happens once, whatever the rerun reports."""
-    steps = [Step(5, err=diagnostic("no_required_checks", 5))] * 2
+    steps = [_Step(5, err=_diagnostic("no_required_checks", 5))] * 2
 
-    result = run_block(procedure_block(), steps, tmp_path)
+    result = _run_block(_procedure_block(), steps, tmp_path)
 
     assert len(result.calls) == 2, "the rerun must not itself be rerun"
     assert result.outcome.get("vk_outcome") == "fallback", (
@@ -303,12 +339,12 @@ def test_running_the_block_again_keeps_the_earlier_evidence(tmp_path: Path) -> N
     """A restart after a timeout numbers its files after the earlier ones."""
     earlier = {
         "vk-watch-1.json": "",
-        "vk-watch-1.err": diagnostic("timeout", 8),
+        "vk-watch-1.err": _diagnostic("timeout", 8),
         "vk-watch-1.status": "8\n",
     }
-    steps = [Step(0, result_doc(evidence_complete=True))]
+    steps = [_Step(0, _result_doc(evidence_complete=True))]
 
-    result = run_block(procedure_block(), steps, tmp_path, earlier)
+    result = _run_block(_procedure_block(), steps, tmp_path, earlier)
 
     kept = {name: result.files[name] for name in earlier}
     assert kept == earlier, "a restart must not overwrite the earlier evidence"
@@ -320,7 +356,7 @@ def test_host_configuration_failure_creates_no_credentials(tmp_path: Path) -> No
     """Exit 2 with ``host_config_missing`` writes nothing under the home."""
     steps, _, _, _ = CASES["host configuration missing"]
 
-    result = run_block(procedure_block(), steps, tmp_path)
+    result = _run_block(_procedure_block(), steps, tmp_path)
 
     assert result.home_files == [], "the block must not create credentials or config"
     assert result.outcome.get("vk_outcome") == "fallback", (
@@ -328,14 +364,19 @@ def test_host_configuration_failure_creates_no_credentials(tmp_path: Path) -> No
     )
 
 
-def without_retry(block: str) -> str:
+def _without_retry(block: str) -> str:
     """Return ``block`` with its ``no_required_checks`` rerun removed."""
-    mutated = re.sub(r"^if .*no_required_checks.*?^fi\n", "", block, flags=re.M | re.S)
+    mutated = re.sub(
+        r'^ *if \[ "\$vk_status" -eq 5 \].*?no_required_checks.*?^ *fi\n',
+        "",
+        block,
+        flags=re.M | re.S,
+    )
     assert mutated != block, "the retry must be recognizable in the block"
     return mutated
 
 
-def without_errexit_guard(block: str) -> str:
+def _without_errexit_guard(block: str) -> str:
     """Return ``block`` with the ``|| vk_status=$?`` capture removed."""
     mutated = block.replace("|| vk_status=$?", "")
     assert mutated != block, "the errexit guard must be recognizable in the block"
@@ -344,15 +385,185 @@ def without_errexit_guard(block: str) -> str:
 
 def test_negative_control_retry_removal_is_detected(tmp_path: Path) -> None:
     """A block without the rerun fails the retry assertion."""
-    result = run_block(without_retry(procedure_block()), RETRY_STEPS, tmp_path)
+    result = _run_block(_without_retry(_procedure_block()), RETRY_STEPS, tmp_path)
 
     with pytest.raises(AssertionError, match="rerun the watch once"):
-        assert_retry_keeps_first_diagnostic(result)
+        _assert_retry_keeps_first_diagnostic(result)
 
 
 def test_negative_control_errexit_guard_removal_is_detected(tmp_path: Path) -> None:
     """A block without the guard fails the errexit assertion."""
-    result = run_block(without_errexit_guard(procedure_block()), ERREXIT_STEPS, tmp_path)
+    result = _run_block(_without_errexit_guard(_procedure_block()), ERREXIT_STEPS, tmp_path)
 
     with pytest.raises(AssertionError, match="must not end the shell"):
-        assert_status_survives_errexit(result)
+        _assert_status_survives_errexit(result)
+
+
+# The budget the block derives from its caller's deadline.
+
+
+def _passing() -> list[_Step]:
+    """Return one successful watch."""
+    return [_Step(0, _result_doc(evidence_complete=True))]
+
+
+@pytest.mark.parametrize(
+    ("left", "expected"),
+    [(1, 1), (90, 90), (601, 601), (86400, 86400)],
+    ids=("one-second", "short", "ten-minutes", "exactly-24h"),
+)
+def test_the_timeout_is_the_time_left_to_the_deadline(
+    left: int, expected: int, tmp_path: Path
+) -> None:
+    """The watch gets what remains, in seconds, which ``vk`` accepts."""
+    result = _run_block(
+        _procedure_block(), _passing(), tmp_path, deadline=str(NOW + left)
+    )
+
+    assert result.calls == [_args(required=True, seconds=expected)], (
+        "the timeout must be the time left"
+    )
+
+
+@pytest.mark.parametrize("left", [86401, 10**7, 10**11])
+def test_a_deadline_beyond_24_hours_is_capped(left: int, tmp_path: Path) -> None:
+    """``vk watch`` accepts at most 24 hours, so the block never asks for more."""
+    result = _run_block(
+        _procedure_block(), _passing(), tmp_path, deadline=str(NOW + left)
+    )
+
+    assert result.calls == [_args(required=True, seconds=MAX_TIMEOUT)], (
+        "the timeout must stop at 24 hours"
+    )
+
+
+@pytest.mark.parametrize("left", [0, -1, -3600], ids=("now", "past", "long-past"))
+def test_an_expired_budget_starts_no_watch(left: int, tmp_path: Path) -> None:
+    """With no time left the block reports the gap and calls ``vk`` not at all."""
+    result = _run_block(
+        _procedure_block(), _passing(), tmp_path, deadline=str(NOW + left)
+    )
+
+    assert result.returncode == 0, "the block must reach its report under bash -e"
+    assert result.calls == [], "no watch may start without time"
+    assert result.outcome.get("vk_outcome") == "no-budget", result.stdout
+    assert result.outcome.get("vk_status") == "none", "no invocation has a status"
+    assert result.outcome.get("vk_run") == "0", "no invocation was numbered"
+    assert result.files == {}, "nothing is recorded for a watch that never started"
+
+
+def test_the_budget_used_up_before_the_retry_stops_the_retry(tmp_path: Path) -> None:
+    """The first watch uses the time; the rerun must not start on none."""
+    steps = [_Step(5, err=_diagnostic("no_required_checks", 5))]
+
+    result = _run_block(
+        _procedure_block(),
+        steps,
+        tmp_path,
+        deadline=str(NOW + 600),
+        clock=(NOW, NOW + 600),
+    )
+
+    assert result.calls == [_args(required=True, seconds=600)], "no rerun without time"
+    assert result.outcome.get("vk_outcome") == "no-budget", result.stdout
+    assert result.outcome.get("vk_status") == "5", "the first watch's status is kept"
+    assert result.outcome.get("vk_run") == "1", "the report names the last invocation"
+    assert "no_required_checks" in result.files["vk-watch-1.err"], "evidence kept"
+
+
+def test_the_retry_gets_only_the_time_still_left(tmp_path: Path) -> None:
+    """The rerun's timeout is worked out again, after the first watch."""
+    steps = [
+        _Step(5, err=_diagnostic("no_required_checks", 5)),
+        _Step(0, _result_doc(evidence_complete=True)),
+    ]
+
+    result = _run_block(
+        _procedure_block(),
+        steps,
+        tmp_path,
+        deadline=str(NOW + 600),
+        clock=(NOW, NOW + 250),
+    )
+
+    assert result.calls == [
+        _args(required=True, seconds=600),
+        _args(required=False, seconds=350),
+    ], "the rerun must use what is left, not the first timeout"
+
+
+@pytest.mark.parametrize(
+    "deadline",
+    [None, "", "abc", "-5", "1.5", "600s", "1e9", " 600", "9" * 40],
+    ids=("missing", "empty", "word", "negative", "fraction", "unit", "exponent",
+         "space", "overlong"),
+)
+def test_a_missing_or_malformed_deadline_fails_without_waiting(
+    deadline: str | None, tmp_path: Path
+) -> None:
+    """The block names the problem and never calls ``vk``, so nothing can hang."""
+    result = _run_block(_procedure_block(), _passing(), tmp_path, deadline=deadline)
+
+    assert result.calls == [], "no watch may start without a usable deadline"
+    assert result.outcome.get("vk_outcome") == "bad-deadline", result.stdout
+    assert "vk_deadline" in result.stderr, "the message must name the variable"
+    assert result.files == {}, "nothing is recorded for a watch that never started"
+
+
+# Whatever an earlier run left, a new run takes a new number.
+
+_EARLIER = st.sets(
+    st.tuples(st.integers(1, 5), st.sampled_from(["json", "err", "status"]))
+)
+
+
+@settings(max_examples=40, deadline=None)
+@given(files=_EARLIER)
+def test_a_new_run_never_overwrites_earlier_evidence(
+    files: set[tuple[int, str]],
+) -> None:
+    """Any mix of earlier run files survives, and the new run numbers after them."""
+    earlier = {f"vk-watch-{n}.{ext}": f"earlier {n} {ext}\n" for n, ext in files}
+    expected_run = max((n for n, _ in files), default=0) + 1
+
+    with tempfile.TemporaryDirectory() as directory:
+        result = _run_block(
+            _procedure_block(), _passing(), Path(directory), earlier
+        )
+
+    assert {name: result.files[name] for name in earlier} == earlier, (
+        "an earlier file changed"
+    )
+    new = sorted(set(result.files) - set(earlier))
+    assert new == [f"vk-watch-{expected_run}.{ext}" for ext in ("err", "json", "status")], (
+        "the new run must write its three files under the next number"
+    )
+    assert result.outcome.get("vk_run") == str(expected_run), "the report names it"
+
+
+_STEP_CODES = st.sampled_from(
+    [(5, "no_required_checks"), (5, "requirements_unavailable"), (3, "access_denied"),
+     (0, ""), (1, ""), (8, "timeout")]
+)
+
+
+@settings(max_examples=40, deadline=None)
+@given(script=st.lists(_STEP_CODES, min_size=1, max_size=4))
+def test_the_retry_happens_at_most_once_whatever_vk_reports(
+    script: list[tuple[int, str]],
+) -> None:
+    """The rerun without ``--required`` is taken once, and only after a first miss."""
+    steps = [
+        _Step(rc, _result_doc(evidence_complete=True) if rc in (0, 1) else "",
+              _diagnostic(code, rc) if code else "")
+        for rc, code in script
+    ]
+
+    with tempfile.TemporaryDirectory() as directory:
+        result = _run_block(_procedure_block(), steps, Path(directory))
+
+    assert len(result.calls) <= 2, "the block must not rerun more than once"
+    assert result.calls[0] == REQUIRED_ARGS, "the first watch waits for required checks"
+    if len(result.calls) == 2:
+        assert script[0] == (5, "no_required_checks"), "only that diagnostic reruns"
+        assert result.calls[1] == PLAIN_ARGS, "the rerun drops --required"

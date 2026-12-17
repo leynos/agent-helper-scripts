@@ -1881,8 +1881,10 @@ installed and set up (it is optional; the scrutineer checks `vk watch --help`
 rather than the `vk` version). The watch reads as a GitHub App installation
 and, with `--required`, waits for the complete set of required checks at the
 pinned head. A passing result covers required checks only: it is not review
-approval, and non-required checks and review threads are read separately. Exit
-0 is a verdict unless `evidence_complete` is false or, when present,
+approval, and non-required checks and review threads are read separately. The
+scrutineer gives the procedure the end of its observation budget, which sets
+each watch's timeout, and reports incomplete evidence when no time is left.
+Exit 0 is a verdict unless `evidence_complete` is false or, when present,
 `requirements_complete` is false (that field appears only with `--required`).
 The
 [wait procedure](../skills/pr-babysitting/references/operations.md#prefer-vk-watch)

@@ -70,47 +70,77 @@ Use it for a github.com pull request only when `vk watch --help` succeeds and
 lists `--required`; do not decide from the `vk` version, because the subcommand
 is newer than some releases. Without it, use the paths below.
 
-Set `head_sha` (the full 40-character head SHA), `pr_url` and `evidence_dir`,
-then run this block. It keeps stdout, stderr and the exit status of every
-invocation in `evidence_dir`, works under `set -e`, reruns once without
-`--required` when the base requires no checks, and ends by printing
+Set `head_sha` (the full 40-character head SHA), `pr_url`, `evidence_dir` and
+`vk_deadline`, then run this block. `vk_deadline` is the time the observation
+must end, as Unix seconds, for example `vk_deadline=$(( $(date +%s) + 600 ))`.
+The block works out the time left before every invocation, including the rerun,
+and gives `vk watch` that much as `--timeout`, in whole seconds and never more
+than 24 hours, the longest `vk watch` accepts. It keeps stdout, stderr and the
+exit status of every invocation in `evidence_dir`, works under `set -e`, reruns
+once without `--required` when the base requires no checks, and ends by printing
 `vk_outcome`, `vk_status` and `vk_run`, the number in the last invocation's
-file names. Running the block again continues the numbering, so a restart keeps
-the earlier evidence. It needs `jq`.
+file names (`vk_status` is `none` when no watch ran). Running the block again
+continues the numbering after the highest number in any earlier file, so a
+restart keeps the earlier evidence. It needs `jq`.
 
 ```bash
 vk_run=0
-while [ -e "$evidence_dir/vk-watch-$((vk_run + 1)).err" ]; do
-  vk_run=$((vk_run + 1))
+for vk_file in "$evidence_dir"/vk-watch-*; do
+  vk_n=${vk_file##*/vk-watch-}
+  vk_n=${vk_n%%.*}
+  case $vk_n in
+    ''|*[!0-9]*) ;;
+    *) if [ "${#vk_n}" -le 9 ] && [ "$((10#$vk_n))" -gt "$vk_run" ]; then
+         vk_run=$((10#$vk_n))
+       fi ;;
+  esac
 done
+vk_status=none
+vk_code=
+vk_spent=no
 vk_watch() {
+  vk_left=$((vk_deadline - $(date +%s)))
+  if [ "$vk_left" -lt 1 ]; then vk_spent=yes; return 0; fi
+  if [ "$vk_left" -gt 86400 ]; then vk_left=86400; fi
   vk_run=$((vk_run + 1))
   vk_prefix="$evidence_dir/vk-watch-$vk_run"
   vk_status=0
-  vk watch "$@" --expect-head "$head_sha" --timeout 45m --json "$pr_url" \
+  vk watch "$@" --expect-head "$head_sha" --timeout "${vk_left}s" --json "$pr_url" \
     >"$vk_prefix.json" 2>"$vk_prefix.err" || vk_status=$?
   printf '%s\n' "$vk_status" >"$vk_prefix.status"
   vk_code=$(jq -r '.code // empty' "$vk_prefix.err" 2>/dev/null || true)
 }
-vk_watch --required
-if [ "$vk_status" -eq 5 ] && [ "$vk_code" = no_required_checks ]; then
-  vk_watch
-fi
-case $vk_status in
-  0) vk_outcome=pass
-     jq -e '.evidence_complete != false and .requirements_complete != false' \
-       "$vk_prefix.json" >/dev/null 2>&1 || vk_outcome=pass-incomplete ;;
-  1) vk_outcome=failed ;;
-  2) case $vk_code in
-       host_config_*|no_config_directory) vk_outcome=fallback ;;
-       *) vk_outcome=usage ;;
-     esac ;;
-  3|5) vk_outcome=fallback ;;
-  4) vk_outcome=superseded ;;
-  8) vk_outcome=timeout ;;
-  130) vk_outcome=interrupted ;;
-  *) vk_outcome=unexpected ;;
+case ${vk_deadline:-} in
+  ''|*[!0-9]*|????????????????*)
+    echo "set vk_deadline to a Unix time in seconds, such as" \
+      '$(( $(date +%s) + 600 ))' >&2
+    vk_outcome=bad-deadline ;;
+  *)
+    vk_outcome=
+    vk_watch --required
+    if [ "$vk_status" -eq 5 ] && [ "$vk_code" = no_required_checks ]; then
+      vk_watch
+    fi ;;
 esac
+if [ "$vk_spent" = yes ]; then
+  vk_outcome=no-budget
+elif [ -z "$vk_outcome" ]; then
+  case $vk_status in
+    0) vk_outcome=pass
+       jq -e '.evidence_complete != false and .requirements_complete != false' \
+         "$vk_prefix.json" >/dev/null 2>&1 || vk_outcome=pass-incomplete ;;
+    1) vk_outcome=failed ;;
+    2) case $vk_code in
+         host_config_*|no_config_directory) vk_outcome=fallback ;;
+         *) vk_outcome=usage ;;
+       esac ;;
+    3|5) vk_outcome=fallback ;;
+    4) vk_outcome=superseded ;;
+    8) vk_outcome=timeout ;;
+    130) vk_outcome=interrupted ;;
+    *) vk_outcome=unexpected ;;
+  esac
+fi
 printf 'vk_outcome=%s vk_status=%s vk_run=%s\n' "$vk_outcome" "$vk_status" "$vk_run"
 ```
 
@@ -119,15 +149,23 @@ accept; `pass-incomplete` means read the live check set; `failed` is a verdict
 whose failure logs are captured; `fallback` means use the Event Streams or
 bounded polling paths, which stay with the agent; `usage` means correct the
 invocation once; `superseded`, `timeout`, `interrupted` and `unexpected` are
-reported. Only a timeout may be followed by a new watch, as described below. Set
-`--timeout` in the block to the observation budget (the maximum is 24 hours),
-and never wrap it in a shorter `timeout`. Run it as one foreground call that
-stays open until the command exits, or as a background task when the runtime
-reports the task's completion; an agent restricted to foreground work, such as
-the scrutineer, uses the first. A runtime that can do neither for that long
-sets a shorter `--timeout` and starts a new watch after exit 8 while budget
-remains. Stop a watch only through the task or process ID started for this
-wait; never kill by pattern.
+reported. Two outcomes come from the deadline, not from `vk`: `no-budget` means
+no time was left to start the watch or its rerun, so the CI evidence is
+incomplete, report it as such and start no watch; `bad-deadline` means
+`vk_deadline` was missing or not a number of Unix seconds, and no watch ran;
+correct it once. Only a timeout may be followed by a new watch, as described
+below.
+
+Pass the deadline of the assignment's observation budget as `vk_deadline` and
+run the block as published: it sets `--timeout` from the time left, never above
+24 hours, so do not edit the timeout, and never wrap the block in a shorter
+`timeout`. Run it as one foreground call that stays open until the command
+exits, or as a background task when the runtime reports the task's completion;
+an agent restricted to foreground work, such as the scrutineer, uses the first.
+A runtime that can do neither for that long passes an earlier `vk_deadline` and
+runs the block again after exit 8 while budget remains; the new run takes the
+next evidence number. Stop a watch only through the task or process ID started
+for this wait; never kill by pattern.
 
 `vk` authenticates only as a GitHub App installation, so its reads spend the
 App's request allowance, not the caller's REST quota. `--required` decides on

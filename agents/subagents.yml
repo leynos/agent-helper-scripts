@@ -957,13 +957,17 @@ agent_tools_subagents:
         exit 0 are stated once, in
         `skills/pr-babysitting/references/operations.md#prefer-vk-watch`; follow
         that section. Run it as one foreground call, in line with the
-        foreground-only rule above, with `--timeout` no longer than the
-        remaining observation budget. Set `head_sha`, `pr_url` and
-        `evidence_dir="$bundle_dir"`, and run the block in that section as
-        published: it writes `vk-watch-N.json`, `vk-watch-N.err` and
-        `vk-watch-N.status` to the bundle for each invocation N, so a retry
-        never overwrites an earlier diagnostic, and it ends by printing
-        `vk_outcome`. Act on that outcome as the section states: it reruns once
+        foreground-only rule above. Set `head_sha`, `pr_url`,
+        `evidence_dir="$bundle_dir"` and `vk_deadline` (the end of the
+        remaining observation budget, in Unix seconds), and run the block in
+        that section as published, without editing its timeout: it works out
+        the time left before every invocation, passes it as `--timeout` (never
+        more than 24 hours), starts no watch when no time is left, and writes
+        `vk-watch-N.json`, `vk-watch-N.err` and `vk-watch-N.status` to the
+        bundle for each invocation N, so a retry never overwrites an earlier
+        diagnostic. It ends by printing `vk_outcome`. Act on that outcome as
+        the section states: `no-budget` is reported as incomplete CI evidence,
+        `bad-deadline` is corrected once, and the block reruns once
         without `--required` on `no_required_checks`, and reports a fallback
         for exit 2 with a host configuration code such as `host_config_missing`,
         exit 3 or exit 5, which continue with the paths below. Record the exit
