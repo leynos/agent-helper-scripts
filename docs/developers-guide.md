@@ -1558,14 +1558,14 @@ the scrutineer definition, the `pr-babysitting` skill and the
 pins that division. Exit 0 is a verdict unless `evidence_complete` is false or,
 when present, `requirements_complete` is false (it appears only with
 `--required`). On exit 5 with `no_required_checks`, the watch is rerun once
-without `--required` before any fallback. Without `vk watch`, or when it exits
-3 or 5, or exits 2 with a host configuration code such as
-`host_config_missing`, the scrutineer never creates credentials itself and
-prefers GitHub Event Streams for a github.com pull-request check-suite wait when
-`gh` is 2.105.0 or later, Event Streams preview access is enabled for the
-account, and the runtime can run the joined foreground observer loop and read
-its local logs. It runs the listener as a joined background child of one
-foreground call:
+without `--required` before any fallback. On exit 2 with `host_config_missing`
+(or another host configuration code), exit 3 or 5, the scrutineer uses the
+fallbacks and never creates credentials itself. Without `vk watch`, or on those
+exits, it prefers GitHub Event Streams for a github.com pull-request
+check-suite wait when `gh` is 2.105.0 or later, Event Streams preview access is
+enabled for the account, and the runtime can run the joined foreground observer
+loop and read its local logs. It runs the listener as a joined background child
+of one foreground call:
 
 ```bash
 gh event listen --resource PR_URL \

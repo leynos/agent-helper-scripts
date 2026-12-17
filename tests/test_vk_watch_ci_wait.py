@@ -119,13 +119,15 @@ def test_contract_is_optional_and_probed_by_help_not_version() -> None:
 
 
 def test_contract_names_the_invocation() -> None:
-    """The command must pin the head and wait for the required set."""
+    """The block must pin the head and wait for the required set."""
     contract = _contract()
 
-    assert (
-        'vk watch --required --expect-head "$head_sha" --timeout 45m --json "$pr_url"'
-        in contract
-    ), "the contract must show the pinned, required, JSON invocation"
+    assert "vk_watch --required" in contract, (
+        "the block must start with the required-set watch"
+    )
+    assert '--expect-head "$head_sha" --timeout 45m --json "$pr_url"' in contract, (
+        "the block must pin the head and ask for JSON"
+    )
     assert "full 40-character head SHA" in contract, (
         "the contract must demand the full head SHA"
     )
@@ -181,7 +183,9 @@ def test_contract_does_not_overstate_exit_zero() -> None:
         _subsection(OPERATIONS, CONTRACT_HEADING), "Exit 0 from `--required`"
     )
 
-    assert paragraph.startswith("Exit 0 from `--required` covers required checks only")
+    assert paragraph.startswith(
+        "Exit 0 from `--required` covers required checks only"
+    ), "the exit 0 scope paragraph must open with the required-checks-only rule"
     for excluded in (
         "CodeRabbit approval",
         "a completed review",
@@ -296,19 +300,21 @@ def test_scrutineer_refers_to_the_contract_and_stays_foreground() -> None:
     )
 
 
-def test_scrutineer_keeps_each_watch_status_and_files() -> None:
-    """A retry must not overwrite the first diagnostic, nor errexit end the shell."""
+def test_scrutineer_runs_the_block_and_names_its_files() -> None:
+    """The bullet points to the block and says where its files go."""
     bullet = _scrutineer_vk_bullet()
 
     for phrase in (
-        "vk_status=0",
-        "|| vk_status=$?",
-        'vk-watch-$vk_run.json',
-        'vk-watch-$vk_run.err',
-        'vk-watch-$vk_run.status',
-        "fresh `vk_run`",
+        'evidence_dir="$bundle_dir"',
+        "vk-watch-N.json",
+        "vk-watch-N.err",
+        "vk-watch-N.status",
+        "`vk_outcome`",
     ):
-        assert phrase in bullet, f"the watch snippet must keep {phrase!r}"
+        assert phrase in bullet, f"the bullet must say {phrase!r}"
+    assert "vk_status=$?" not in bullet, (
+        "the capture steps live in the block, not in the bullet"
+    )
 
 
 def test_scrutineer_falls_back_without_creating_credentials() -> None:
@@ -391,6 +397,26 @@ def test_public_text_carries_no_deployment_details(
     assert found is None, f"{name} mentions {found and found.group(0)!r}"
 
 
+GUIDE_RULES = (
+    (
+        r"exit 5 with `no_required_checks`[^.]*rerun[^.]*without `--required`"
+        r"[^.]*before any fallback",
+        "no_required_checks must be rerun without --required before any fallback",
+    ),
+    (
+        r"exit 2 with `host_config_missing`[^.]*exit 3 or 5[^.]*fallbacks"
+        r"[^.]*never creates credentials",
+        "host_config_missing, exit 3 and exit 5 must go to the fallbacks without "
+        "creating credentials",
+    ),
+    (
+        r"exit 0 is a verdict unless `evidence_complete` is false or, when "
+        r"present, `requirements_complete` is false",
+        "exit 0 must be qualified by the completeness fields",
+    ),
+)
+
+
 @pytest.mark.parametrize(
     ("name", "guide"),
     [
@@ -402,19 +428,12 @@ def test_public_text_carries_no_deployment_details(
 def test_guides_describe_the_ci_wait_order_and_fallbacks(
     name: str, guide: str
 ) -> None:
-    """Each guide puts ``vk watch`` first, as optional, with its fallback rules."""
+    """Each guide puts ``vk watch`` first, as optional, and ties each rule."""
     window = _window(guide)
 
-    for phrase in (
-        "optional",
-        "`evidence_complete`",
-        "`requirements_complete`",
-        "`no_required_checks`",
-        "without `--required`",
-        "`host_config_missing`",
-        "never creates credentials",
-    ):
-        assert phrase in window, f"the {name} must say {phrase!r} beside vk watch"
+    assert "optional" in window, f"the {name} must call vk watch optional"
     assert window.index("optional") < window.index("Event Streams"), (
         f"the {name} must introduce vk watch before Event Streams"
     )
+    for pattern, message in GUIDE_RULES:
+        assert re.search(pattern, window, re.I), f"the {name}: {message}"

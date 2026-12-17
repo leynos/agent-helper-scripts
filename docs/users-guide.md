@@ -1889,23 +1889,23 @@ The
 states the exit codes, and the
 [vk users' guide](https://github.com/leynos/vk/blob/main/docs/users-guide.md#set-up-the-github-app)
 describes the App set-up. On exit 5 with `no_required_checks`, the watch is
-rerun once without `--required` before any fallback. Without `vk watch`, or
-when it exits 3 or 5, or exits 2 with a host configuration code such as
-`host_config_missing`, the scrutineer never creates credentials itself and
-prefers GitHub Event Streams for a check-suite wait when `gh` is 2.105.0 or
-later, preview access is enabled, and the runtime can run the joined foreground
-observer loop. It reconciles the live PR head and complete check set on attach,
-reconnect, event, and independent status checkpoints; a suite completion is a
-prompt to refresh, not a verdict that all CI passed. It treats a listener
-timeout as an observation checkpoint and an intentional terminal stop as a
-separate outcome. When the stream is unavailable, a check or run is not
-represented in it, or the runtime cannot run the joined observer loop, bounded
-polling remains the fallback: `gh run watch` for Actions runs, and direct
-status reads for a pull request whose only coverage is a commit status. For a
-pull request with both, the eligible stream stays active while periodic reads
-cover the uncovered status. Stream observations are retained as listener output
-and reconciliation snapshots in the private evidence bundle, separate from run
-and attempt evidence.
+rerun once without `--required` before any fallback. On exit 2 with
+`host_config_missing` (or another host configuration code), exit 3 or 5, the
+scrutineer uses the fallbacks and never creates credentials itself. Without
+`vk watch`, or on those exits, it prefers GitHub Event Streams for a
+check-suite wait when `gh` is 2.105.0 or later, preview access is enabled, and
+the runtime can run the joined foreground observer loop. It reconciles the live
+PR head and complete check set on attach, reconnect, event, and independent
+status checkpoints; a suite completion is a prompt to refresh, not a verdict
+that all CI passed. It treats a listener timeout as an observation checkpoint
+and an intentional terminal stop as a separate outcome. When the stream is
+unavailable, a check or run is not represented in it, or the runtime cannot run
+the joined observer loop, bounded polling remains the fallback: `gh run watch`
+for Actions runs, and direct status reads for a pull request whose only
+coverage is a commit status. For a pull request with both, the eligible stream
+stays active while periodic reads cover the uncovered status. Stream
+observations are retained as listener output and reconciliation snapshots in
+the private evidence bundle, separate from run and attempt evidence.
 
 The polling fallback correlates an explicit repository, expected commit SHA,
 run ID and attempt; PR-head, synthetic-merge and post-merge integration
