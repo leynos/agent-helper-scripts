@@ -30,6 +30,15 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.0
 
+      # `tests/test_lody_automation_waits.py` and its property suite run the
+      # Lody wait predicates under Node, with the runner's `jq` evaluating the
+      # templates' filters. Pin Node explicitly rather than relying on the
+      # image's default; the tests skip at collection when `node` is missing.
+      - name: Set up Node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+
       # Two contracts execute a guide example with `cargo test --doc`:
       # `tests/test_documentation_style_guide_rust_doctest.py` and
       # `tests/test_rust_doctest_dry_guide_examples.py`. The latter needs
