@@ -279,19 +279,23 @@ classify it in the woken turn with the full procedure in
 `SINCE` is one second before the request's server `created_at`. `SEEN` maps
 each bot comment ID already processed to its `updated_at`; it starts as `{}`.
 
-The predicate reads every page with `--paginate` and lets `gh` keep only the
-bot's comment IDs and update times, one compact line each, so a busy
-conversation neither hides a reply on a later page nor pushes the output past
-the command cap.
+The predicate reads every page with `--paginate`. Its `--jq` filter carries
+`SEEN` and prints at most one unseen bot revision per page, one compact line
+each. A reply on a later page is still found, and the output grows only with
+the number of pages, not with the number of comments already processed, so it
+stays far below the command cap.
 
 ```js
 async ({ ctx }) => {
   const seen = SEEN;
+  const filter = `first(.[] | select(.user.login == "coderabbitai[bot]")
+    | select(${JSON.stringify(seen)}[.id | tostring] != .updated_at)
+    | {id, updated_at})`;
   const r = await ctx.exec({
     command: 'gh',
     args: ['api', '--method', 'GET', '--paginate',
       'repos/OWNER/REPO/issues/PR/comments', '-f', 'since=SINCE', '-F', 'per_page=100',
-      '--jq', '.[] | select(.user.login == "coderabbitai[bot]") | {id, updated_at}'],
+      '--jq', filter],
   });
   if (r.exitCode !== 0) throw new Error(`comment read failed: ${r.stderr.slice(0, 200)}`);
   const replies = r.stdout.split('\n').filter((line) => line.trim() !== '')
