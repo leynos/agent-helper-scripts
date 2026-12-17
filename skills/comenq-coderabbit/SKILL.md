@@ -96,10 +96,11 @@ When the session runs under Lody, prefer a Lody automation wait to a long
 `comenq await`, because a queued request can sit for longer than one turn.
 Register the comenq template in
 [waiting through Lody automation](../pr-babysitting/references/lody-automation-waits.md#a-queued-comenq-request-has-left-the-queue),
-then end the turn. Use `comenq isdone QUEUE_ID` in the predicate when
-`comenq isdone --help` succeeds: it exits `0` once the request has left the
-queue and prints how it ended, `1` while it is queued, and `2` when it cannot
-tell. Older releases fall back to an exact identifier match in `comenq list`.
+then end the turn. Run `comenq isdone --help` first: when it succeeds, use
+`comenq isdone QUEUE_ID` in the predicate: it exits `0` once the request has
+left the queue and prints how it ended, `1` while it is queued, and `2` when it
+cannot tell. When it fails, register the `comenq list` template instead, which
+matches the identifier exactly; the predicate does not fall back by itself.
 Lody runs the predicate without `XDG_RUNTIME_DIR`, so pass the daemon socket
 with `--socket`. On the wake, confirm the outcome, then wait for the review
 itself with the formal-review template. The predicate runs on the Lody host and

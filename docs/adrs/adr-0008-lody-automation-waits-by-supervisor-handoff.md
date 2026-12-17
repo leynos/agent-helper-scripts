@@ -1,8 +1,9 @@
 # ADR 0008 — Lody automation waits are registered by the supervisor, not the scrutineer
 
-**Status:** Accepted **Date:** 2026-12-17
+**Status:** Accepted: the supervisor registers templated Lody waits and the
+scrutineer only proposes them. **Date:** 2026-12-17
 
-## Context
+## Context and problem statement
 
 `pr-babysitting` and `comenq-coderabbit` observe external state that can take
 longer than one agent turn to change: a queued `comenq` request, a pull

@@ -134,9 +134,11 @@ is replaced by an object literal.
 
 ### A queued comenq request has left the queue
 
-Use `comenq isdone` when `comenq isdone --help` succeeds. It exits `0` once the
-request is no longer queued and prints how it ended, `1` while it is queued, and
-`2` when it cannot tell.
+Run `comenq isdone --help` before registering, and register this template only
+when it succeeds; the predicate does not check for support, and against a
+release without `isdone` it throws. It exits `0` once the request is no longer
+queued and prints how it ended, `1` while it is queued, and `2` when it cannot
+tell.
 
 ```js
 async ({ ctx }) => {
@@ -158,9 +160,10 @@ async ({ ctx }) => {
 }
 ```
 
-With an older `comenq` that lacks `isdone`, read the queue and match the
-identifier column exactly. This cannot tell a posted request from a removed
-one, so confirm the outcome with `comenq hist` on the wake.
+When `comenq isdone --help` fails, register this template instead: read the
+queue and match the identifier column exactly. This cannot tell a posted
+request from a removed one, so confirm the outcome with `comenq hist` on the
+wake.
 
 ```js
 async ({ ctx }) => {
