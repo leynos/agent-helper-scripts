@@ -31,6 +31,7 @@ from hypothesis import strategies as st
 ROOT = Path(__file__).resolve().parents[1]
 OPERATIONS = ROOT / "skills/pr-babysitting/references/operations.md"
 HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
+BASE_SHA = "89abcdef0123456789abcdef0123456789abcdef"
 PR_URL = "https://github.com/OWNER/REPO/pull/7"
 #: The stub clock's first reading, and the budget most tests give the block.
 NOW = 1_700_000_000
@@ -59,6 +60,13 @@ echo "$*" >>"$VK_STUB_DIR/calls"
 exit "$(cat "$VK_STUB_DIR/$n.rc")"
 """
 
+# `gh pr view` for the live head and base; replays one scripted reply.
+GH = """#!/bin/bash
+echo "$*" >>"$VK_STUB_DIR/gh-calls"
+[ -f "$VK_STUB_DIR/gh.out" ] && cat "$VK_STUB_DIR/gh.out"
+exit "$(cat "$VK_STUB_DIR/gh.rc")"
+"""
+
 # A date that reads ``+%s`` from a script, one line per call, so a test can
 # move the clock between the block's budget checks.
 CLOCK = """#!/bin/bash
@@ -70,7 +78,8 @@ echo "${line:-$(tail -n 1 "$VK_STUB_DIR/clock")}"
 """
 
 pytestmark = pytest.mark.skipif(
-    shutil.which("jq") is None, reason="jq is required by the documented procedure"
+    shutil.which("jq") is None or shutil.which("timeout") is None,
+    reason="jq and timeout are required by the documented procedure",
 )
 
 
@@ -103,6 +112,7 @@ class _Result:
     returncode: int
     stderr: str
     calls: list[str]
+    gh_calls: list[str]
     files: dict[str, str]
     home_files: list[str]
     outcome: dict[str, str] = field(default_factory=dict)
@@ -120,6 +130,11 @@ def _result_doc(**fields: object) -> str:
     return json.dumps({"kind": "vk.watch.result", "verdict": "satisfied", **fields})
 
 
+def _live(head: str = HEAD_SHA, base: str = BASE_SHA) -> _Step:
+    """Return the ``gh pr view`` reply for a PR now at ``head`` and ``base``."""
+    return _Step(0, json.dumps({"headRefOid": head, "baseRefOid": base}))
+
+
 def _run_block(
     block: str,
     steps: list[_Step],
@@ -128,6 +143,8 @@ def _run_block(
     *,
     deadline: str | None = str(NOW + BUDGET),
     clock: tuple[int, ...] = (NOW,),
+    base: str | None = BASE_SHA,
+    live: _Step | None = None,
 ) -> _Result:
     """Execute ``block`` under ``bash -e`` with a stub ``vk`` and clock."""
     stub_dir = tmp_path / "stub"
@@ -141,6 +158,12 @@ def _run_block(
     vk = bin_dir / "vk"
     vk.write_text(STUB, encoding="utf-8")
     vk.chmod(0o755)
+    gh = bin_dir / "gh"
+    gh.write_text(GH, encoding="utf-8")
+    gh.chmod(0o755)
+    reply = live or _live()
+    (stub_dir / "gh.rc").write_text(str(reply.rc), encoding="utf-8")
+    (stub_dir / "gh.out").write_text(reply.out, encoding="utf-8")
     date = bin_dir / "date"
     date.write_text(CLOCK, encoding="utf-8")
     date.chmod(0o755)
@@ -162,6 +185,8 @@ def _run_block(
     }
     if deadline is not None:
         env["vk_deadline"] = deadline
+    if base is not None:
+        env["base_sha"] = base
     done = subprocess.run(
         ["bash", "-e", "-c", block],
         env=env,
@@ -173,8 +198,10 @@ def _run_block(
     calls_file = stub_dir / "calls"
     calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
     last = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
+    gh_file = stub_dir / "gh-calls"
     return _Result(
         stdout=done.stdout,
+        gh_calls=gh_file.read_text(encoding="utf-8").splitlines() if gh_file.exists() else [],
         stderr=done.stderr,
         returncode=done.returncode,
         calls=calls,
@@ -275,6 +302,11 @@ def test_every_invocation_keeps_its_own_files(case: str, tmp_path: Path) -> None
     expected = {
         f"vk-watch-{n}.{ext}" for n in range(1, len(calls) + 1) for ext in ("json", "err", "status")
     }
+    if steps[-1].rc == 0:
+        # A pass is checked against the live head and base, and that read is
+        # evidence of the run it belongs to.
+        last = len(calls)
+        expected |= {f"vk-watch-{last}.live.json", f"vk-watch-{last}.live.err"}
     assert set(result.files) == expected, f"{case}: evidence files differ"
     for number, step in enumerate(steps, start=1):
         prefix = f"vk-watch-{number}"
@@ -505,7 +537,7 @@ def test_a_missing_or_malformed_deadline_fails_without_waiting(
     result = _run_block(_procedure_block(), _passing(), tmp_path, deadline=deadline)
 
     assert result.calls == [], "no watch may start without a usable deadline"
-    assert result.outcome.get("vk_outcome") == "bad-deadline", result.stdout
+    assert result.outcome.get("vk_outcome") == "bad-input", result.stdout
     assert "vk_deadline" in result.stderr, "the message must name the variable"
     assert result.files == {}, "nothing is recorded for a watch that never started"
 
@@ -513,7 +545,7 @@ def test_a_missing_or_malformed_deadline_fails_without_waiting(
 # Whatever an earlier run left, a new run takes a new number.
 
 _EARLIER = st.sets(
-    st.tuples(st.integers(1, 5), st.sampled_from(["json", "err", "status"]))
+    st.tuples(st.integers(1, 5), st.sampled_from(["json", "err", "status", "live.json", "live.err"]))
 )
 
 
@@ -535,8 +567,8 @@ def test_a_new_run_never_overwrites_earlier_evidence(
         "an earlier file changed"
     )
     new = sorted(set(result.files) - set(earlier))
-    assert new == [f"vk-watch-{expected_run}.{ext}" for ext in ("err", "json", "status")], (
-        "the new run must write its three files under the next number"
+    assert new == [f"vk-watch-{expected_run}.{ext}" for ext in ("err", "json", "live.err", "live.json", "status")], (
+        "the new run must write its files under the next number"
     )
     assert result.outcome.get("vk_run") == str(expected_run), "the report names it"
 
@@ -567,3 +599,99 @@ def test_the_retry_happens_at_most_once_whatever_vk_reports(
     if len(result.calls) == 2:
         assert script[0] == (5, "no_required_checks"), "only that diagnostic reruns"
         assert result.calls[1] == PLAIN_ARGS, "the rerun drops --required"
+
+
+# A pass is the candidate's only if the PR still has the candidate's head and base.
+
+_GH_ARGS = f"pr view {PR_URL} --json headRefOid,baseRefOid"
+_MOVED = "f" * 40
+
+
+def test_a_pass_is_checked_against_the_live_head_and_base(tmp_path: Path) -> None:
+    """The matching live identity leaves the pass standing, with its evidence."""
+    result = _run_block(_procedure_block(), _passing(), tmp_path)
+
+    assert result.gh_calls == [_GH_ARGS], "one live read must follow the pass"
+    assert result.outcome.get("vk_outcome") == "pass", result.stdout
+    assert json.loads(result.files["vk-watch-1.live.json"])["baseRefOid"] == BASE_SHA, (
+        "the live read must be kept as evidence"
+    )
+
+
+@pytest.mark.parametrize(
+    "live",
+    [_live(head=_MOVED), _live(base=_MOVED), _live(head=_MOVED, base=_MOVED)],
+    ids=("head-moved", "base-moved", "both-moved"),
+)
+def test_a_pass_for_a_moved_head_or_base_is_superseded(
+    live: _Step, tmp_path: Path
+) -> None:
+    """A changed live head or base means the pass belongs to an older candidate."""
+    result = _run_block(_procedure_block(), _passing(), tmp_path, live=live)
+
+    assert result.outcome.get("vk_outcome") == "superseded", result.stdout
+    assert result.outcome.get("vk_status") == "0", "vk's own status is still kept"
+
+
+def test_an_incomplete_pass_for_a_moved_base_is_superseded(tmp_path: Path) -> None:
+    """Supersession outranks an incomplete pass: the candidate has changed."""
+    steps = [_Step(0, _result_doc(evidence_complete=False))]
+
+    result = _run_block(
+        _procedure_block(), steps, tmp_path, live=_live(base=_MOVED)
+    )
+
+    assert result.outcome.get("vk_outcome") == "superseded", result.stdout
+
+
+@pytest.mark.parametrize(
+    "live",
+    [_Step(1, "", "boom"), _Step(0, ""), _Step(0, "{}"), _Step(0, '{"headRefOid": "%s"}' % HEAD_SHA)],
+    ids=("gh-fails", "empty", "no-fields", "no-base"),
+)
+def test_a_pass_whose_identity_cannot_be_read_is_incomplete(
+    live: _Step, tmp_path: Path
+) -> None:
+    """With no live identity the pass cannot be claimed for the candidate."""
+    result = _run_block(_procedure_block(), _passing(), tmp_path, live=live)
+
+    assert result.returncode == 0, "an unreadable identity must not end the shell"
+    assert result.outcome.get("vk_outcome") == "pass-incomplete", result.stdout
+
+
+def test_a_retried_watch_is_checked_once_after_the_retry(tmp_path: Path) -> None:
+    """The rerun's pass gets the live check, numbered with the rerun."""
+    result = _run_block(
+        _procedure_block(), RETRY_STEPS, tmp_path, live=_live(base=_MOVED)
+    )
+
+    assert result.gh_calls == [_GH_ARGS], "one live read, after the last watch"
+    assert "vk-watch-2.live.json" in result.files, "the read belongs to the rerun"
+    assert result.outcome.get("vk_outcome") == "superseded", result.stdout
+
+
+@pytest.mark.parametrize("case", ["checks failed", "timeout", "superseded", "authentication"])
+def test_only_a_pass_reads_the_live_identity(case: str, tmp_path: Path) -> None:
+    """Other outcomes make no pass claim, so they make no live read."""
+    steps, outcome, _, _ = CASES[case]
+
+    result = _run_block(_procedure_block(), steps, tmp_path)
+
+    assert result.gh_calls == [], f"{case}: no live read is needed"
+    assert result.outcome.get("vk_outcome") == outcome, f"{case}: outcome unchanged"
+
+
+@pytest.mark.parametrize(
+    "base",
+    [None, "", "abc", BASE_SHA.upper(), BASE_SHA[:-1], BASE_SHA + "0", " " + BASE_SHA],
+    ids=("missing", "empty", "short-word", "upper-case", "39-chars", "41-chars", "space"),
+)
+def test_a_missing_or_malformed_base_fails_without_a_watch(
+    base: str | None, tmp_path: Path
+) -> None:
+    """The base is an input the block cannot invent, so it starts nothing without it."""
+    result = _run_block(_procedure_block(), _passing(), tmp_path, base=base)
+
+    assert result.calls == [], "no watch may start without a base"
+    assert result.outcome.get("vk_outcome") == "bad-input", result.stdout
+    assert "base_sha" in result.stderr, "the message must name the variable"

@@ -1432,7 +1432,10 @@ when one is missing. The behavioural modules are
 `tests/test_scrutineer_stream_observer.py`,
 `tests/test_scrutineer_fallback_status.py`,
 `tests/test_scrutineer_actions_procedures.py`, and
-`tests/test_scrutineer_ci_wait_properties.py`.
+`tests/test_scrutineer_ci_wait_properties.py`. The vk watch procedure test,
+`tests/test_vk_watch_procedure.py`, is separate: it needs only `bash`, `jq` and
+`timeout`, skips at collection when `jq` or `timeout` is missing, and uses a
+stub `vk`, `gh` and `date`, so it needs no `vk` install, GitHub App or network.
 
 ### Test helper: `tests/scrutineer_actions_support.py`
 
@@ -1549,13 +1552,22 @@ as proof of a clean review.
 
 Actions monitoring requires an authenticated `gh` CLI and `jq`. For a
 github.com pull request the scrutineer first tries `vk watch`, which is
-optional: it runs when `vk watch --help` succeeds and lists `--required`, as
-one foreground call whose stdout, stderr and exit status go to the evidence
-bundle. The contract, including every exit code, lives once in
+optional: it needs the `vk` command on `PATH` and a GitHub App installation set
+up as
+[`operations.md`](../skills/pr-babysitting/references/operations.md#prefer-vk-watch)
+describes, and it runs only when `vk watch --help` succeeds and lists
+`--required`. A host without them uses the Event Streams and polling paths
+unchanged. It runs as one foreground call whose stdout, stderr and exit status
+go to the evidence bundle. The contract, including every exit code, lives once
+in
 [`operations.md`](../skills/pr-babysitting/references/operations.md#prefer-vk-watch);
 the scrutineer definition, the `pr-babysitting` skill and the
 `comenq-coderabbit` skill refer to it, and `tests/test_vk_watch_ci_wait.py`
-pins that division. Exit 0 is a verdict unless `evidence_complete` is false or,
+pins that division. `vk watch` pins the head (`--expect-head`) but not the
+base, so after a pass the published block reads the live head and base once with
+`gh pr view` and reports `superseded` if either differs from the assignment,
+as the Event Streams path does; an unreadable identity reports
+`pass-incomplete`. Exit 0 is a verdict unless `evidence_complete` is false or,
 when present, `requirements_complete` is false (it appears only with
 `--required`). On exit 5 with `no_required_checks`, the watch is rerun once
 without `--required` before any fallback. On exit 2 with `host_config_missing`
@@ -1770,7 +1782,11 @@ suites execute the published snippets directly:
 `tests/test_scrutineer_stream_observer.py` runs the observer loop against a
 streaming fake `gh`, covering reconciliation before listener exit, the
 resubscription notice, a status-only wake-up, and a transport error.
-`tests/test_subagent_definitions.py` pins the Scrutineer models and
+`tests/test_vk_watch_procedure.py` does the same for the `vk watch` block: it
+extracts the one `bash` block from `operations.md`, runs it under `bash -e`
+against a stub `vk`, `gh` and `date`, and covers every exit code, the rerun,
+the deadline arithmetic, the evidence numbering and the live head and base
+check. `tests/test_subagent_definitions.py` pins the Scrutineer models and
 load-bearing instruction requirements, including foreground-only monitoring and
 the PR review workflow; update those contract assertions when the authoritative
 manifest changes.

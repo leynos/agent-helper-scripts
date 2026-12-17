@@ -132,8 +132,8 @@ def test_contract_names_the_invocation() -> None:
     assert '--expect-head "$head_sha" --timeout "${vk_left}s" --json "$pr_url"' in (
         contract
     ), "the block must pin the head, ask for JSON and set the timeout from the budget"
-    assert "full 40-character head SHA" in contract, (
-        "the contract must demand the full head SHA"
+    assert "full 40-character head and base SHAs" in contract, (
+        "the contract must demand the full head and base SHAs"
     )
     assert "never wrap the block in a shorter `timeout`" in contract, (
         "the contract must forbid a shorter outer timeout"
@@ -149,7 +149,9 @@ def test_contract_takes_the_deadline_from_its_caller() -> None:
         "works out the time left before every invocation, including the rerun",
         "never more than 24 hours",
         "`no-budget` means no time was left",
-        "`bad-deadline` means `vk_deadline` was missing",
+        "`bad-input` means `vk_deadline` (Unix seconds) or `base_sha` was missing",
+        "reads the live head and base once after a pass",
+        "reports `superseded` if either differs from `head_sha` or `base_sha`",
         "do not edit the timeout",
     ):
         assert phrase in contract, f"the contract must state: {phrase}"
@@ -166,6 +168,8 @@ def test_the_scrutineer_passes_its_deadline_and_reports_missing_budget() -> None
         "without editing its timeout",
         "starts no watch when no time is left",
         "`no-budget` is reported as incomplete CI evidence",
+        "`base_sha` (the assigned head and base)",
+        "reports `superseded` if either differs from the assignment",
     ):
         assert phrase in bullet, f"the scrutineer rule must state: {phrase}"
 

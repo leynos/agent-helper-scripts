@@ -70,14 +70,18 @@ Use it for a github.com pull request only when `vk watch --help` succeeds and
 lists `--required`; do not decide from the `vk` version, because the subcommand
 is newer than some releases. Without it, use the paths below.
 
-Set `head_sha` (the full 40-character head SHA), `pr_url`, `evidence_dir` and
-`vk_deadline`, then run this block. `vk_deadline` is the time the observation
-must end, as Unix seconds, for example `vk_deadline=$(( $(date +%s) + 600 ))`.
-The block works out the time left before every invocation, including the rerun,
-and gives `vk watch` that much as `--timeout`, in whole seconds and never more
-than 24 hours, the longest `vk watch` accepts. It keeps stdout, stderr and the
-exit status of every invocation in `evidence_dir`, works under `set -e`, reruns
-once without `--required` when the base requires no checks, and ends by printing
+Set `head_sha` and `base_sha` (the candidate's full 40-character head and base
+SHAs), `pr_url`, `evidence_dir` and `vk_deadline`, then run this block.
+`vk_deadline` is the time the observation must end, as Unix seconds, for example
+`vk_deadline=$(( $(date +%s) + 600 ))`. The block works out the time left
+before every invocation, including the rerun, and gives `vk watch` that much as
+`--timeout`, in whole seconds and never more than 24 hours, the longest
+`vk watch` accepts. It keeps stdout, stderr and the exit status of every
+invocation in `evidence_dir`, works under `set -e`, reruns once without
+`--required` when the base requires no checks, and, because `vk watch` pins the
+head but not the base, reads the live head and base once after a pass and
+reports `superseded` if either differs from `head_sha` or `base_sha` (an
+unreadable identity reports `pass-incomplete`). It ends by printing
 `vk_outcome`, `vk_status` and `vk_run`, the number in the last invocation's
 file names (`vk_status` is `none` when no watch ran). Running the block again
 continues the numbering after the highest number in any earlier file, so a
@@ -110,18 +114,30 @@ vk_watch() {
   printf '%s\n' "$vk_status" >"$vk_prefix.status"
   vk_code=$(jq -r '.code // empty' "$vk_prefix.err" 2>/dev/null || true)
 }
+vk_bad=
 case ${vk_deadline:-} in
   ''|*[!0-9]*|????????????????*)
     echo "set vk_deadline to a Unix time in seconds, such as" \
       '$(( $(date +%s) + 600 ))' >&2
-    vk_outcome=bad-deadline ;;
-  *)
-    vk_outcome=
-    vk_watch --required
-    if [ "$vk_status" -eq 5 ] && [ "$vk_code" = no_required_checks ]; then
-      vk_watch
-    fi ;;
+    vk_bad=vk_deadline ;;
 esac
+case ${base_sha:-} in
+  *[!0-9a-f]*) vk_base_ok=no ;;
+  *) [ "${#base_sha}" -eq 40 ] && vk_base_ok=yes || vk_base_ok=no ;;
+esac
+if [ "$vk_base_ok" = no ]; then
+  echo "set base_sha to the full 40-character base SHA of the candidate" >&2
+  vk_bad=${vk_bad:-base_sha}
+fi
+if [ -n "$vk_bad" ]; then
+  vk_outcome=bad-input
+else
+  vk_outcome=
+  vk_watch --required
+  if [ "$vk_status" -eq 5 ] && [ "$vk_code" = no_required_checks ]; then
+    vk_watch
+  fi
+fi
 if [ "$vk_spent" = yes ]; then
   vk_outcome=no-budget
 elif [ -z "$vk_outcome" ]; then
@@ -141,6 +157,22 @@ elif [ -z "$vk_outcome" ]; then
     *) vk_outcome=unexpected ;;
   esac
 fi
+# `vk watch` pins the head but not the base, so a pass is the candidate's only
+# if the pull request still has the candidate's head and base. The identity is
+# read once, after the last watch, and kept beside that watch's files.
+if [ "$vk_outcome" = pass ] || [ "$vk_outcome" = pass-incomplete ]; then
+  vk_live="$evidence_dir/vk-watch-$vk_run.live"
+  vk_live_status=0
+  timeout 30s gh pr view "$pr_url" --json headRefOid,baseRefOid \
+    >"$vk_live.json" 2>"$vk_live.err" || vk_live_status=$?
+  vk_live_head=$(jq -r '.headRefOid // empty' "$vk_live.json" 2>/dev/null || true)
+  vk_live_base=$(jq -r '.baseRefOid // empty' "$vk_live.json" 2>/dev/null || true)
+  if [ "$vk_live_status" -ne 0 ] || [ -z "$vk_live_head" ] || [ -z "$vk_live_base" ]; then
+    vk_outcome=pass-incomplete
+  elif [ "$vk_live_head" != "$head_sha" ] || [ "$vk_live_base" != "$base_sha" ]; then
+    vk_outcome=superseded
+  fi
+fi
 printf 'vk_outcome=%s vk_status=%s vk_run=%s\n' "$vk_outcome" "$vk_status" "$vk_run"
 ```
 
@@ -149,12 +181,14 @@ accept; `pass-incomplete` means read the live check set; `failed` is a verdict
 whose failure logs are captured; `fallback` means use the Event Streams or
 bounded polling paths, which stay with the agent; `usage` means correct the
 invocation once; `superseded`, `timeout`, `interrupted` and `unexpected` are
-reported. Two outcomes come from the deadline, not from `vk`: `no-budget` means
+reported. Two outcomes come from the inputs, not from `vk`: `no-budget` means
 no time was left to start the watch or its rerun, so the CI evidence is
-incomplete, report it as such and start no watch; `bad-deadline` means
-`vk_deadline` was missing or not a number of Unix seconds, and no watch ran;
-correct it once. Only a timeout may be followed by a new watch, as described
-below.
+incomplete, report it as such and start no watch; `bad-input` means
+`vk_deadline` (Unix seconds) or `base_sha` was missing or malformed, the
+message names it, and no watch ran; correct it once. A `superseded` that
+follows exit 0 (`vk_status=0`) is the live head or base check: the pass belongs
+to an earlier candidate, so reassess the new one. Only a timeout may be
+followed by a new watch, as described below.
 
 Pass the deadline of the assignment's observation budget as `vk_deadline` and
 run the block as published: it sets `--timeout` from the time left, never above
