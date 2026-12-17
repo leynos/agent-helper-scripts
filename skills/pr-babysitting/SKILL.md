@@ -79,6 +79,13 @@ that whole span: each bounded wait or poll that expires is a checkpoint that
 starts the next one, not a reason to stop. Report a pending state only when an
 assignment deadline actually arrives.
 
+When the session runs under Lody, a registered Lody automation wait carries the
+observation budget instead of the turn. Prefer one for any CI, review, queue or
+assessment wait that may outlast a bounded foreground call: register it as
+[waiting through Lody automation](references/lody-automation-waits.md)
+describes, record its ID in the ledger, and end the turn. The wake resumes the
+same assignment, which continues towards equilibrium or impasse.
+
 A PR is at **equilibrium** when all of the following hold for its current
 base/head, and nothing actionable remains except a merge that is not authorized:
 
@@ -305,6 +312,14 @@ local gates nor a new CodeRabbit review; report those activities as
 `not-requested`. Refresh the assignment after publication, a push, rebase,
 retargeting, or readiness. Monitor required post-merge jobs separately against
 the landed commit.
+
+When Lody automation is available, prefer a Lody wait for CI that is still
+running. The scrutineer reports pending checks with a ready-to-register wait
+instead of polling past its foreground bound; register it with the
+required-checks template in
+[waiting through Lody automation](references/lody-automation-waits.md#required-ci-checks-are-terminal),
+end the turn, and on the wake re-dispatch the scrutineer to collect logs and
+reconcile the full check set for the current head.
 
 Inspect the complete current check set, including non-required checks and
 non-Actions providers. Map synthetic PR-merge checks to the relevant base/head;
@@ -844,6 +859,10 @@ Monitoring exists only while an agent or an explicitly configured scheduler is
 actually running. Never claim unscheduled background supervision. Missing
 credentials, tools, review coverage, or mutation authority require a blocked
 handoff, not a substitute identity, fabricated pass, or silent policy bypass.
+
+A Lody automation wait is such an explicitly configured scheduler, but only
+once registration has returned its wait ID. Report it by that ID, key and
+condition; a wait that was proposed but never registered is not monitoring.
 
 ## Reference and rehearsal
 

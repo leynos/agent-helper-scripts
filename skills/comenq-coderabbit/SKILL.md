@@ -92,6 +92,18 @@ Confirm its arguments with `comenq await --help` and await the recorded queue
 ID. Comment posting does not mean CodeRabbit has completed the review; continue
 observing the review on the intended candidate after the comment is posted.
 
+When the session runs under Lody, prefer a Lody automation wait to a long
+`comenq await`, because a queued request can sit for longer than one turn.
+Register the comenq template in
+[waiting through Lody automation](../pr-babysitting/references/lody-automation-waits.md#a-queued-comenq-request-has-left-the-queue),
+then end the turn. Use `comenq isdone QUEUE_ID` in the predicate when
+`comenq isdone --help` succeeds: it exits `0` once the request has left the
+queue and prints how it ended, `1` while it is queued, and `2` when it cannot
+tell. Older releases fall back to an exact identifier match in `comenq list`.
+Lody runs the predicate without `XDG_RUNTIME_DIR`, so pass the daemon socket
+with `--socket`. On the wake, confirm the outcome, then wait for the review
+itself with the formal-review template.
+
 For remote invocation, preserve the comment body as one remote argument. Use
 the configured host in place of the placeholder:
 
@@ -119,7 +131,8 @@ cooldowns unchanged.
 Use live queue ETA and service activity rather than fixed cooldown assumptions
 or minute-by-minute polling. Priority changes require the queue owner's policy
 and a recorded blocking dependency. A pending handoff must say it is pending;
-it is not a completed review or a promise of an unscheduled background check.
+it is not a completed review or a promise of an unscheduled background check. A
+registered Lody wait is a scheduled check: name its wait ID in the handoff.
 
 ## CI wait transport
 

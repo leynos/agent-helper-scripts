@@ -1278,6 +1278,15 @@ pending; API failures are observation errors, not proof of silence. See the
 [response-wait procedure](../skills/pr-babysitting/references/awaiting-coderabbit.md)
 for read commands, edit detection, rate-limit handling, and resumable evidence.
 
+When the session runs under Lody, long waits move to Lody automation. Instead
+of polling CI, the formal review, a queued `comenq` request or an assessment
+reply in the foreground, the supervisor registers a Lody wait with a JavaScript
+predicate and ends its turn; Lody re-checks the predicate on the host and
+resumes the session when it holds. The scrutineer, which cannot register waits
+itself, returns a ready-to-register wait after its first foreground round. See
+[waiting through Lody automation](../skills/pr-babysitting/references/lody-automation-waits.md)
+for detection, the predicate rules and templates for each wait.
+
 The supervisor keeps a candidate-bound record of CI, review coverage, findings,
 pushed repairs, and replies. A scrutineer observes CI; non-obvious failures
 receive the skill's systemic-investigation prompt. Audit remediation and

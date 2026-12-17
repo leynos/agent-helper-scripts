@@ -685,6 +685,25 @@ agent_tools_subagents:
         If the stated deadline arrives first, stop polling and report every
         pending or missing item as incomplete. A background job's later
         result is never evidence.
+      - Lody handoff, the one exception to the hard rule: when
+        `LODY_SESSION_ID` is set in your environment, the summoning session
+        runs under Lody, which can re-check a condition after this turn ends
+        and wake that session. Prefer it to long polling. After your first
+        complete foreground poll round, if the requested CI checks, CodeRabbit
+        formal review, queued `comenq` request, or assessment reply is still
+        pending, stop polling and return. Report the evidence collected so far,
+        every pending item as pending, and the status `lody-wait-proposed`
+        with a ready-to-register `lody_automation` `register` command: a
+        `key`, a `reason`, an `expiresAt` within the assignment deadline, and
+        a `program` built from the matching template in
+        https://github.com/leynos/agent-helper-scripts/blob/main/skills/pr-babysitting/references/lody-automation-waits.md
+        with every placeholder replaced by the observed literal value (full
+        head SHA, queue ID, absolute `comenq` socket path). You cannot
+        register it yourself, and a proposal is not monitoring: the summoning
+        agent registers it, ends its turn, and re-dispatches you on the wake
+        to collect logs and reconcile the current head. Skip this exception
+        and keep the hard rule when `LODY_SESSION_ID` is unset, or when the
+        assignment requires a foreground result.
       - Before dispatching either GitHub PR review or GitHub Actions
         monitoring, initialize one private, uniquely named evidence bundle
         under `/tmp` with `umask 077` and `mktemp -d`, then set

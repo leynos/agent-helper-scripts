@@ -435,6 +435,33 @@ def test_scrutineer_monitoring_rule_is_global_and_foreground_only() -> None:
         )
 
 
+def test_scrutineer_hands_long_waits_to_lody_only_under_lody() -> None:
+    """Under Lody, a pending wait becomes a proposal the supervisor registers.
+
+    The exception must stay narrow: it applies only when Lody is detected,
+    returns the pending items as pending, and never lets the scrutineer claim
+    that an unregistered proposal is monitoring.
+    """
+    instructions = _normalized(_scrutineer_instructions())
+
+    for required in (
+        "the one exception to the hard rule",
+        "`LODY_SESSION_ID` is set in your environment",
+        "After your first complete foreground poll round",
+        "every pending item as pending",
+        "`lody-wait-proposed`",
+        "skills/pr-babysitting/references/lody-automation-waits.md",
+        "You cannot register it yourself, and a proposal is not monitoring",
+        "keep the hard rule when `LODY_SESSION_ID` is unset",
+    ):
+        assert required in instructions, (
+            f"Scrutineer's Lody handoff must retain {required!r}"
+        )
+    assert instructions.index("Hard rule for all monitoring") < instructions.index(
+        "the one exception to the hard rule"
+    ), "The Lody handoff must follow the hard rule it qualifies"
+
+
 def test_scrutineer_initializes_bundle_before_either_monitoring_flow() -> None:
     """Review-only monitoring must have a private evidence bundle to use."""
     instructions = _normalized(_scrutineer_instructions())
