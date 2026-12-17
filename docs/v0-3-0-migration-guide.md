@@ -656,3 +656,16 @@ changes take effect together. The procedures live in the
   earlier verdict read `NOTHING WAS VERIFIED`, and record that verdict as
   unchecked.
 - Replace `weave unsetup` with `weave setup --off` in local notes and scripts.
+
+## The vidai-mock skill targets VidaiMock 0.5.0
+
+The [`vidai-mock`](../skills/vidai-mock/SKILL.md) skill previously targeted
+VidaiMock 0.3.1. It now targets 0.5.0 and documents scripted scenario playback
+and request recording with `--seen`, which need 0.5.0.
+
+### Migrating
+
+- Run `install-skills` to refresh the deployed skill.
+- Install VidaiMock 0.5.0, for example with
+  `cargo install vidaimock --version 0.5.0`, before using scenario playback or
+  `--seen`. `get-ai-tooling` still downloads v0.1.2.

@@ -5,7 +5,7 @@ description: >-
   including streaming, tools, and faults.
 ---
 
-# VidaiMock Skill
+# VidaiMock skill
 
 Target version: `vidaimock` 0.5.0. Every command and response shape below was
 checked against that release.
@@ -15,7 +15,7 @@ no API key, no network access, and no fixtures: bundled providers and Tera
 templates are embedded in the binary, so every endpoint works the moment it
 starts.
 
-## When To Use This Skill
+## When to use this skill
 
 Use this skill when you need a local, offline mock server that behaves like
 real LLM providers and supports:
@@ -32,7 +32,7 @@ real LLM providers and supports:
 - Agent framework runs (Google ADK, LangGraph, LangChain) in CI with zero
   live-provider spend.
 
-## Level 1: Critical Path (Start Here)
+## Level 1: Critical path (start here)
 
 Follow this path before adding advanced behaviour.
 
@@ -97,9 +97,9 @@ Follow this path before adding advanced behaviour.
      }'
    ```
 
-## Level 2: Daily Development Workflow
+## Level 2: Daily development workflow
 
-### Run Modes
+### Run modes
 
 `--mode` is recorded and reported by `GET /status`, but in 0.5.0 it does not
 change delivery, content, timing, or logging:
@@ -120,7 +120,7 @@ is not unpaced, and `realistic` adds no pacing the other modes lack. Setting
 the chaos trickle to `0` does not disable pacing either: `0` is replaced by the
 roughly 20 ms default.
 
-### Configuration Precedence
+### Configuration precedence
 
 Highest priority first:
 
@@ -157,7 +157,7 @@ bodies get 413) and `--seen` (`VIDAIMOCK_SEEN`, `seen`; see
 Check what the process actually resolved with `GET /status`; secrets are
 redacted.
 
-### Workspace Layout
+### Workspace layout
 
 Keep simulation assets close to the app under test. Provider YAML and templates
 usually live in a directory passed with `--config-dir`.
@@ -173,7 +173,7 @@ usually live in a directory passed with `--config-dir`.
       `- custom/
 ```
 
-### Provider Routing Model
+### Provider routing model
 
 A provider is a YAML file under `config/providers/`. It maps a request path to
 a template and controls status, errors, and streaming.
@@ -236,7 +236,7 @@ stream:
   start/chunk/stop templates, each of which may set `template_path`,
   `template_body`, or `event_name`.
 
-### Overriding Bundled Defaults
+### Overriding bundled defaults
 
 Bundled providers and templates are embedded in the binary. `--config-dir`
 overrides them, so drop in only the files you want to change.
@@ -253,7 +253,7 @@ vidaimock --host 127.0.0.1 --config-dir ./my-config --isolated
 Use isolated mode for CI rigs, security review, and any surface that requires
 an exact declared configuration.
 
-### Template Runtime Model
+### Template runtime model
 
 Every response is a Tera template, which is what makes the mock dynamic rather
 than a fixture. Templates receive:
@@ -292,7 +292,7 @@ Tera is unreliable at indexing into arrays of mixed-type objects. For
 history-spanning logic such as detecting a tool result, call
 `has_tool_result()` rather than hand-rolling `json.messages | …` array walks.
 
-### Built-in Paths
+### Built-in paths
 
 | Path                 | Purpose                                   |
 | -------------------- | ----------------------------------------- |
@@ -302,9 +302,9 @@ history-spanning logic such as detecting a tool result, call
 | `POST /error/{code}` | Provider-agnostic error simulator         |
 | `GET /seen`          | Recorded requests, only with `--seen`     |
 
-## Level 3: Scenario Playbooks
+## Level 3: Scenario playbooks
 
-### Streaming Physics
+### Streaming physics
 
 Streaming requests (`"stream": true`) are delivered with provider-native
 framing, not a chunked static download. Design templates around lifecycle
@@ -331,7 +331,7 @@ stream mid-generation. A chaos-triggered error on a streaming request returns a
 non-streaming HTTP error with a JSON body, matching what real providers do when
 their upstream fails.
 
-### Usage And Output Length
+### Usage and output length
 
 Two headers make token accounting deterministic, in each provider's own usage
 shape:
@@ -348,7 +348,7 @@ shape:
 Use them for cost-accounting, budget, and truncation tests instead of asserting
 on random counts.
 
-### Tool And Function Calling
+### Tool and function calling
 
 The mock reads the caller's declared tools and echoes the requested name.
 
@@ -387,13 +387,13 @@ This is what lets an ADK, LangGraph, or LangChain agent loop run to completion
 against the mock. Keep at least one golden-path and one malformed-path test:
 this is where most parser and integration regressions appear.
 
-### JSON/Structured Output
+### JSON/structured output
 
 Send `response_format` and the response content is valid JSON on success paths.
 Return intentionally invalid JSON on negative paths to exercise both your
 strict parser and your fallback handling.
 
-### Chaos Injection For Resilience
+### Chaos injection for resilience
 
 Every injected failure returns a provider-shaped error envelope, so SDK error
 parsers and retry/fallback logic engage as they would against the real API. All
@@ -446,7 +446,7 @@ Prefer request-level chaos controls in tests: failures stay explicit and
 reproducible. Reserve `[chaos]` in `mock-server.toml` for ambient resilience
 runs.
 
-### Scripted Scenario Playback
+### Scripted scenario playback
 
 Chaos headers fail a whole request. Scenario playback replays an exact
 response, event by event, which is what proxy, retry, and stream-resume tests
@@ -478,17 +478,19 @@ Files in `scenarios/<dir>/` are Tera templates named after the id:
 | `<id>.status`              | Optional status code; the default is 200    |
 
 Events in a `.sse` file are separated by blank lines. Directive lines start with
-`:vidai-` and are stripped before sending; any other line, including a plain
-`: heartbeat` comment, is sent as written.
+`:vidai-` and are stripped before sending. Every other line, including a plain
+`: heartbeat` comment, is trimmed and then sent, so leading and trailing
+whitespace (for example trailing spaces in a `data:` value) is not preserved.
+Do not write tests that depend on those bytes.
 
-| Directive                      | HTTP effect                                  |
-| ------------------------------ | -------------------------------------------- |
-| `:vidai-delay <ms>`            | Wait before sending this event               |
-| `:vidai-split`                 | End the current write here, so a read splits |
-| `:vidai-cut`                   | Drop the connection without ending the body  |
-| `:vidai-hang`                  | Stop sending, but keep the connection open   |
-| `:vidai-close [code] [reason]` | End the stream cleanly                       |
-| `:vidai-ping`                  | WebSocket only; ignored over HTTP            |
+| Directive                      | HTTP effect                                 |
+| ------------------------------ | ------------------------------------------- |
+| `:vidai-delay <ms>`            | Wait before sending this event              |
+| `:vidai-split`                 | End the current server write here           |
+| `:vidai-cut`                   | Drop the connection without ending the body |
+| `:vidai-hang`                  | Stop sending, but keep the connection open  |
+| `:vidai-close [code] [reason]` | End the stream cleanly                      |
+| `:vidai-ping`                  | WebSocket only; ignored over HTTP           |
 
 ```text
 event: message_start
@@ -509,6 +511,10 @@ Behaviour to design around, checked against 0.5.0:
 
 - `:vidai-split` breaks only between lines. Each line is written whole, so a
   split cannot fall inside a `data:` line.
+- `:vidai-split` ends a server write; it does not control what the client
+  reads. TCP does not preserve write boundaries, so adjacent writes can arrive
+  in one read unless a `:vidai-delay` spaces them. Assert on the bytes the
+  client actually reads, not on an expected split.
 - Put `:vidai-cut` in its own block with a short `:vidai-delay`. A cut
   straight after an event can discard that event's writes before they reach the
   socket.
@@ -528,7 +534,7 @@ Behaviour to design around, checked against 0.5.0:
   header the proxy adds per attempt; Envoy's `include_request_attempt_count`
   adds `x-envoy-attempt-count`.
 
-### Request Validation
+### Request validation
 
 Bundled providers enforce known-required fields, so the mock can fail the way
 the real API fails. Anthropic `/v1/messages` without `max_tokens` returns HTTP
@@ -541,7 +547,7 @@ curl http://localhost:8100/v1/messages \
 # -> HTTP 400 {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: Field required"}}
 ```
 
-### RAG And Citation Validation
+### RAG and citation validation
 
 Use template variants to test:
 
@@ -553,7 +559,7 @@ Use template variants to test:
 Create separate endpoints or provider matchers for trusted and adversarial RAG
 scenarios so each case stays independently addressable.
 
-## Observability And Diagnostics
+## Observability and diagnostics
 
 ### Metrics
 
@@ -564,7 +570,7 @@ GET http://localhost:8100/metrics
 Track request volume by route and status, and request latency. Metrics are
 available whenever the metrics endpoint is enabled.
 
-### Asserting What The Mock Received
+### Asserting what the mock received
 
 `--seen` (`VIDAIMOCK_SEEN=true`, TOML `seen = true`) records every request and
 WebSocket message, and lists them oldest first at `GET /seen`. It is off by
@@ -578,12 +584,17 @@ curl -s 'localhost:8100/seen?kind=http'   # or kind=websocket
 ```
 
 Each entry has `seq`, `kind`, `socket`, `method`, `path`, `query`, `headers`,
-`message` (the parsed body), and `truncated`. Credential headers and key-like
-query values are stored as `[redacted]`. The latest 1,000 entries are kept,
-with each body capped at 1 MiB. `/health`, `/status`, `/metrics`, and `/seen`
-are not recorded, but every other request is, so clear the list after a
-readiness probe that calls a provider route. While recording, request bodies
-are read in full before handling; responses still stream.
+`message` (the parsed body), and `truncated`. Only these headers are stored as
+`[redacted]`: `authorization`, `proxy-authorization`, `x-api-key`, `api-key`,
+`x-goog-api-key`, `cookie`, `set-cookie`, and `x-amz-security-token`. Only
+these query parameters are redacted: `key`, `api_key`, `api-key`,
+`access_token`, and `token`. Other query values, such as `client_secret`, and
+request bodies are stored as sent, so do not record requests that carry other
+secrets. The latest 1,000 entries are kept, with each body capped at 1 MiB.
+`/health`, `/status`, `/metrics`, and `/seen` are not recorded, but every other
+request is, so clear the list after a readiness probe that calls a provider
+route. While recording, request bodies are read in full before handling;
+responses still stream.
 
 Use it to count a proxy's retries, or to check the model, headers, and fallback
 order a gateway sent upstream. The Rust library offers the same record through
@@ -636,7 +647,7 @@ Bedrock `/invoke` returns the Anthropic Messages body, and
 sends Converse events. `stream.aws_payload` (`bytes` or `json`) picks the
 event-stream payload encoding.
 
-## Running It
+## Running it
 
 - **Docker**:
   `docker run --rm -p 127.0.0.1:8100:8100 ghcr.io/vidaiuk/vidaimock:0.5.0`, or
@@ -648,12 +659,14 @@ event-stream payload encoding.
   `./vidaimock --host 127.0.0.1`. Archives bundle `config/` and `examples/`.
 - **Rust library**: add `vidaimock = "0.5"` as a dev-dependency and start a
   server in-process on an ephemeral port with
-  `MockServer::builder().bind("127.0.0.1:0").start()`, which avoids port
-  juggling and teardown in parallel tests.
+  `let server = MockServer::builder().bind("127.0.0.1:0").start().await?;`,
+  which avoids port juggling and teardown in parallel tests. `start()` is
+  async, so await it, and keep `server` bound for the test's lifetime, because
+  dropping it stops the server.
 - **Cargo**: `cargo install vidaimock --locked` installs the binary alone; pass
   `--config-dir` for any provider or scenario files.
 
-## Agent Operating Checklist
+## Agent operating checklist
 
 1. Start with a no-chaos baseline request and assert schema compatibility.
 2. Enable streaming and validate chunk assembly and framing.
