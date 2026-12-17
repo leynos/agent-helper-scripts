@@ -6,7 +6,7 @@ under ``Prefer `vk watch```. These tests extract that block and execute it, with
 command changes what is tested. The stub records each call's arguments and
 replays a scripted stdout, stderr and exit status.
 
-The block's last line reports ``vk_outcome``, ``vk_status`` and ``vk_runs``;
+The block's last line reports ``vk_outcome``, ``vk_status`` and ``vk_run``;
 choosing between Event Streams and polling stays with the agent. Negative
 controls remove the retry and the ``|| vk_status=$?`` capture from the block
 and require the matching assertion to fail, so neither feature can quietly
@@ -93,14 +93,24 @@ def result_doc(**fields: object) -> str:
     return json.dumps({"kind": "vk.watch.result", "verdict": "satisfied", **fields})
 
 
-def run_block(block: str, steps: list[Step], tmp_path: Path) -> Result:
-    """Execute ``block`` under ``bash -e`` with the stub ``vk`` on ``PATH``."""
+def run_block(
+    block: str,
+    steps: list[Step],
+    tmp_path: Path,
+    earlier: dict[str, str] | None = None,
+) -> Result:
+    """Execute ``block`` under ``bash -e`` with the stub ``vk`` on ``PATH``.
+
+    ``earlier`` names evidence files that a previous run of the block left.
+    """
     stub_dir = tmp_path / "stub"
     bin_dir = tmp_path / "bin"
     evidence = tmp_path / "evidence"
     home = tmp_path / "home"
     for directory in (stub_dir, bin_dir, evidence, home):
         directory.mkdir()
+    for name, content in (earlier or {}).items():
+        (evidence / name).write_text(content, encoding="utf-8")
     vk = bin_dir / "vk"
     vk.write_text(STUB, encoding="utf-8")
     vk.chmod(0o755)
@@ -216,7 +226,7 @@ def test_outcome_status_and_vk_calls(case: str, tmp_path: Path) -> None:
     assert result.outcome.get("vk_outcome") == outcome, f"{case}: wrong outcome"
     assert result.outcome.get("vk_status") == status, f"{case}: wrong final status"
     assert result.calls == calls, f"{case}: wrong vk calls"
-    assert result.outcome.get("vk_runs") == str(len(calls)), f"{case}: wrong run count"
+    assert result.outcome.get("vk_run") == str(len(calls)), f"{case}: wrong run number"
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -289,6 +299,23 @@ def test_a_second_no_required_checks_is_not_retried_again(tmp_path: Path) -> Non
     )
 
 
+def test_running_the_block_again_keeps_the_earlier_evidence(tmp_path: Path) -> None:
+    """A restart after a timeout numbers its files after the earlier ones."""
+    earlier = {
+        "vk-watch-1.json": "",
+        "vk-watch-1.err": diagnostic("timeout", 8),
+        "vk-watch-1.status": "8\n",
+    }
+    steps = [Step(0, result_doc(evidence_complete=True))]
+
+    result = run_block(procedure_block(), steps, tmp_path, earlier)
+
+    kept = {name: result.files[name] for name in earlier}
+    assert kept == earlier, "a restart must not overwrite the earlier evidence"
+    assert result.files["vk-watch-2.status"].strip() == "0", "the restart is number 2"
+    assert result.outcome.get("vk_run") == "2", "the report must name the restart"
+
+
 def test_host_configuration_failure_creates_no_credentials(tmp_path: Path) -> None:
     """Exit 2 with ``host_config_missing`` writes nothing under the home."""
     steps, _, _, _ = CASES["host configuration missing"]
@@ -304,14 +331,14 @@ def test_host_configuration_failure_creates_no_credentials(tmp_path: Path) -> No
 def without_retry(block: str) -> str:
     """Return ``block`` with its ``no_required_checks`` rerun removed."""
     mutated = re.sub(r"^if .*no_required_checks.*?^fi\n", "", block, flags=re.M | re.S)
-    assert mutated != block, "the retry must be recognisable in the block"
+    assert mutated != block, "the retry must be recognizable in the block"
     return mutated
 
 
 def without_errexit_guard(block: str) -> str:
     """Return ``block`` with the ``|| vk_status=$?`` capture removed."""
     mutated = block.replace("|| vk_status=$?", "")
-    assert mutated != block, "the errexit guard must be recognisable in the block"
+    assert mutated != block, "the errexit guard must be recognizable in the block"
     return mutated
 
 

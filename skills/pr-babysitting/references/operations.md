@@ -74,10 +74,15 @@ Set `head_sha` (the full 40-character head SHA), `pr_url` and `evidence_dir`,
 then run this block. It keeps stdout, stderr and the exit status of every
 invocation in `evidence_dir`, works under `set -e`, reruns once without
 `--required` when the base requires no checks, and ends by printing
-`vk_outcome`, `vk_status` and `vk_runs`. It needs `jq`.
+`vk_outcome`, `vk_status` and `vk_run`, the number in the last invocation's
+file names. Running the block again continues the numbering, so a restart keeps
+the earlier evidence. It needs `jq`.
 
 ```bash
 vk_run=0
+while [ -e "$evidence_dir/vk-watch-$((vk_run + 1)).err" ]; do
+  vk_run=$((vk_run + 1))
+done
 vk_watch() {
   vk_run=$((vk_run + 1))
   vk_prefix="$evidence_dir/vk-watch-$vk_run"
@@ -106,7 +111,7 @@ case $vk_status in
   130) vk_outcome=interrupted ;;
   *) vk_outcome=unexpected ;;
 esac
-printf 'vk_outcome=%s vk_status=%s vk_runs=%s\n' "$vk_outcome" "$vk_status" "$vk_run"
+printf 'vk_outcome=%s vk_status=%s vk_run=%s\n' "$vk_outcome" "$vk_status" "$vk_run"
 ```
 
 Act on `vk_outcome` as the exit-code list below states: `pass` is a verdict to
@@ -114,14 +119,15 @@ accept; `pass-incomplete` means read the live check set; `failed` is a verdict
 whose failure logs are captured; `fallback` means use the Event Streams or
 bounded polling paths, which stay with the agent; `usage` means correct the
 invocation once; `superseded`, `timeout`, `interrupted` and `unexpected` are
-reported, not retried. Set `--timeout` in the block to the observation budget
-(the maximum is 24 hours), and never wrap it in a shorter `timeout`. Run it as
-one foreground call that stays open until the command exits, or as a background
-task when the runtime reports the task's completion; an agent restricted to
-foreground work, such as the scrutineer, uses the first. A runtime that can do
-neither for that long sets a shorter `--timeout` and starts a new watch after
-exit 8 while budget remains. Stop a watch only through the task or process ID
-started for this wait; never kill by pattern.
+reported. Only a timeout may be followed by a new watch, as described below. Set
+`--timeout` in the block to the observation budget (the maximum is 24 hours),
+and never wrap it in a shorter `timeout`. Run it as one foreground call that
+stays open until the command exits, or as a background task when the runtime
+reports the task's completion; an agent restricted to foreground work, such as
+the scrutineer, uses the first. A runtime that can do neither for that long
+sets a shorter `--timeout` and starts a new watch after exit 8 while budget
+remains. Stop a watch only through the task or process ID started for this
+wait; never kill by pattern.
 
 `vk` authenticates only as a GitHub App installation, so its reads spend the
 App's request allowance, not the caller's REST quota. `--required` decides on
