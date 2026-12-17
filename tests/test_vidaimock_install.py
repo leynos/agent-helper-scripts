@@ -13,7 +13,9 @@ from collections.abc import Iterator
 import hashlib
 import importlib
 import io
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import types
@@ -185,3 +187,28 @@ def test_a_manifest_with_an_unknown_key_is_refused(
 
     with pytest.raises(vm.VidaiMockError, match="unknown keys"):
         vm.load_pin(manifest)
+
+
+def test_the_suite_fails_rather_than_skips_without_the_pinned_binary(tmp_path: Path) -> None:
+    """With nothing installed, the gate's suite errors naming ``make vidaimock``.
+
+    This runs the suite in a child pytest whose install directory is empty. A
+    skip would exit zero with a summary of skips; the contract is a non-zero
+    exit, every test in error, and the repair instruction in the output.
+    """
+    environment = {**os.environ, "VIDAI_MOCK_HOME": str(tmp_path / "empty")}
+    completed = subprocess.run(  # noqa: S603 - runs this repository's own suite.
+        [sys.executable, "-m", "pytest", "tests/vidai_mock", "-p", "no:cacheprovider", "-q"],
+        cwd=REPOSITORY_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "Run `make vidaimock`" in output
+    assert "passed" not in output
+    assert "skipped" not in output

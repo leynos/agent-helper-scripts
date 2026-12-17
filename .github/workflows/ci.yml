@@ -76,6 +76,14 @@ jobs:
       - name: Install the pinned FizzBee release
         run: make fizzbee
 
+      # `make vidai-mock-check` runs the vidai-mock skill's behavioural suite
+      # against a pinned VidaiMock release and does not fetch it. Like the
+      # FizzBee step, this is the only networked step of its gate: the
+      # installer verifies the archive and the unpacked binary against the
+      # digests in tests/vidai_mock/pin.toml.
+      - name: Install the pinned VidaiMock release
+        run: make vidaimock
+
       # Record the resolved toolchain so a failure can be attributed to the
       # version the gate actually used.
       - name: Record Rust toolchain

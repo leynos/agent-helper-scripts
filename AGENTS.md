@@ -17,6 +17,7 @@ make markdownlint
 make lint
 make typecheck
 make model-check
+make vidai-mock-check
 make test
 make spelling
 ```
@@ -46,6 +47,15 @@ a target, and asserts the rest of the wiring. Add a new Python directory to
 `make nixie` validates Mermaid diagrams and is not part of `make ci`: it needs
 a renderer the CI runner does not provide. Run it alongside the sequence above
 when a change touches a diagram.
+
+`make vidai-mock-check` runs the behavioural suite for the `vidai-mock` skill
+(`tests/vidai_mock`) against a pinned VidaiMock release and never downloads it.
+Run `make vidaimock` once to fetch and verify the release; the gate fails,
+never skips, and names that target when the binary is absent or is not the
+pinned bytes. `make test` does not collect the suite, so `make ci` runs it
+exactly once. See
+[the developers' guide](docs/developers-guide.md#vidai-mock-skill-behavioural-suite)
+before retargeting the skill.
 
 <!-- typos-config-builder:agents-md:start -->
 
