@@ -114,17 +114,37 @@ class Outcome:
 
     @property
     def waits(self) -> bool:
-        """Report whether the predicate returned `false` (keep waiting)."""
+        """Report whether the predicate returned `false` (keep waiting).
+
+        Returns
+        -------
+        bool
+            True when nothing was thrown and the result is exactly `False`.
+        """
         return self.threw is None and self.result is False
 
     @property
     def resumes(self) -> bool:
-        """Report whether the predicate returned a resume object."""
+        """Report whether the predicate returned a resume object.
+
+        Returns
+        -------
+        bool
+            True when nothing was thrown and the result is an object, which
+            carries `resumeText` and optionally `payload`.
+        """
         return self.threw is None and isinstance(self.result, dict)
 
     @property
     def text(self) -> str:
-        """Return the resume text, or an empty string when not resuming."""
+        """Return the resume text, or an empty string when not resuming.
+
+        Returns
+        -------
+        str
+            The result's `resumeText`, or `""` when the predicate waited or
+            threw.
+        """
         return self.result["resumeText"] if self.resumes else ""
 
 
@@ -154,20 +174,75 @@ def run_cases(cases: list[tuple[str, dict[str, Any]]]) -> list[Outcome]:
 
 
 def run(program: str, scenario: dict[str, Any]) -> Outcome:
-    """Evaluate one predicate against one scenario."""
+    """Evaluate one predicate against one scenario.
+
+    Parameters
+    ----------
+    program : str
+        Rendered predicate program, as returned by `render`.
+    scenario : dict[str, Any]
+        Scripted responses for the commands the program may issue; see
+        `tests/lody_wait_harness.js` for the accepted keys.
+
+    Returns
+    -------
+    Outcome
+        The predicate's return value or thrown error, and its recorded calls.
+    """
     return run_cases([(program, scenario)])[0]
 
 
 def reply(code: int, stdout: str = "", stderr: str = "") -> dict[str, Any]:
-    """Build a scripted command response."""
+    """Build a scripted command response.
+
+    Parameters
+    ----------
+    code : int
+        Exit code the command reports.
+    stdout : str
+        Standard output the command prints.
+    stderr : str
+        Standard error the command prints.
+
+    Returns
+    -------
+    dict[str, Any]
+        A response with `exitCode`, `stdout` and `stderr`.
+    """
     return {"exitCode": code, "stdout": stdout, "stderr": stderr}
 
 
 def head_reply(oid: str = HEAD) -> dict[str, Any]:
-    """Build the `gh pr view --json headRefOid` response for a head."""
+    """Build the `gh pr view --json headRefOid` response for a head.
+
+    Parameters
+    ----------
+    oid : str
+        Commit SHA the scripted pull request reports as its head.
+
+    Returns
+    -------
+    dict[str, Any]
+        A successful response whose output is `{"headRefOid": oid}` as JSON.
+    """
     return reply(0, json.dumps({"headRefOid": oid}))
 
 
 def comment(cid: int, updated: str, login: str = "coderabbitai[bot]") -> dict[str, Any]:
-    """Build the slice of an issue comment the assessment filter reads."""
+    """Build the slice of an issue comment the assessment filter reads.
+
+    Parameters
+    ----------
+    cid : int
+        Comment ID.
+    updated : str
+        The comment's `updated_at` revision.
+    login : str
+        Author login; the filter keeps only `coderabbitai[bot]`.
+
+    Returns
+    -------
+    dict[str, Any]
+        An object with `id`, `updated_at` and `user.login`.
+    """
     return {"id": cid, "updated_at": updated, "user": {"login": login}}

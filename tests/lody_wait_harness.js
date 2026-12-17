@@ -1,20 +1,25 @@
-// Run Lody wait predicates against scripted `ctx.exec` doubles.
-//
-// Reads {"cases": [{"program": "...", "scenario": {...}}, ...]} from standard
-// input and writes one outcome per case to standard output as JSON:
-// {"result": <predicate return value>} or {"threw": "<message>"}, plus the
-// recorded `calls`. Each scenario answers the command a template issues:
-//
-//   isdone, list      {exitCode, stdout, stderr}
-//   head              {exitCode, stdout, stderr}
-//   checks            {exitCode, stdout, stderr}
-//   status            {exitCode, stderr, body}   body is the REST status object
-//   comments          {exitCode, stderr, pages}  pages are arrays of comments
-//
-// `status` and `comments` run the template's own `--jq` filter through the real
-// `jq`, once per page for `comments` as `gh api --paginate --jq` does, so the
-// filter is part of what is under test. Any command outside these shapes, a
-// call that is not a single object, or a missing scenario entry throws.
+/**
+ * @file Run Lody wait predicates against scripted `ctx.exec` doubles.
+ *
+ * Usage: `node tests/lody_wait_harness.js < cases.json`
+ *
+ * Input, on standard input: `{"cases": [{"program": "...", "scenario": {...}}]}`.
+ * Output, on standard output, one entry per case as JSON:
+ * `{"result": <predicate return value>, "calls": [...]}` or
+ * `{"threw": "<message>", "calls": [...]}`.
+ *
+ * Each scenario answers the command a template issues:
+ *
+ * - `isdone`, `list`: `{exitCode, stdout, stderr}`
+ * - `head`, `checks`: `{exitCode, stdout, stderr}`
+ * - `status`: `{exitCode, stderr, body}`, where `body` is the REST status object
+ * - `comments`: `{exitCode, stderr, pages}`, where `pages` are arrays of comments
+ *
+ * `status` and `comments` run the template's own `--jq` filter through the real
+ * `jq`, once per page for `comments` as `gh api --paginate --jq` does, so the
+ * filter is part of what is under test. Any command outside these shapes, a
+ * call that is not a single object, or a missing scenario entry throws.
+ */
 'use strict';
 const { execFileSync } = require('node:child_process');
 

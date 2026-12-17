@@ -1563,9 +1563,11 @@ as proof of a clean review.
 The Lody handoff detects Lody from `LODY_SESSION_ID` (or the `lody_automation`
 tool, for an agent that has it). The templates run on the Lody host with a
 limited environment, so they need `gh` logged in under `HOME` without a token,
-and `comenq` with an explicit `--socket`; the `comenq` template calls
-`comenq isdone` when `comenq isdone --help` succeeds and falls back to an exact
-match in `comenq list` otherwise.
+and `comenq` with an explicit `--socket`; the `isdone` predicate does not test
+for support or fall back itself. The agent runs `comenq isdone --help` before
+registering and selects the `isdone` template when it succeeds, or the
+`comenq list` template, which matches the identifier exactly, when it fails; an
+`isdone` predicate registered against a release that lacks the command throws.
 
 Actions monitoring requires an authenticated `gh` CLI and `jq`. For a
 github.com pull request the scrutineer first tries `vk watch`, which is
@@ -1817,13 +1819,13 @@ literals for its placeholders, and runs it under Node through
 assessment-reply predicates, and their thrown errors. The harness runs the
 templates' own `--jq` filters through the real `jq`.
 `tests/test_lody_automation_waits_properties.py` drives the same predicates
-with Hypothesis, one Node process per test. The same module pins the
-wait-counts-only-after-a-wait-ID and Lody preference wording in
+with Hypothesis, one Node process per test. The behavioural module also pins
+the wait-counts-only-after-a-wait-ID and Lody preference wording in
 `skills/comenq-coderabbit/SKILL.md` and the `lody-wait-proposed` and
 `LODY_SESSION_ID` gate in `agents/subagents.yml`;
 `tests/test_subagent_definitions.py` keeps the scrutineer phrase test. These
 tests need `node` and `jq`, and skip at collection when either is missing; CI
-installs Node 22 with `actions/setup-node`. When you change a template, run
+installs Node 22 with `actions/setup-node`. When a template changes, run
 `uv run pytest tests/test_lody_automation_waits.py
 tests/test_lody_automation_waits_properties.py`.
 

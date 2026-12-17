@@ -45,7 +45,22 @@ COMMENTS = st.lists(
 
 @st.composite
 def assessment_cases(draw: st.DrawFn) -> dict[str, Any]:
-    """Draw comments, a page split, an order and a seen map."""
+    """Draw one assessment scenario.
+
+    Parameters
+    ----------
+    draw : st.DrawFn
+        Hypothesis draw function.
+
+    Returns
+    -------
+    dict[str, Any]
+        A case with `pages`, the comments in drawn order split into pages
+        (each comment holds `id`, `updated_at` and `user.login`, authored by
+        the bot or a human), and `seen`, a map from comment ID string to the
+        revision already processed. About half the comments are seeded in
+        `seen`, some with a revision that differs from the comment's own.
+    """
     comments = draw(COMMENTS)
     comments = draw(st.permutations(comments)) if comments else []
     seen = {
@@ -66,7 +81,21 @@ def assessment_cases(draw: st.DrawFn) -> dict[str, Any]:
 
 
 def unseen(page: list[dict[str, Any]], seen: dict[str, str]) -> list[dict[str, Any]]:
-    """Return the page's bot comments whose revision is not in `seen`."""
+    """Select the comments the assessment filter treats as new.
+
+    Parameters
+    ----------
+    page : list[dict[str, Any]]
+        One page of comment objects.
+    seen : dict[str, str]
+        Comment ID string to the revision already processed.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        The page's bot comments whose `updated_at` differs from the entry in
+        `seen`, or that have none.
+    """
     return [
         c
         for c in page
@@ -90,23 +119,28 @@ def test_assessment_reports_only_unseen_bot_revisions_once_per_page(
         ]
     )
     for case, out in zip(drawn, outcomes):
-        assert out.threw is None
+        assert out.threw is None, f"the predicate threw: {out.threw}"
         candidates = [unseen(page, case["seen"]) for page in case["pages"]]
         if not any(candidates):
-            assert out.waits
+            assert out.waits, f"no unseen bot revision, yet got {out} for {case}"
             continue
         reported = out.result["payload"]["revisions"]
         keys = [(r["id"], r["updated_at"]) for r in reported]
-        assert len(keys) == len(set(keys)), "a revision was reported twice"
+        assert len(keys) == len(set(keys)), f"a revision was reported twice: {keys}"
         # One report per page holding an unseen revision, and it is one of them.
-        assert len(reported) == sum(1 for page in candidates if page)
+        pages_with_unseen = sum(1 for page in candidates if page)
+        assert len(reported) == pages_with_unseen, (
+            f"expected {pages_with_unseen} reports, got {reported} for {case}"
+        )
         for page in candidates:
             if page:
                 assert any(
                     (c["id"], c["updated_at"]) in keys for c in page
                 ), "a page with an unseen revision went unreported"
         for cid, rev in keys:
-            assert case["seen"].get(str(cid)) != rev, "a seen revision was reported"
+            assert case["seen"].get(str(cid)) != rev, (
+                f"seen revision {cid}@{rev} was reported for {case}"
+            )
 
 
 @settings(max_examples=40, deadline=None)
@@ -126,11 +160,12 @@ def test_assessment_sole_unseen_revision_on_its_page_is_always_found(
         )
     for (cid, was, now), out in zip(drawn, run_cases(cases)):
         if was == now:
-            assert out.waits
+            assert out.waits, f"unchanged revision {cid}@{now} must wait, got {out}"
         else:
+            assert out.resumes, f"{cid} changed {was}->{now} must resume, got {out}"
             assert out.result["payload"]["revisions"] == [
                 {"id": cid, "updated_at": now}
-            ]
+            ], f"expected {cid}@{now} to be reported again, got {out.result}"
 
 
 BUCKETS = st.sampled_from(["pass", "fail", "pending", "skipping", "cancel"])
@@ -142,7 +177,20 @@ CHECKS = st.lists(
 
 
 def gh_exit_code(buckets: set[str]) -> int:
-    """Return `gh pr checks`'s exit code for a set of buckets."""
+    """Classify a set of check buckets as `gh pr checks` does.
+
+    Parameters
+    ----------
+    buckets : set[str]
+        The distinct buckets present: `pass`, `fail`, `pending`, `skipping`
+        or `cancel`.
+
+    Returns
+    -------
+    int
+        8 when any check is pending; otherwise 1 when any bucket is neither
+        `pass` nor `skipping`; otherwise 0.
+    """
     if "pending" in buckets:
         return 8
     return 1 if buckets - {"pass", "skipping"} else 0
@@ -170,14 +218,20 @@ def test_ci_waits_only_while_a_check_is_missing_or_pending(
             )
         )
     for (checks, moved), out in zip(drawn, run_cases(cases)):
-        assert out.threw is None
+        assert out.threw is None, f"the predicate threw: {out.threw}"
         if moved:
             # A changed headRefOid always supersedes, whatever the checks say.
-            assert out.resumes and "superseded" in out.text
-            assert not any(call[:3] == ["gh", "pr", "checks"] for call in out.calls)
+            assert out.resumes and "superseded" in out.text, (
+                f"a moved head must resume as superseded, got {out}"
+            )
+            assert not any(call[:3] == ["gh", "pr", "checks"] for call in out.calls), (
+                f"checks were read after a head change: {out.calls}"
+            )
         elif not checks or any(b == "pending" for _, b in checks):
-            assert out.waits
+            assert out.waits, f"missing or pending checks {checks} must wait, got {out}"
         else:
             failed = [n for n, b in checks if b not in ("pass", "skipping")]
-            assert out.resumes
-            assert out.result["payload"] == {"failed": failed}
+            assert out.resumes, f"terminal checks {checks} must resume, got {out}"
+            assert out.result["payload"] == {"failed": failed}, (
+                f"expected failed={failed} for {checks}, got {out.result['payload']}"
+            )
