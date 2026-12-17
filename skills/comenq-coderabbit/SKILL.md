@@ -126,8 +126,8 @@ it is not a completed review or a promise of an unscheduled background check.
 For hosted pull-request CI, use the
 [PR CI wait](https://github.com/leynos/agent-helper-scripts/blob/main/skills/pr-babysitting/references/operations.md#wait-for-pr-ci)
 procedure. It prefers
-[`vk watch`](https://github.com/leynos/agent-helper-scripts/blob/main/skills/pr-babysitting/references/operations.md#prefer-vk-watch)
-when it is installed and set up, then GitHub Event Streams for an eligible
+[`vk watch`](../pr-babysitting/references/operations.md#prefer-vk-watch) when
+it is installed and set up, then GitHub Event Streams for an eligible
 check-suite wait, and retains bounded polling for standalone Actions runs,
 older CLIs, unavailable preview access, runtimes without live listener output,
 and commit statuses the stream does not carry.

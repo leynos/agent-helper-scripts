@@ -958,13 +958,19 @@ agent_tools_subagents:
         `skills/pr-babysitting/references/operations.md#prefer-vk-watch`; follow
         that section. Run it as one foreground call, in line with the
         foreground-only rule above, with `--timeout` no longer than the
-        remaining observation budget, and send stdout and stderr to separate
-        files in the evidence bundle and keep its status, so its exit code and
-        diagnostic survive:
-        `vk watch ... >"$bundle_dir/vk-watch.json" 2>"$bundle_dir/vk-watch.err"`
-        followed by `vk_status=$?`. On exit 3 or exit 5 (other than
-        `no_required_checks`), continue with the paths below and record the
-        exit code and the diagnostic as the reason. Report a passing result
+        remaining observation budget. Give every invocation, including a
+        retry or a restart, a fresh `vk_run` number, and keep its stdout,
+        stderr and status in separate files in the evidence bundle, so no
+        diagnostic is overwritten and `set -e` cannot end the shell first:
+        set `vk_status=0`, run `vk watch ...` with stdout to
+        `"$bundle_dir/vk-watch-$vk_run.json"` and stderr to
+        `"$bundle_dir/vk-watch-$vk_run.err"` followed by `|| vk_status=$?`,
+        then write the status to `"$bundle_dir/vk-watch-$vk_run.status"`.
+        On exit 5 with `no_required_checks`, run once more without
+        `--required`. On exit 2 with a host configuration code such as
+        `host_config_missing`, exit 3 or exit 5, continue with the paths below
+        and record the exit code and the diagnostic as the reason; never create
+        credentials or configuration. Report a passing result
         as CI evidence only, never as review approval. Standalone Actions runs
         and post-merge or exact-commit jobs that are not on a pull request
         skip this step.

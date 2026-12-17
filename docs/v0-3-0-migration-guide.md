@@ -289,11 +289,16 @@ for the procedure.
 `vk watch` for a github.com pull-request CI wait when it is installed and set
 up. It is optional: nothing changes on a host without it, because the Event
 Streams and bounded polling paths below remain, and the scrutineer falls back
-to them on exit 3 or 5. Test for it with `vk watch --help`, not by `vk`
-version. Set-up is in
+to them on exit 3 or 5, or on exit 2 with a host configuration code such as
+`host_config_missing`; the scrutineer never creates credentials itself. On exit
+5 with `no_required_checks`, it first reruns the watch once without
+`--required`. Test for it with `vk watch --help`, not by `vk` version. Set-up
+is in
 [the vk users' guide](https://github.com/leynos/vk/blob/main/docs/users-guide.md#set-up-the-github-app).
-A passing `--required` watch covers required checks only. Reinstall the agents
-and skills to pick up the change.
+A passing `--required` watch covers required checks only, and exit 0 is a
+verdict unless `evidence_complete` is false or, when present,
+`requirements_complete` is false. Reinstall the agents and skills to pick up
+the change.
 
 ## PR CI waits prefer GitHub Event Streams
 

@@ -1555,7 +1555,12 @@ bundle. The contract, including every exit code, lives once in
 [`operations.md`](../skills/pr-babysitting/references/operations.md#prefer-vk-watch);
 the scrutineer definition, the `pr-babysitting` skill and the
 `comenq-coderabbit` skill refer to it, and `tests/test_vk_watch_ci_wait.py`
-pins that division. Without `vk watch`, or when it exits 3 or 5, the scrutineer
+pins that division. Exit 0 is a verdict unless `evidence_complete` is false or,
+when present, `requirements_complete` is false (it appears only with
+`--required`). On exit 5 with `no_required_checks`, the watch is rerun once
+without `--required` before any fallback. Without `vk watch`, or when it exits
+3 or 5, or exits 2 with a host configuration code such as
+`host_config_missing`, the scrutineer never creates credentials itself and
 prefers GitHub Event Streams for a github.com pull-request check-suite wait when
 `gh` is 2.105.0 or later, Event Streams preview access is enabled for the
 account, and the runtime can run the joined foreground observer loop and read

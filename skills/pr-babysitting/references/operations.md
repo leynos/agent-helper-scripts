@@ -81,7 +81,7 @@ background task when the runtime reports the task's completion; an agent
 restricted to foreground work, such as the scrutineer, uses the first. A
 runtime that can do neither for that long sets a shorter `--timeout` and starts
 a new watch after exit 8 while budget remains. Stop a watch only through the
-task or process ID you started; never kill by pattern.
+task or process ID started for this wait; never kill by pattern.
 
 `vk` authenticates only as a GitHub App installation, so its reads spend the
 App's request allowance, not the caller's REST quota. `--required` decides on
@@ -98,26 +98,33 @@ when GitHub supplies one). Failed checks are listed first, and
 `check_items.truncated` says whether `--limit` cut the list. Every other exit
 writes nothing to stdout and one diagnostic JSON line to stderr, with `class`,
 `code`, `retryable`, `message` and, for exit 8, `last_observation`. Keep stdout
-and stderr in separate files and record the exit status, so a diagnostic is
-evidence and the reason for any fallback.
+and stderr in separate files and record the exit status, with one set of files
+for every invocation, so a retry or a restart never overwrites the diagnostic
+that caused it and each diagnostic stays evidence and the reason for any
+fallback.
 
 - 0 `satisfied`: every selected check finished with success, neutral or
-  skipped. Treat it as a verdict when `evidence_complete` and
-  `requirements_complete` are both true; otherwise read the live check set.
+  skipped. Treat it as a verdict unless `evidence_complete` is false or, when
+  present, `requirements_complete` is false; `requirements_complete` appears
+  only with `--required`, and an absent field is not false. If either is false,
+  read the live check set.
 - 1 `checks_failed`: a verdict. Capture the failure logs of every failed item,
   starting from its `url`. Without `--required`, a `failed_required` of 0 means
   only optional checks failed.
-- 2 `usage`: the invocation or the host configuration is invalid. Do not repeat
-  the same call; correct the invocation once if the message names it, then use
-  the fallbacks.
+- 2 `usage`: the invocation or the host configuration is invalid. With a host
+  configuration code (`host_config_missing`, `host_config_invalid` or
+  `no_config_directory`), the host is not set up for `vk watch`: use the
+  fallbacks at once, record the code, and do not create or edit credentials or
+  configuration. For any other usage error, correct the invocation once if the
+  message names it, then use the fallbacks.
 - 3 `authentication`: the key, the App or the installation cannot read the
   target. Use the fallbacks and record the code.
 - 4 `superseded`: the head moved. Report the earlier evidence as superseded.
   Watch the new head only when asked, with its full SHA as `--expect-head`.
 - 5 `observation_unavailable`: an unsupported capability, an unreadable policy
   or an unclassifiable check. With code `no_required_checks`, the base requires
-  no checks: run once more without `--required` and handle that exit as above.
-  Otherwise use the fallbacks and record the code.
+  no checks: run once more without `--required` and handle that exit as above,
+  before the fallbacks. Otherwise use the fallbacks and record the code.
 - 8 `timeout`: not a verdict. Report the pending items from `last_observation`
   as incomplete.
 - 130 `interrupted`: report it; it is not a verdict.
@@ -129,9 +136,9 @@ checks that readiness still inspects. When those matter, run `vk watch` without
 separately.
 
 Use the Event Streams and bounded polling paths below, in that order, when
-`vk watch` is not available, when it ends with exit 3 or exit 5, and for
-standalone Actions runs and exact-commit or post-merge jobs that are not on a
-pull request.
+`vk watch` is not available, when it ends with exit 3 or exit 5 or with exit 2
+with a host configuration code, and for standalone Actions runs and
+exact-commit or post-merge jobs that are not on a pull request.
 
 ### Prefer the event stream
 
