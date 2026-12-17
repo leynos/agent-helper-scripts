@@ -688,10 +688,13 @@ agent_tools_subagents:
       - Lody handoff, the one exception to the hard rule: when
         `LODY_SESSION_ID` is set in your environment, the summoning session
         runs under Lody, which can re-check a condition after this turn ends
-        and wake that session. Prefer it to long polling. After your first
-        complete foreground poll round, if the requested CI checks, CodeRabbit
-        formal review, queued `comenq` request, or assessment reply is still
-        pending, stop polling and return. Report the evidence collected so far,
+        and wake that session. Prefer it to long polling, but only for a wait
+        with a matching template: a pull request's CI checks, a CodeRabbit
+        formal review, a `comenq` request queued on a local daemon, or an
+        assessment reply. Named Actions runs, post-merge jobs, remote queues
+        and anything else without a template stay under the hard rule. After
+        your first complete foreground poll round, if such a templated wait is
+        still pending, stop polling and return. Report the evidence collected so far,
         every pending item as pending, and the status `lody-wait-proposed`
         with a ready-to-register `lody_automation` `register` command: a
         `key`, a `reason`, an `expiresAt` within the assignment deadline, and

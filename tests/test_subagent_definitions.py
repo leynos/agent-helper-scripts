@@ -447,6 +447,8 @@ def test_scrutineer_hands_long_waits_to_lody_only_under_lody() -> None:
     for required in (
         "the one exception to the hard rule",
         "`LODY_SESSION_ID` is set in your environment",
+        "but only for a wait with a matching template",
+        "Named Actions runs, post-merge jobs, remote queues",
         "After your first complete foreground poll round",
         "every pending item as pending",
         "`lody-wait-proposed`",

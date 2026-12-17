@@ -60,7 +60,7 @@ only once registration has returned a wait ID.
      ends as `expired` rather than waiting forever.
    - `program` is the predicate as one string.
 3. Record the wait ID, key, condition and registered head in the delivery
-   ledger, then end the turn. Do not poll the wait yourself.
+   ledger, then end the turn. Do not poll the wait.
 4. On the wake, treat the resume text and payload as a pointer, not as
    evidence. Re-read the live state, for example the head SHA, check table or
    commit status, before acting on it.
@@ -70,7 +70,8 @@ a wake shows the condition is not yet useful (for example an acknowledgement
 instead of a substantive reply), register a fresh wait from the woken turn.
 Lody rejects registrations caused by more than 16 chained machine wakes, so
 report a condition that keeps failing to settle instead of re-registering
-indefinitely. Inspect waits with `{ "type": "list" }` and
+indefinitely. Never register a wait whose predicate already holds: it wakes at
+once and only spends a hop. Inspect waits with `{ "type": "list" }` and
 `{ "type": "show", "id": "WAIT_ID" }`; cancel a superseded wait with
 `{ "type": "cancel", "id": "WAIT_ID" }`.
 
@@ -104,10 +105,25 @@ The command receives a limited environment: `PATH`, `HOME`, the temporary
 directory variables and the proxy variables. `GH_TOKEN`, `XDG_RUNTIME_DIR` and
 other session variables are absent.
 
-- `gh` still authenticates through its stored login under `HOME`.
+- `gh` authenticates only through its stored login under `HOME`. Before
+  registering a wait that calls `gh`, confirm that login works without a token,
+  using the lifecycle identity check:
+
+  ```sh
+  env -u GH_TOKEN -u GITHUB_TOKEN gh api user --jq .login
+  ```
+
+  If it fails, keep the foreground procedure. Never put a token in the
+  predicate or its arguments.
 - `comenq` cannot discover its per-user daemon without `XDG_RUNTIME_DIR`.
   Pass the socket explicitly with `--socket`, using the absolute path resolved
   at registration time, for example `"$XDG_RUNTIME_DIR/comenq/comenq.sock"`.
+  The predicate runs on the Lody host, so it can reach only a local daemon.
+  When the authorized queue runs on another host, use the foreground SSH route
+  in `comenq-coderabbit` instead of a Lody wait.
+- Keep each command's output small. Filter in the command, for example with
+  `gh`'s `--jq`, so the predicate parses only the fields it reads and stays
+  under the 128 KiB cap however much the underlying data grows.
 
 ## Templates
 
@@ -169,11 +185,15 @@ async ({ ctx }) => {
 Posting the comment does not mean CodeRabbit has reviewed anything. Follow the
 posting wait with a review wait.
 
-### Required CI checks are terminal
+### Every CI check is terminal
 
 `gh pr checks` exits `0` when every check passed, `1` when one failed and `8`
-while checks are pending; all three are data. The head check makes a push
-during the wait end it rather than report on the wrong candidate.
+while checks are pending; all three are data. Before any check is reported it
+also exits `1`, with empty output and `no checks reported` on standard error;
+that means "not yet", not a failure. The template waits for every check, not
+only the required ones, so the woken turn finds no check still pending. The
+head check makes a push during the wait end it rather than report on the wrong
+candidate.
 
 ```js
 async ({ ctx }) => {
@@ -187,8 +207,9 @@ async ({ ctx }) => {
   }
   const r = await ctx.exec({
     command: 'gh',
-    args: ['pr', 'checks', 'PR', '--repo', 'OWNER/REPO', '--required', '--json', 'name,bucket'],
+    args: ['pr', 'checks', 'PR', '--repo', 'OWNER/REPO', '--json', 'name,bucket'],
   });
+  if (r.exitCode === 1 && r.stdout.trim() === '' && /no checks reported/.test(r.stderr)) return false;
   if (![0, 1, 8].includes(r.exitCode)) {
     throw new Error(`gh pr checks failed (${r.exitCode ?? r.signal}): ${r.stderr.slice(0, 200)}`);
   }
@@ -199,17 +220,18 @@ async ({ ctx }) => {
     .map((check) => check.name);
   return {
     resumeText: failed.length
-      ? `Required checks on HEAD_SHA finished; not passing: ${failed.join(', ')}. Collect the failure logs.`
-      : 'All required checks on HEAD_SHA passed. Reconcile the full check set.',
+      ? `CI on HEAD_SHA finished; not passing: ${failed.join(', ')}. Collect the failure logs.`
+      : 'Every CI check on HEAD_SHA passed. Reconcile the check set and other providers.',
     payload: { failed },
   };
 }
 ```
 
-An empty required set keeps waiting, because checks may not have started.
-`expiresAt` bounds a pull request that has no required checks. The wake reports
-the required set only; reconcile non-required checks and other providers in the
-woken turn, as section 2 of the skill requires.
+`expiresAt` bounds a pull request whose checks never start. The woken turn
+still reconciles commit statuses from other providers, as section 2 of the
+skill requires. If a check is re-run or a new one starts after the wake,
+register this template again only for that changed check set; a wait whose
+predicate already holds wakes at once.
 
 ### CodeRabbit's formal review reached a terminal status
 
@@ -217,17 +239,27 @@ The `CodeRabbit` commit status on the head carries the review state in its
 `description` (see
 [formal review after readiness](awaiting-coderabbit.md#formal-review-after-readiness)).
 Wake on every terminal description, including a rate limit, which needs the
-comenq route.
+comenq route, and on a new head, whose review this wait cannot see.
 
 ```js
 async ({ ctx }) => {
+  const head = await ctx.exec({
+    command: 'gh',
+    args: ['pr', 'view', 'PR', '--repo', 'OWNER/REPO', '--json', 'headRefOid'],
+  });
+  if (head.exitCode !== 0) throw new Error(`gh pr view failed: ${head.stderr.slice(0, 200)}`);
+  if (JSON.parse(head.stdout).headRefOid !== 'HEAD_SHA') {
+    return {
+      resumeText: 'OWNER/REPO#PR has a new head; the review wait for HEAD_SHA is superseded. Re-read the candidate.',
+    };
+  }
   const r = await ctx.exec({
     command: 'gh',
-    args: ['api', 'repos/OWNER/REPO/commits/HEAD_SHA/status'],
+    args: ['api', 'repos/OWNER/REPO/commits/HEAD_SHA/status',
+      '--jq', '[.statuses[] | select(.context == "CodeRabbit") | {state, description}]'],
   });
   if (r.exitCode !== 0) throw new Error(`status read failed: ${r.stderr.slice(0, 200)}`);
-  const status = (JSON.parse(r.stdout).statuses ?? [])
-    .find((entry) => entry.context === 'CodeRabbit');
+  const status = JSON.parse(r.stdout)[0];
   if (!status || status.state === 'pending') return false;
   const terminal = ['Review completed', 'Review rate limited', 'Review paused',
     'Review skipped', 'Approve command performed'];
@@ -247,27 +279,32 @@ classify it in the woken turn with the full procedure in
 `SINCE` is one second before the request's server `created_at`. `SEEN` maps
 each bot comment ID already processed to its `updated_at`; it starts as `{}`.
 
+The predicate reads every page with `--paginate` and lets `gh` keep only the
+bot's comment IDs and update times, one compact line each, so a busy
+conversation neither hides a reply on a later page nor pushes the output past
+the command cap.
+
 ```js
 async ({ ctx }) => {
   const seen = SEEN;
   const r = await ctx.exec({
     command: 'gh',
-    args: ['api', '--method', 'GET', 'repos/OWNER/REPO/issues/PR/comments',
-      '-f', 'since=SINCE', '-F', 'per_page=100'],
+    args: ['api', '--method', 'GET', '--paginate',
+      'repos/OWNER/REPO/issues/PR/comments', '-f', 'since=SINCE', '-F', 'per_page=100',
+      '--jq', '.[] | select(.user.login == "coderabbitai[bot]") | {id, updated_at}'],
   });
   if (r.exitCode !== 0) throw new Error(`comment read failed: ${r.stderr.slice(0, 200)}`);
-  const replies = JSON.parse(r.stdout).filter((comment) =>
-    comment.user.login === 'coderabbitai[bot]' &&
-    seen[comment.id] !== comment.updated_at);
+  const replies = r.stdout.split('\n').filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line))
+    .filter((comment) => seen[comment.id] !== comment.updated_at);
   if (replies.length === 0) return false;
   return {
     resumeText: 'CodeRabbit commented or edited a comment after the assessment request. Classify the reply.',
-    payload: { revisions: replies.map((comment) => ({ id: comment.id, updated_at: comment.updated_at })) },
+    payload: { revisions: replies },
   };
 }
 ```
 
-The predicate reads one page of 100 comments, enough to notice activity; the
-woken turn reads every page before classifying. When the wake finds only an
-acknowledgement, add its revision to `SEEN` and register the same key again
+The woken turn reads the full comments before classifying. When it finds only
+an acknowledgement, add that revision to `SEEN` and register the same key again
 from the woken turn, so the next wait fires only on a new comment or edit.

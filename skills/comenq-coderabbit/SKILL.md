@@ -102,7 +102,9 @@ queue and prints how it ended, `1` while it is queued, and `2` when it cannot
 tell. Older releases fall back to an exact identifier match in `comenq list`.
 Lody runs the predicate without `XDG_RUNTIME_DIR`, so pass the daemon socket
 with `--socket`. On the wake, confirm the outcome, then wait for the review
-itself with the formal-review template.
+itself with the formal-review template. The predicate runs on the Lody host and
+reaches only a local daemon: when the queue is on another host, keep the
+foreground `comenq await` over the SSH route below.
 
 For remote invocation, preserve the comment body as one remote argument. Use
 the configured host in place of the placeholder:

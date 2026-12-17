@@ -313,13 +313,18 @@ local gates nor a new CodeRabbit review; report those activities as
 retargeting, or readiness. Monitor required post-merge jobs separately against
 the landed commit.
 
-When Lody automation is available, prefer a Lody wait for CI that is still
-running. The scrutineer reports pending checks with a ready-to-register wait
-instead of polling past its foreground bound; register it with the
-required-checks template in
-[waiting through Lody automation](references/lody-automation-waits.md#required-ci-checks-are-terminal),
+When Lody automation is available, prefer a Lody wait for pull-request CI that
+is still running. The scrutineer reports pending checks with a
+ready-to-register wait instead of polling past its foreground bound; register
+it with the CI template in
+[waiting through Lody automation](references/lody-automation-waits.md#every-ci-check-is-terminal),
 end the turn, and on the wake re-dispatch the scrutineer to collect logs and
-reconcile the full check set for the current head.
+reconcile the full check set for the current head. That template waits for
+every check, required or not, so a re-dispatch after the wake should find
+nothing pending. If it does, because a check was re-run or started after the
+wake, register a new wait only for that changed set; never re-register a wait
+whose predicate already holds. Named runs and post-merge jobs have no template
+and stay with foreground observation.
 
 Inspect the complete current check set, including non-required checks and
 non-Actions providers. Map synthetic PR-merge checks to the relevant base/head;
