@@ -1547,7 +1547,15 @@ references. The report distinguishes stale, unresolved, head-unverified and
 incomplete evidence; it never treats an outer green check or partial collection
 as proof of a clean review.
 
-Actions monitoring requires an authenticated `gh` CLI and `jq`. The scrutineer
+Actions monitoring requires an authenticated `gh` CLI and `jq`. For a
+github.com pull request the scrutineer first tries `vk watch`, which is
+optional: it runs when `vk watch --help` succeeds and lists `--required`, as
+one foreground call whose stdout, stderr and exit status go to the evidence
+bundle. The contract, including every exit code, lives once in
+[`operations.md`](../skills/pr-babysitting/references/operations.md#prefer-vk-watch);
+the scrutineer definition, the `pr-babysitting` skill and the
+`comenq-coderabbit` skill refer to it, and `tests/test_vk_watch_ci_wait.py`
+pins that division. Without `vk watch`, or when it exits 3 or 5, the scrutineer
 prefers GitHub Event Streams for a github.com pull-request check-suite wait when
 `gh` is 2.105.0 or later, Event Streams preview access is enabled for the
 account, and the runtime can run the joined foreground observer loop and read

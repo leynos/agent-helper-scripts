@@ -283,6 +283,18 @@ See the [users' guide](users-guide.md#what-to-expect) and the
 [`pr-babysitting` rebase reference](../skills/pr-babysitting/references/rebase.md)
 for the procedure.
 
+## PR CI waits try `vk watch` first
+
+`pr-babysitting`, `comenq-coderabbit` and the `scrutineer` agent now prefer
+`vk watch` for a github.com pull-request CI wait when it is installed and set
+up. It is optional: nothing changes on a host without it, because the Event
+Streams and bounded polling paths below remain, and the scrutineer falls back
+to them on exit 3 or 5. Test for it with `vk watch --help`, not by `vk`
+version. Set-up is in
+[the vk users' guide](https://github.com/leynos/vk/blob/main/docs/users-guide.md#set-up-the-github-app).
+A passing `--required` watch covers required checks only. Reinstall the agents
+and skills to pick up the change.
+
 ## PR CI waits prefer GitHub Event Streams
 
 `pr-babysitting` now selects a stream-first wait for hosted pull-request CI.

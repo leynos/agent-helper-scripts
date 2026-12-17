@@ -1876,20 +1876,30 @@ can still prevent a clean verdict. If the observation deadline arrives first,
 pending checks and missing current-head reviews are reported as incomplete,
 never as clean.
 
-For a github.com pull request, `scrutineer` prefers GitHub Event Streams for a
-check-suite wait when `gh` is 2.105.0 or later, preview access is enabled, and
-the runtime can run the joined foreground observer loop. It reconciles the live
-PR head and complete check set on attach, reconnect, event, and independent
-status checkpoints; a suite completion is a prompt to refresh, not a verdict
-that all CI passed. It treats a listener timeout as an observation checkpoint
-and an intentional terminal stop as a separate outcome. When the stream is
-unavailable, a check or run is not represented in it, or the runtime cannot run
-the joined observer loop, bounded polling remains the fallback: `gh run watch`
-for Actions runs, and direct status reads for a pull request whose only
-coverage is a commit status. For a pull request with both, the eligible stream
-stays active while periodic reads cover the uncovered status. Stream
-observations are retained as listener output and reconciliation snapshots in
-the private evidence bundle, separate from run and attempt evidence.
+For a github.com pull request, `scrutineer` first uses `vk watch` when it is
+installed and set up (it is optional; the scrutineer checks `vk watch --help`
+rather than the `vk` version). The watch reads as a GitHub App installation
+and, with `--required`, waits for the complete set of required checks at the
+pinned head. A passing result covers required checks only: it is not review
+approval, and non-required checks and review threads are read separately. The
+[wait procedure](../skills/pr-babysitting/references/operations.md#prefer-vk-watch)
+states the exit codes, and the
+[vk users' guide](https://github.com/leynos/vk/blob/main/docs/users-guide.md#set-up-the-github-app)
+describes the App set-up. Without `vk watch`, or when it exits 3 or 5, the
+scrutineer prefers GitHub Event Streams for a check-suite wait when `gh` is
+2.105.0 or later, preview access is enabled, and the runtime can run the joined
+foreground observer loop. It reconciles the live PR head and complete check set
+on attach, reconnect, event, and independent status checkpoints; a suite
+completion is a prompt to refresh, not a verdict that all CI passed. It treats
+a listener timeout as an observation checkpoint and an intentional terminal
+stop as a separate outcome. When the stream is unavailable, a check or run is
+not represented in it, or the runtime cannot run the joined observer loop,
+bounded polling remains the fallback: `gh run watch` for Actions runs, and
+direct status reads for a pull request whose only coverage is a commit status.
+For a pull request with both, the eligible stream stays active while periodic
+reads cover the uncovered status. Stream observations are retained as listener
+output and reconciliation snapshots in the private evidence bundle, separate
+from run and attempt evidence.
 
 The polling fallback correlates an explicit repository, expected commit SHA,
 run ID and attempt; PR-head, synthetic-merge and post-merge integration

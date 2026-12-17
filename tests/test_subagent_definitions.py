@@ -557,9 +557,10 @@ def test_scrutineer_description_names_stream_default_and_polling_fallback() -> N
     description = _normalized(cast("str", entry["description"]))
 
     assert (
-        "preferring GitHub Event Streams for pull-request check-suite waits"
+        "preferring `vk watch` when installed and set up for pull-request CI"
+        " waits, then GitHub Event Streams for pull-request check-suite waits"
         in description
-    ), "Event Streams must be the named preference for hosted PR waits"
+    ), "vk watch, then Event Streams, must be the named preference for PR waits"
     assert (
         "falling back to bounded polling: `gh run watch` for standalone"
         " Actions runs, and direct status reads for uncovered commit statuses,"

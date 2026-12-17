@@ -125,16 +125,19 @@ it is not a completed review or a promise of an unscheduled background check.
 
 For hosted pull-request CI, use the
 [PR CI wait](https://github.com/leynos/agent-helper-scripts/blob/main/skills/pr-babysitting/references/operations.md#wait-for-pr-ci)
-procedure. It prefers GitHub Event Streams for an eligible check-suite wait
-and retains bounded polling for standalone Actions runs, older CLIs,
-unavailable preview access, runtimes without live listener output, and commit
-statuses the stream does not carry.
+procedure. It prefers
+[`vk watch`](https://github.com/leynos/agent-helper-scripts/blob/main/skills/pr-babysitting/references/operations.md#prefer-vk-watch)
+when it is installed and set up, then GitHub Event Streams for an eligible
+check-suite wait, and retains bounded polling for standalone Actions runs,
+older CLIs, unavailable preview access, runtimes without live listener output,
+and commit statuses the stream does not carry.
 
-The SSE wait observes CI only. A check-suite event is not a completed review
-and does not authorize dispatch, readiness, or merge. Read CodeRabbit's
-current-head commit status and its description, the substantive replies in
-every affected thread, and comenq queue delivery as separate evidence. Green CI
-does not substitute for any of them.
+A passing `vk watch` covers CI only: it does not replace `comenq await` or
+reading the review surfaces. The SSE wait observes CI only. A check-suite event
+is not a completed review and does not authorize dispatch, readiness, or merge.
+Read CodeRabbit's current-head commit status and its description, the
+substantive replies in every affected thread, and comenq queue delivery as
+separate evidence. Green CI does not substitute for any of them.
 
 ## The review-response loop
 
