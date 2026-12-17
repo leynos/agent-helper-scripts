@@ -277,7 +277,12 @@ Wake on any CodeRabbit issue comment created or edited after the request, then
 classify it in the woken turn with the full procedure in
 [bounded issue-comment observation](awaiting-coderabbit.md#bounded-issue-comment-observation).
 `SINCE` is one second before the request's server `created_at`. `SEEN` maps
-each bot comment ID already processed to its `updated_at`; it starts as `{}`.
+each bot comment ID to the `updated_at` revision the foreground procedure has
+already processed for this request, such as an acknowledgement observed before
+the wait is registered. Seed it from that foreground read: a bot revision left
+out of `SEEN` counts as new, so the wait would match it at once and spend a
+chained wake on a condition that already held. Use `{}` only when the
+foreground procedure has processed no bot comment.
 
 The predicate reads every page with `--paginate`. Its `--jq` filter carries
 `SEEN` and prints at most one unseen bot revision per page, one compact line
@@ -310,5 +315,6 @@ async ({ ctx }) => {
 ```
 
 The woken turn reads the full comments before classifying. When it finds only
-an acknowledgement, add that revision to `SEEN` and register the same key again
-from the woken turn, so the next wait fires only on a new comment or edit.
+an acknowledgement, add that revision to `SEEN`, keeping every earlier entry,
+and register the same key again from the woken turn, so the next wait fires
+only on a new comment or edit.
