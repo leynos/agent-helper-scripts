@@ -1,0 +1,276 @@
+"""Find, verify and install the pinned VidaiMock release.
+
+The ``vidai-mock`` skill is validated against one release, pinned in
+``tests/vidai_mock/pin.toml`` by the digest of the release archive and of the
+unpacked binary. This module is that release's distribution: where it lives
+under a home directory, whether the binary there is the pinned bytes, and
+fetching and unpacking the archive when it is not. Running the behavioural
+suite is the tests' concern; they only ask for a verified binary.
+
+``verify_binary`` hashes the pinned binary, so the cost of verification is
+visible at each call site. The network is used only through the injected
+``Fetcher``, so a gate that calls ``verify_binary`` can never download.
+
+The module uses the standard library only, so both the command line in
+``vidaimock_cli`` and the test suite can import it without extra dependencies.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+import hashlib
+import os
+from pathlib import Path
+import platform
+import shutil
+import tarfile
+import tomllib
+
+#: The platform the pinned archive was built for.
+SUPPORTED_PLATFORM = ("Linux", "x86_64")
+
+#: The environment variable that relocates the install directory.
+HOME_VARIABLE = "VIDAI_MOCK_HOME"
+
+#: The Make target that installs the pinned release; failures name it.
+INSTALL_TARGET = "make vidaimock"
+
+#: Fetches ``url`` to ``destination``.
+Fetcher = Callable[[str, Path], None]
+
+_PIN_KEYS = frozenset({"version", "url", "sha256", "root", "binary", "binary_sha256"})
+
+
+class VidaiMockError(Exception):
+    """Report a pin, install or verification failure the caller should show."""
+
+
+class BinaryAbsentError(VidaiMockError):
+    """Report that the pinned binary is missing or is not the pinned bytes.
+
+    This is the one failure installing repairs. A pinned binary that exists
+    and cannot be read is a plain ``VidaiMockError`` instead, so an install
+    never downloads over a release it could not inspect.
+    """
+
+
+@dataclass(frozen=True)
+class Pin:
+    """One pinned VidaiMock release and the digests it must have."""
+
+    version: str
+    url: str
+    archive_sha256: str
+    root: str
+    binary: str
+    binary_sha256: str
+
+
+def load_pin(path: Path) -> Pin:
+    """Read the pin manifest at ``path``.
+
+    Raises
+    ------
+    VidaiMockError
+        Raised, naming the file, when it cannot be read or parsed, lacks the
+        ``[release]`` table, or has a missing or unknown key.
+    """
+    try:
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise VidaiMockError(f"cannot read the VidaiMock pin {path}: {error}") from error
+    release = document.get("release")
+    if not isinstance(release, Mapping):
+        raise VidaiMockError(f"{path} has no [release] table")
+    unexpected = sorted(set(release) - _PIN_KEYS)
+    missing = sorted(_PIN_KEYS - set(release))
+    if unexpected or missing:
+        raise VidaiMockError(
+            f"{path} [release] has unknown keys {unexpected} and missing keys {missing}"
+        )
+    values = {key: release[key] for key in _PIN_KEYS}
+    if not all(isinstance(value, str) and value for value in values.values()):
+        raise VidaiMockError(f"{path} [release] values must be non-empty strings")
+    return Pin(
+        version=values["version"],
+        url=values["url"],
+        archive_sha256=values["sha256"],
+        root=values["root"],
+        binary=values["binary"],
+        binary_sha256=values["binary_sha256"],
+    )
+
+
+def default_home(environment: Mapping[str, str] | None = None) -> Path:
+    """Return the install directory: ``VIDAI_MOCK_HOME`` or ``~/.cache/vidaimock``."""
+    environment = os.environ if environment is None else environment
+    configured = environment.get(HOME_VARIABLE)
+    return Path(configured) if configured else Path.home() / ".cache" / "vidaimock"
+
+
+def require_platform(system: str | None = None, machine: str | None = None) -> None:
+    """Refuse a platform the pinned archive was not built for.
+
+    Raises
+    ------
+    VidaiMockError
+        Raised, naming both platforms, on anything but Linux on x86-64.
+    """
+    found = (system or platform.system(), machine or platform.machine())
+    if found != SUPPORTED_PLATFORM:
+        raise VidaiMockError(
+            f"the pinned VidaiMock archive supports {'/'.join(SUPPORTED_PLATFORM)} only,"
+            f" not {'/'.join(found)}"
+        )
+
+
+def release_root(home: Path, pin: Pin) -> Path:
+    """Return the directory the pinned release unpacks to under ``home``.
+
+    A relative home would be resolved again from each child's working
+    directory, so it is resolved once, from the caller's. Nothing is read.
+    """
+    return home.resolve() / pin.version / pin.root
+
+
+def binary_path(home: Path, pin: Pin) -> Path:
+    """Return where the release's binary is, without verifying it."""
+    return release_root(home, pin) / pin.binary
+
+
+def _sha256(path: Path) -> str:
+    """Return the SHA-256 digest of a file, read in bounded chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_binary(home: Path, pin: Pin) -> Path:
+    """Hash the pinned binary under ``home`` and return its path.
+
+    Raises
+    ------
+    BinaryAbsentError
+        Raised, naming ``make vidaimock``, when the binary is absent, has
+        another digest, or is not executable.
+    VidaiMockError
+        Raised, naming the file, when the binary cannot be read.
+    """
+    candidate = binary_path(home, pin)
+    if not candidate.is_file():
+        raise BinaryAbsentError(
+            f"VidaiMock {pin.version} is not installed: {candidate} is missing."
+            f" Run `{INSTALL_TARGET}` to fetch the pinned release."
+        )
+    try:
+        actual = _sha256(candidate)
+    except OSError as error:
+        raise VidaiMockError(f"cannot read the pinned binary {candidate}: {error}") from error
+    if actual != pin.binary_sha256:
+        raise BinaryAbsentError(
+            f"VidaiMock at {candidate} is not the pinned {pin.version}: it has"
+            f" SHA-256 {actual}, expected {pin.binary_sha256}."
+            f" Run `{INSTALL_TARGET}` to fetch the pinned release."
+        )
+    if not os.access(candidate, os.X_OK):
+        raise BinaryAbsentError(
+            f"VidaiMock {pin.version} at {candidate} is not executable."
+            f" Run `{INSTALL_TARGET}` to fetch the pinned release."
+        )
+    return candidate
+
+
+def _remove_tree(directory: Path) -> None:
+    """Delete a directory tree that may be absent, or say why it cannot be."""
+    try:
+        shutil.rmtree(directory)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise VidaiMockError(f"cannot remove {directory}: {error}") from error
+
+
+def _download_and_unpack(home: Path, pin: Pin, fetch: Fetcher, archive: Path) -> None:
+    """Fetch the archive, check its digest, and unpack it over the release.
+
+    Raises
+    ------
+    VidaiMockError
+        Raised when the download, the digest check or the unpacking fails.
+    """
+    try:
+        fetch(pin.url, archive)
+        actual = _sha256(archive)
+        if actual != pin.archive_sha256:
+            raise VidaiMockError(
+                f"downloaded VidaiMock archive has SHA-256 {actual}, expected"
+                f" {pin.archive_sha256}; nothing was unpacked"
+            )
+        target = home / pin.version
+        _remove_tree(target)
+        target.mkdir(parents=True)
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(target, filter="data")
+    except (OSError, tarfile.TarError) as error:
+        raise VidaiMockError(f"cannot install VidaiMock: {error}") from error
+
+
+def _discard(archive: Path) -> None:
+    """Remove the downloaded archive, naming it when it cannot be removed."""
+    try:
+        archive.unlink(missing_ok=True)
+    except OSError as error:
+        raise VidaiMockError(f"cannot remove the downloaded archive {archive}: {error}") from error
+
+
+def install_binary(home: Path, pin: Pin, fetch: Fetcher) -> Path:
+    """Fetch, verify and unpack the pinned release unless it is present.
+
+    Parameters
+    ----------
+    home : Path
+        The directory to install under. It is created when absent.
+    pin : Pin
+        The release to install and the digests it must have.
+    fetch : Fetcher
+        Downloads the archive. This is the only step that uses the network.
+
+    Returns
+    -------
+    Path
+        The verified binary.
+
+    Raises
+    ------
+    VidaiMockError
+        Raised when an installed binary cannot be read, which installing
+        would not repair; when ``home`` cannot be created; when the
+        downloaded archive has another digest or cannot be unpacked; or when
+        the unpacked binary does not match the pin. A failed install reports
+        its own error, with any failure to remove the archive added as a note.
+    """
+    home = home.resolve()
+    try:
+        return verify_binary(home, pin)
+    except BinaryAbsentError:
+        pass
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise VidaiMockError(f"cannot create the VidaiMock home {home}: {error}") from error
+    archive = home / f"vidaimock-{pin.version}.tar.gz.partial"
+    try:
+        _download_and_unpack(home, pin, fetch, archive)
+    except BaseException as failure:
+        # The install's own error is the one to report; a failure to remove
+        # the partial archive is added to it, never raised in its place.
+        try:
+            _discard(archive)
+        except VidaiMockError as cleanup:
+            failure.add_note(str(cleanup))
+        raise
+    _discard(archive)
+    return verify_binary(home, pin)
