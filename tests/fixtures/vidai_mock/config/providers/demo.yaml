@@ -1,0 +1,11 @@
+name: "demo"
+matcher: "^/demo/v1/messages$"
+priority: 100
+response_body: '{"type":"message","model":"{{ json.model }}"}'
+scenarios:
+  dir: "demo"
+  key: "{{ headers['x-test-case'] | default(value='') }}"
+  fallback_to_provider: true
+stream:
+  enabled: true
+  frame_format: raw
