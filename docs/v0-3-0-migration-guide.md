@@ -673,4 +673,5 @@ added in VidaiMock 0.4.0, and request recording with `--seen`, which needs
   may come before `~/.cargo/bin` on `PATH`. Confirm the binary the shell runs
   with `command -v vidaimock` and `vidaimock --version`; if it is the older
   release, run `~/.cargo/bin/vidaimock` by its full path or remove
-  `~/.local/bin/vidaimock`.
+  `~/.local/bin/vidaimock`. After removing it, make sure `~/.cargo/bin` is on
+  `PATH` and run `hash -r` in Bash so the shell stops using the cached path.

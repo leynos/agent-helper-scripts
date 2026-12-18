@@ -1435,7 +1435,10 @@ vidaimock --version
 ```
 
 If it reports the older release, run `~/.cargo/bin/vidaimock` by its full path,
-or remove `~/.local/bin/vidaimock` so the Cargo binary is found.
+or remove `~/.local/bin/vidaimock` so the Cargo binary is found. After removing
+it, make sure `~/.cargo/bin` is on `PATH` and clear the shell's command cache
+(`hash -r` in Bash), because the shell may otherwise keep using the removed
+path.
 
 ## Nextest
 
