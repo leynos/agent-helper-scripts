@@ -693,8 +693,13 @@ agent_tools_subagents:
         formal review, a `comenq` request queued on a local daemon, or an
         assessment reply. Named Actions runs, post-merge jobs, remote queues
         and anything else without a template stay under the hard rule. After
-        your first complete foreground poll round, if such a templated wait is
-        still pending, stop polling and return. Report the evidence collected so far,
+        your first complete foreground round, if such a templated wait is
+        still pending, stop polling and return. For pull-request CI that round
+        is one pass of the transport order below, `vk watch`, then Event
+        Streams, then bounded polling, with `vk_deadline` set to the end of
+        that round rather than the whole assignment deadline; `vk watch` exit
+        8 with pending items, or a stream or poll checkpoint with checks
+        pending, leaves the wait pending, and any verdict ends it. Report the evidence collected so far,
         every pending item as pending, and the status `lody-wait-proposed`
         with a ready-to-register `lody_automation` `register` command: a
         `key`, a `reason`, an `expiresAt` within the assignment deadline, and

@@ -30,6 +30,18 @@ automate them. When Lody automation is unavailable, use the foreground
 procedures in [awaiting CodeRabbit](awaiting-coderabbit.md) and
 [operations](operations.md) unchanged.
 
+A Lody wait follows one complete foreground round and does not replace it. The
+round is one pass of the [PR CI wait](operations.md#wait-for-pr-ci) transport
+order for CI, which is [`vk watch`](operations.md#prefer-vk-watch) when it is
+installed and set up, then GitHub Event Streams, then bounded polling, or the
+matching foreground read for the other waits. Bound it by the time of one
+foreground call rather than by the assignment deadline. A verdict from the
+round ends the wait. When the round ends with the wait still pending, for
+example `vk watch` exit 8 (`timeout`) or a stream or poll checkpoint with
+checks pending, a Lody wait is the preferred mechanism for the long wait that
+remains. The CI template below reads `gh` on the Lody host and does not depend
+on `vk watch`.
+
 A registered Lody wait is an explicitly configured scheduler. It is the one
 form of monitoring that continues after the turn ends, and it counts as such
 only once registration has returned a wait ID.

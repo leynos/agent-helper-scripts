@@ -1501,14 +1501,14 @@ active turn. Do not start detached work or rely on a background result. The one
 exception is the Lody handoff. Only when `LODY_SESSION_ID` is set, only for a
 templated wait (PR CI checks, CodeRabbit's formal review, a `comenq` request
 queued on a local daemon, or an assessment reply), and only after one complete
-foreground poll round, the scrutineer stops polling and reports the pending
-items as pending with the status `lody-wait-proposed` and a ready-to-register
-`lody_automation` command built from
-`skills/pr-babysitting/references/lody-automation-waits.md`. The scrutineer
-cannot register the wait: the supervising agent does, and a proposal is not
-monitoring. Without `LODY_SESSION_ID` the hard rule is unchanged. Before either
-GitHub monitoring flow, create one private evidence bundle under `/tmp` with
-`umask 077` and `mktemp -d`; retain it for all requested flows. If the
+foreground round (for CI, one pass of the PR CI wait transport order), the
+scrutineer stops polling and reports the pending items as pending with the
+status `lody-wait-proposed` and a ready-to-register `lody_automation` command
+built from `skills/pr-babysitting/references/lody-automation-waits.md`. The
+scrutineer cannot register the wait: the supervising agent does, and a proposal
+is not monitoring. Without `LODY_SESSION_ID` the hard rule is unchanged. Before
+either GitHub monitoring flow, create one private evidence bundle under `/tmp`
+with `umask 077` and `mktemp -d`; retain it for all requested flows. If the
 observation deadline arrives before evidence is complete, stop polling and
 report pending or missing items as incomplete.
 

@@ -146,7 +146,11 @@ procedure. It prefers
 when it is installed and set up, then GitHub Event Streams for an eligible
 check-suite wait, and retains bounded polling for standalone Actions runs,
 older CLIs, unavailable preview access, runtimes without live listener output,
-and commit statuses the stream does not carry.
+and commit statuses the stream does not carry. Under Lody, one complete
+foreground round of that order comes first; a CI wait still pending after it
+moves to a Lody wait, as the
+[Lody wait reference](https://github.com/leynos/agent-helper-scripts/blob/main/skills/pr-babysitting/references/lody-automation-waits.md)
+describes.
 
 A passing `vk watch` covers CI only: it does not replace `comenq await` or
 reading the review surfaces. The SSE wait observes CI only. A check-suite event

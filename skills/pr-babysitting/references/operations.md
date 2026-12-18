@@ -244,7 +244,9 @@ fallback.
   no checks: run once more without `--required` and handle that exit as above,
   before the fallbacks. Otherwise use the fallbacks and record the code.
 - 8 `timeout`: not a verdict. Report the pending items from `last_observation`
-  as incomplete.
+  as incomplete. Under Lody, a CI wait still pending here is the end of the
+  foreground round, and the long wait that remains goes to a
+  [Lody wait](lody-automation-waits.md).
 - 130 `interrupted`: report it; it is not a verdict.
 
 Exit 0 from `--required` covers required checks only. It is not CodeRabbit

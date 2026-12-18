@@ -314,9 +314,10 @@ retargeting, or readiness. Monitor required post-merge jobs separately against
 the landed commit.
 
 When Lody automation is available, prefer a Lody wait for pull-request CI that
-is still running. The scrutineer reports pending checks with a
-ready-to-register wait instead of polling past its foreground bound; register
-it with the CI template in
+is still running after one complete foreground round of the order above
+(`vk watch`, then Event Streams, then bounded polling). The scrutineer reports
+pending checks with a ready-to-register wait instead of polling past its
+foreground bound; register it with the CI template in
 [waiting through Lody automation](references/lody-automation-waits.md#every-ci-check-is-terminal),
 end the turn, and on the wake re-dispatch the scrutineer to collect logs and
 reconcile the full check set for the current head. That template waits for

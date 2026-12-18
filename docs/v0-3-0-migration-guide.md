@@ -352,12 +352,16 @@ The preference applies only when `LODY_SESSION_ID` is set or the
 foreground form unchanged, so a session outside Lody needs no migration.
 
 The scrutineer cannot register a wait itself. When `LODY_SESSION_ID` is set and
-a templated wait is still pending after one complete foreground poll round, it
-stops polling and reports the status `lody-wait-proposed` with a
-ready-to-register `register` command. The supervising agent registers it, ends
-its turn, and dispatches the scrutineer again on the wake. Waits with no
-template, such as a named Actions run, a post-merge job or a remote queue, stay
-foreground-only.
+a templated wait is still pending after one complete foreground round, it stops
+polling and reports the status `lody-wait-proposed` with a ready-to-register
+`register` command. The supervising agent registers it, ends its turn, and
+dispatches the scrutineer again on the wake. The foreground round that precedes
+it follows the order in
+[PR CI waits try `vk watch` first](#pr-ci-waits-try-vk-watch-first): `vk watch`
+when installed and set up, then GitHub Event Streams, then bounded polling. A
+CI wait still pending after that round goes to the Lody wait, which reads `gh`
+on the Lody host and does not need `vk watch`. Waits with no template, such as
+a named Actions run, a post-merge job or a remote queue, stay foreground-only.
 
 Refresh the skills with `install-skills`, and refresh the provider-native
 Scrutineer definition with `install-sub-agents`; `install-skills` alone leaves

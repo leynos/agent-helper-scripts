@@ -1283,7 +1283,8 @@ of polling CI, the formal review, a queued `comenq` request or an assessment
 reply in the foreground, the supervisor registers a Lody wait with a JavaScript
 predicate and ends its turn; Lody re-checks the predicate on the host and
 resumes the session when it holds. The scrutineer, which cannot register waits
-itself, returns a ready-to-register wait after its first foreground round. See
+itself, returns a ready-to-register wait after its first foreground round; for
+CI that round is one pass of the PR CI wait transport order. See
 [waiting through Lody automation](../skills/pr-babysitting/references/lody-automation-waits.md)
 for detection, the predicate rules and templates for each wait.
 

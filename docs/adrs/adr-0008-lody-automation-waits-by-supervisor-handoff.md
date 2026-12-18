@@ -28,13 +28,19 @@ available, and only for the four templated waits. The templates live in
 `skills/pr-babysitting/references/lody-automation-waits.md`. Outside Lody, and
 for any wait without a template, the foreground-only rule is unchanged.
 
-The scrutineer never registers a wait. After one complete foreground poll
-round, when `LODY_SESSION_ID` is set and a templated wait is still pending, it
-returns the status `lody-wait-proposed` with a ready-to-register command and
-every pending item still marked pending. The supervising agent registers it,
-records the wait ID, ends its turn, and re-dispatches the scrutineer on the
-wake. A wait counts as monitoring only once registration has returned a wait
-ID, so a proposal is never reported as monitoring.
+The foreground round keeps the existing transport order: for CI, `vk watch`
+when it is installed and set up, then GitHub Event Streams, then bounded
+polling. The Lody wait is the preferred mechanism for the long wait that
+remains after that round, so it extends the order rather than replacing any
+step, and its CI template reads `gh` on the Lody host rather than `vk watch`.
+
+The scrutineer never registers a wait. After one complete foreground round, when
+`LODY_SESSION_ID` is set and a templated wait is still pending, it returns the
+status `lody-wait-proposed` with a ready-to-register command and every pending
+item still marked pending. The supervising agent registers it, records the wait
+ID, ends its turn, and re-dispatches the scrutineer on the wake. A wait counts
+as monitoring only once registration has returned a wait ID, so a proposal is
+never reported as monitoring.
 
 The woken turn treats the resume payload as a pointer and re-reads live state.
 A wait fires once; a woken turn registers a new wait rather than the resume

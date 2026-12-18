@@ -506,3 +506,23 @@ def test_every_template_renders_to_a_predicate_function() -> None:
         assert program.lstrip().startswith("async ({ ctx }) =>"), (
             f"{which[0]!r} must be an async ({{ ctx }}) function, got {program[:40]!r}"
         )
+
+
+def test_lody_wait_follows_the_vk_watch_foreground_round() -> None:
+    """The long wait follows one foreground round in the `vk watch` order."""
+    waits = normalize(WAITS.read_text(encoding="utf-8"))
+    for required in (
+        "A Lody wait follows one complete foreground round and does not replace it",
+                "which is [`vk watch`](operations.md#prefer-vk-watch) when it is installed "
+        "and set up, then GitHub Event Streams, then bounded polling",
+        "does not depend on `vk watch`",
+    ):
+        assert required in waits, f"the wait reference must retain {required!r}"
+    operations = normalize(
+        (ROOT / "skills/pr-babysitting/references/operations.md").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert "[Lody wait](lody-automation-waits.md)" in operations, (
+        "the vk watch timeout exit must point at the Lody wait"
+    )
