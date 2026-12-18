@@ -78,7 +78,11 @@ def template(which: tuple[str, int]) -> str:
     return fences[index]
 
 
-def render(which: tuple[str, int], seen: dict[str, str] | None = None) -> str:
+def render(
+    which: tuple[str, int],
+    seen: dict[str, str] | None = None,
+    expected: list[str] | None = None,
+) -> str:
     """Substitute literals for a template's placeholders.
 
     Parameters
@@ -87,6 +91,9 @@ def render(which: tuple[str, int], seen: dict[str, str] | None = None) -> str:
         Template selector, as for `template`.
     seen : dict[str, str] | None
         Object literal for `SEEN`, mapping comment ID to `updated_at`.
+    expected : list[str] | None
+        Array literal for `EXPECTED_CHECKS`: the check identities the wait
+        requires to be present.
 
     Returns
     -------
@@ -94,12 +101,16 @@ def render(which: tuple[str, int], seen: dict[str, str] | None = None) -> str:
         The predicate program ready to evaluate.
     """
     program = template(which)
-    values = {**LITERALS, "SEEN": json.dumps(seen or {})}
+    values = {
+        **LITERALS,
+        "SEEN": json.dumps(seen or {}),
+        "EXPECTED_CHECKS": json.dumps(expected or []),
+    }
     pattern = "|".join(
         re.escape(key) for key in sorted(values, key=len, reverse=True)
     )
     rendered = re.sub(rf"\b(?:{pattern})\b", lambda m: values[m.group(0)], program)
-    leftovers = re.findall(r"\b(?:OWNER|HEAD_SHA|QUEUE_ID|SOCKET_PATH|SINCE|SEEN)\b", rendered)
+    leftovers = re.findall(r"\b(?:OWNER|HEAD_SHA|QUEUE_ID|SOCKET_PATH|SINCE|SEEN|EXPECTED_CHECKS)\b", rendered)
     assert not leftovers, f"unsubstituted placeholders: {leftovers}"
     return rendered
 
@@ -246,3 +257,78 @@ def comment(cid: int, updated: str, login: str = "coderabbitai[bot]") -> dict[st
         An object with `id`, `updated_at` and `user.login`.
     """
     return {"id": cid, "updated_at": updated, "user": {"login": login}}
+
+
+def check_run(
+    name: str,
+    status: str = "COMPLETED",
+    conclusion: str | None = "SUCCESS",
+    workflow: str = "CI",
+) -> dict[str, Any]:
+    """Build a `CheckRun` entry of `statusCheckRollup`.
+
+    Parameters
+    ----------
+    name : str
+        Check name.
+    status : str
+        Run status, such as `COMPLETED` or `IN_PROGRESS`.
+    conclusion : str | None
+        Conclusion once completed, such as `SUCCESS` or `FAILURE`.
+    workflow : str
+        Workflow name.
+
+    Returns
+    -------
+    dict[str, Any]
+        The entry as `gh pr view --json statusCheckRollup` prints it.
+    """
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "workflowName": workflow,
+        "status": status,
+        "conclusion": conclusion,
+    }
+
+
+def status_context(context: str, state: str = "SUCCESS") -> dict[str, Any]:
+    """Build a `StatusContext` entry of `statusCheckRollup`.
+
+    Parameters
+    ----------
+    context : str
+        The commit-status context.
+    state : str
+        `SUCCESS`, `FAILURE`, `ERROR`, `PENDING` or `EXPECTED`.
+
+    Returns
+    -------
+    dict[str, Any]
+        The entry as `gh pr view --json statusCheckRollup` prints it.
+    """
+    return {"__typename": "StatusContext", "context": context, "state": state}
+
+
+def rollup_reply(
+    *entries: dict[str, Any], oid: str = HEAD
+) -> dict[str, Any]:
+    """Script the `gh pr view --json headRefOid,statusCheckRollup` response.
+
+    Parameters
+    ----------
+    *entries : dict[str, Any]
+        Rollup entries, built by `check_run` and `status_context`.
+    oid : str
+        The pull request's head SHA.
+
+    Returns
+    -------
+    dict[str, Any]
+        A successful `rollup` scenario entry; the harness runs the template's
+        `--jq` filter over its body.
+    """
+    return {
+        "exitCode": 0,
+        "body": {"headRefOid": oid, "statusCheckRollup": list(entries)},
+    }

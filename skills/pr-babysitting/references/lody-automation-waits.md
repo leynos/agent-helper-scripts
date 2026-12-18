@@ -142,7 +142,8 @@ other session variables are absent.
 Replace the upper-case placeholders, such as `OWNER/REPO`, `PR`, `HEAD_SHA`,
 `QUEUE_ID` and `SOCKET_PATH`, with literal values before registering. Where a
 string is needed the placeholder already sits inside a string literal; `SEEN`
-is replaced by an object literal.
+is replaced by an object literal and `EXPECTED_CHECKS` by an array literal of
+strings.
 
 ### A queued comenq request has left the queue
 
@@ -202,37 +203,61 @@ posting wait with a review wait.
 
 ### Every CI check is terminal
 
-`gh pr checks` exits `0` when every check passed, `1` when one failed and `8`
-while checks are pending; all three are data. Before any check is reported it
-also exits `1`, with empty output and `no checks reported` on standard error;
-that means "not yet", not a failure. The template waits for every check, not
-only the required ones, so the woken turn finds no check still pending. The
-head check makes a push during the wait end it rather than report on the wrong
-candidate.
+The template reads the complete `statusCheckRollup` of `gh pr view`, with its
+`CheckRun` and `StatusContext` entries, as the scrutineer's foreground observer
+does. It does not use `gh pr checks`, which deduplicates checks that share a
+job name, workflow and event and keeps the later-started one, so a pending
+matrix leg can be hidden and the wait would wake early. A `CheckRun` is pending
+until its `status` is `COMPLETED`; a `StatusContext` is pending while its
+`state` is `PENDING` or `EXPECTED`. The filter reduces each entry to the fields
+the predicate reads, so the output stays small.
+
+`EXPECTED_CHECKS` is an array literal of the check identities the foreground
+observer was given, the contents of its `expected-checks.txt`, which come from
+the assignment or the required checks recorded for the candidate. Use the same
+forms: a plain name matches a check name or commit-status context, and
+`WORKFLOW::NAME` matches a check by its workflow name as well. The wait returns
+`false` while any expected identity is missing, even when every visible check
+is terminal, because a check such as `integration` may not have appeared yet.
+Use `[]` only when the assignment names none; the wait then waits for every
+check that is visible. A `provider::name` entry, which the foreground observer
+resolves through a provider query, has no form here: keep the foreground
+procedure for it.
+
+The template waits for every visible check, not only the required ones, so the
+woken turn finds no check still pending. The head check makes a push during the
+wait end it rather than report on the wrong candidate.
 
 ```js
 async ({ ctx }) => {
-  const head = await ctx.exec({
-    command: 'gh',
-    args: ['pr', 'view', 'PR', '--repo', 'OWNER/REPO', '--json', 'headRefOid'],
-  });
-  if (head.exitCode !== 0) throw new Error(`gh pr view failed: ${head.stderr.slice(0, 200)}`);
-  if (JSON.parse(head.stdout).headRefOid !== 'HEAD_SHA') {
-    return { resumeText: 'OWNER/REPO#PR has a new head; HEAD_SHA is superseded. Re-read the candidate.' };
-  }
+  const expected = EXPECTED_CHECKS;
+  const filter = '{headRefOid, checks: [.statusCheckRollup[] | {type: .__typename, ' +
+    'name: (.name // .context), workflow: (.workflowName // ""), status, conclusion, state}]}';
   const r = await ctx.exec({
     command: 'gh',
-    args: ['pr', 'checks', 'PR', '--repo', 'OWNER/REPO', '--json', 'name,bucket'],
+    args: ['pr', 'view', 'PR', '--repo', 'OWNER/REPO',
+      '--json', 'headRefOid,statusCheckRollup', '--jq', filter],
   });
-  if (r.exitCode === 1 && r.stdout.trim() === '' && /no checks reported/.test(r.stderr)) return false;
-  if (![0, 1, 8].includes(r.exitCode)) {
-    throw new Error(`gh pr checks failed (${r.exitCode ?? r.signal}): ${r.stderr.slice(0, 200)}`);
+  if (r.exitCode !== 0) {
+    throw new Error(`gh pr view failed (${r.exitCode ?? r.signal}): ${r.stderr.slice(0, 200)}`);
   }
-  const checks = JSON.parse(r.stdout);
-  if (checks.length === 0 || checks.some((check) => check.bucket === 'pending')) return false;
-  const failed = checks
-    .filter((check) => check.bucket !== 'pass' && check.bucket !== 'skipping')
-    .map((check) => check.name);
+  const view = JSON.parse(r.stdout);
+  if (view.headRefOid !== 'HEAD_SHA') {
+    return { resumeText: 'OWNER/REPO#PR has a new head; HEAD_SHA is superseded. Re-read the candidate.' };
+  }
+  const checks = view.checks;
+  const pending = (check) => check.type === 'StatusContext'
+    ? ['PENDING', 'EXPECTED'].includes(check.state)
+    : check.status !== 'COMPLETED';
+  if (checks.length === 0 || checks.some(pending)) return false;
+  const present = (id) => checks.some((check) => id.includes('::')
+    ? `${check.workflow}::${check.name}` === id
+    : check.name === id);
+  if (expected.some((id) => !present(id))) return false;
+  const passing = (check) => check.type === 'StatusContext'
+    ? check.state === 'SUCCESS'
+    : ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(check.conclusion);
+  const failed = checks.filter((check) => !passing(check)).map((check) => check.name);
   return {
     resumeText: failed.length
       ? `CI on HEAD_SHA finished; not passing: ${failed.join(', ')}. Collect the failure logs.`
@@ -242,11 +267,11 @@ async ({ ctx }) => {
 }
 ```
 
-`expiresAt` bounds a pull request whose checks never start. The woken turn
-still reconciles commit statuses from other providers, as section 2 of the
-skill requires. If a check is re-run or a new one starts after the wake,
-register this template again only for that changed check set; a wait whose
-predicate already holds wakes at once.
+`expiresAt` bounds a pull request whose checks never start or whose expected
+check never appears. The woken turn still reconciles commit statuses from other
+providers, as section 2 of the skill requires. If a check is re-run or a new
+one starts after the wake, register this template again only for that changed
+check set; a wait whose predicate already holds wakes at once.
 
 ### CodeRabbit's formal review reached a terminal status
 

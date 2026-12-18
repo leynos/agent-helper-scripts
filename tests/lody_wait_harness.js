@@ -11,11 +11,13 @@
  * Each scenario answers the command a template issues:
  *
  * - `isdone`, `list`: `{exitCode, stdout, stderr}`
- * - `head`, `checks`: `{exitCode, stdout, stderr}`
+ * - `head`: `{exitCode, stdout, stderr}`, for `gh pr view --json headRefOid`
+ * - `rollup`: `{exitCode, stderr, body}`, where `body` is the `gh pr view` JSON
+ *   (`headRefOid` and `statusCheckRollup`) that the template's `--jq` reduces
  * - `status`: `{exitCode, stderr, body}`, where `body` is the REST status object
  * - `comments`: `{exitCode, stderr, pages}`, where `pages` are arrays of comments
  *
- * `status` and `comments` run the template's own `--jq` filter through the real
+ * `rollup`, `status` and `comments` run the template's own `--jq` filter through the real
  * `jq`, once per page for `comments` as `gh api --paginate --jq` does, so the
  * filter is part of what is under test. Any command outside these shapes, a
  * call that is not a single object, or a missing scenario entry throws.
@@ -46,8 +48,18 @@ function makeCtx(scenario, calls) {
       calls.push([command, ...args]);
       if (command === 'comenq' && args[0] === 'isdone') return answer(scenario, 'isdone');
       if (command === 'comenq' && args[0] === 'list') return answer(scenario, 'list');
-      if (command === 'gh' && args[0] === 'pr' && args[1] === 'view') return answer(scenario, 'head');
-      if (command === 'gh' && args[0] === 'pr' && args[1] === 'checks') return answer(scenario, 'checks');
+      if (command === 'gh' && args[0] === 'pr' && args[1] === 'view') {
+        if (args.includes('statusCheckRollup') || args.some((a) => /statusCheckRollup/.test(a))) {
+          if (!args.includes('--jq')) throw new Error('rollup read without --jq');
+          const r = scenario.rollup;
+          if (r.exitCode !== 0) return answer(scenario, 'rollup');
+          return {
+            exitCode: 0, signal: null, stderr: '',
+            stdout: jq(args[args.indexOf('--jq') + 1], r.body),
+          };
+        }
+        return answer(scenario, 'head');
+      }
       if (command === 'gh' && args[0] === 'api') {
         const filter = args[args.indexOf('--jq') + 1];
         if (args.includes('--jq') === false) throw new Error('gh api without --jq');

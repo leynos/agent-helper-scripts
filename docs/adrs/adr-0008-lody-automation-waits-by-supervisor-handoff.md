@@ -34,6 +34,11 @@ polling. The Lody wait is the preferred mechanism for the long wait that
 remains after that round, so it extends the order rather than replacing any
 step, and its CI template reads `gh` on the Lody host rather than `vk watch`.
 
+The CI template reads the complete `statusCheckRollup`, as the foreground
+observer does, because `gh pr checks` deduplicates checks and can hide a
+pending matrix leg. It also carries the expected check identities and waits
+while any is missing.
+
 The scrutineer never registers a wait. After one complete foreground round, when
 `LODY_SESSION_ID` is set and a templated wait is still pending, it returns the
 status `lody-wait-proposed` with a ready-to-register command and every pending

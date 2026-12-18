@@ -29,10 +29,13 @@ from lody_wait_support import (
     ROOT,
     WAITS,
     comment,
+    check_run,
     head_reply,
     render,
     reply,
+    rollup_reply,
     run,
+    status_context,
 )
 from skill_contract_support import normalize, section
 from subagent_manifest import load_subagent_entry
@@ -126,37 +129,20 @@ def test_comenq_prose_makes_the_agent_select_the_template_by_isdone_help() -> No
 # --- CI ---------------------------------------------------------------------
 
 
-def checks(*buckets: tuple[str, str], code: int | None = None) -> dict[str, object]:
-    """Script a `gh pr checks --json name,bucket` response.
+def ci(
+    *entries: dict[str, object],
+    expected: list[str] | None = None,
+    oid: str = HEAD,
+) -> Outcome:
+    """Run the CI template against a scripted `statusCheckRollup`.
 
     Parameters
     ----------
-    *buckets : tuple[str, str]
-        One `(name, bucket)` pair per check, where the bucket is one of
-        `pass`, `fail`, `pending`, `skipping` or `cancel`.
-    code : int | None
-        Exit code to script. When omitted it follows `gh`: 8 if any check is
-        pending, else 1 if any is neither passed nor skipped, else 0.
-
-    Returns
-    -------
-    dict[str, object]
-        A response with `exitCode`, `stdout` (the JSON rows) and `stderr`.
-    """
-    rows = [{"name": name, "bucket": bucket} for name, bucket in buckets]
-    if code is None:
-        values = {bucket for _, bucket in buckets}
-        code = 8 if "pending" in values else 1 if values - {"pass", "skipping"} else 0
-    return reply(code, json.dumps(rows))
-
-
-def ci(scenario_checks: dict[str, object], oid: str = HEAD) -> Outcome:
-    """Run the CI template against a head and a checks response.
-
-    Parameters
-    ----------
-    scenario_checks : dict[str, object]
-        Scripted `gh pr checks` response, as built by `checks` or `reply`.
+    *entries : dict[str, object]
+        Rollup entries, built by `check_run` and `status_context`.
+    expected : list[str] | None
+        Check identities substituted for `EXPECTED_CHECKS`: plain names or
+        `WORKFLOW::NAME`.
     oid : str
         `headRefOid` that the scripted `gh pr view` reports; the template
         expects `HEAD`.
@@ -166,72 +152,121 @@ def ci(scenario_checks: dict[str, object], oid: str = HEAD) -> Outcome:
     Outcome
         The predicate's return value or thrown error, and its recorded calls.
     """
-    return run(render(CI), {"head": head_reply(oid), "checks": scenario_checks})
+    return run(
+        render(CI, expected=expected), {"rollup": rollup_reply(*entries, oid=oid)}
+    )
+
+
+def test_ci_reads_the_complete_rollup_not_the_deduplicated_view() -> None:
+    """The template reads `statusCheckRollup`, never `gh pr checks`."""
+    out = ci(check_run("build"))
+    assert out.calls and out.calls[0][:3] == ["gh", "pr", "view"], (
+        f"expected a `gh pr view` call, got {out.calls}"
+    )
+    assert "headRefOid,statusCheckRollup" in out.calls[0], (
+        f"the rollup must be requested with the head, got {out.calls[0]}"
+    )
+    assert not any(call[:3] == ["gh", "pr", "checks"] for call in out.calls), (
+        f"`gh pr checks` deduplicates and must not be used, got {out.calls}"
+    )
 
 
 def test_ci_pending_check_keeps_waiting() -> None:
-    """Any pending check means the wait continues."""
-    out = ci(checks(("build", "pass"), ("lint", "pending")))
-    assert out.waits, f"a pending check must return false, got {out}"
+    """A check run that is not completed means the wait continues."""
+    out = ci(check_run("build"), check_run("lint", "IN_PROGRESS", None))
+    assert out.waits, f"an in-progress check must return false, got {out}"
 
 
-def test_ci_no_checks_reported_keeps_waiting() -> None:
-    """Exit 1, empty output and `no checks reported` means not yet."""
-    out = ci(reply(1, "", "no checks reported on the 'x' branch"))
-    assert out.waits, f"`no checks reported` must return false, got {out}"
+@pytest.mark.parametrize("state", ["PENDING", "EXPECTED"])
+def test_ci_pending_status_context_keeps_waiting(state: str) -> None:
+    """A commit status in `PENDING` or `EXPECTED` means the wait continues."""
+    out = ci(check_run("build"), status_context("ci/other", state))
+    assert out.waits, f"a {state} status context must return false, got {out}"
 
 
-def test_ci_empty_check_list_keeps_waiting() -> None:
-    """An empty list is also not yet."""
-    out = ci(reply(0, "[]"))
-    assert out.waits, f"an empty check list must return false, got {out}"
+@pytest.mark.parametrize("pending_first", [True, False])
+def test_ci_hidden_duplicate_pending_leg_keeps_waiting(pending_first: bool) -> None:
+    """A pending matrix leg sharing a name with a finished one still waits.
+
+    `gh pr checks` keeps only the later-started of two checks that share job
+    name, workflow and event, so it can hide the pending one whichever order
+    the rollup lists them in.
+    """
+    legs = [
+        check_run("test", "COMPLETED", "SUCCESS"),
+        check_run("test", "IN_PROGRESS", None),
+    ]
+    out = ci(*(legs[::-1] if pending_first else legs))
+    assert out.waits, f"a duplicate pending leg must return false, got {out}"
 
 
-def test_ci_failed_check_resumes_naming_it() -> None:
-    """A failed check resumes with its name in the text and payload."""
-    out = ci(checks(("build", "pass"), ("lint", "fail"), ("docs", "skipping")))
-    assert out.resumes, f"a finished set must resume, got {out}"
-    assert "not passing: lint" in out.text, (
-        f"resume text must name the failed check, got {out.text!r}"
+def test_ci_no_checks_keeps_waiting() -> None:
+    """An empty rollup is not yet."""
+    out = ci()
+    assert out.waits, f"an empty rollup must return false, got {out}"
+
+
+def test_ci_missing_expected_check_keeps_waiting_when_all_visible_are_terminal() -> None:
+    """An expected check that has not appeared keeps the wait open."""
+    out = ci(check_run("build"), expected=["build", "integration"])
+    assert out.waits, f"a missing `integration` must return false, got {out}"
+
+
+def test_ci_missing_workflow_qualified_check_keeps_waiting() -> None:
+    """`WORKFLOW::NAME` requires the check in that workflow."""
+    out = ci(check_run("build", workflow="Other"), expected=["CI::build"])
+    assert out.waits, f"`CI::build` is absent from workflow CI, got {out}"
+
+
+def test_ci_expected_set_all_terminal_resumes() -> None:
+    """Every expected identity present and terminal resumes as a pass."""
+    out = ci(
+        check_run("build"),
+        check_run("integration", workflow="Nightly"),
+        status_context("ci/other"),
+        expected=["build", "Nightly::integration", "ci/other"],
     )
-    assert out.result["payload"] == {"failed": ["lint"]}, (
-        f"payload must list only `lint`, got {out.result['payload']}"
-    )
-
-
-def test_ci_all_passed_resumes() -> None:
-    """Passed and skipped checks resume as a pass."""
-    out = ci(checks(("build", "pass"), ("docs", "skipping")))
-    assert out.resumes, f"all-passed must resume, got {out}"
+    assert out.resumes, f"a complete terminal expected set must resume, got {out}"
     assert "passed" in out.text, f"resume text must say passed, got {out.text!r}"
     assert out.result["payload"] == {"failed": []}, (
         f"payload must list no failures, got {out.result['payload']}"
     )
 
 
-def test_ci_moved_head_resumes_as_superseded_without_reading_checks() -> None:
-    """A new head ends the wait before the check set is read."""
-    out = ci(checks(("build", "pending")), oid="b" * 40)
+def test_ci_failed_check_resumes_naming_it() -> None:
+    """A failed check or status resumes with its name in text and payload."""
+    out = ci(
+        check_run("build"),
+        check_run("lint", conclusion="FAILURE"),
+        check_run("docs", conclusion="SKIPPED"),
+        check_run("opt", conclusion="NEUTRAL"),
+        status_context("ci/other", "FAILURE"),
+    )
+    assert out.resumes, f"a finished set must resume, got {out}"
+    assert "not passing: lint, ci/other" in out.text, (
+        f"resume text must name the failures, got {out.text!r}"
+    )
+    assert out.result["payload"] == {"failed": ["lint", "ci/other"]}, (
+        f"payload must list lint and ci/other, got {out.result['payload']}"
+    )
+
+
+def test_ci_moved_head_resumes_as_superseded() -> None:
+    """A new head ends the wait even while checks are pending."""
+    out = ci(check_run("build", "IN_PROGRESS", None), oid="b" * 40)
     assert out.resumes, f"a moved head must resume, got {out}"
     assert "superseded" in out.text, (
         f"resume text must say superseded, got {out.text!r}"
     )
-    assert not any(call[:3] == ["gh", "pr", "checks"] for call in out.calls), (
-        f"checks must not be read after a head change, calls were {out.calls}"
+
+
+def test_ci_read_failure_throws() -> None:
+    """A failed `gh pr view` must not be taken for a finished set."""
+    out = run(
+        render(CI), {"rollup": {"exitCode": 4, "stderr": "HTTP 502", "body": {}}}
     )
-
-
-def test_ci_unexpected_exit_code_throws() -> None:
-    """A `gh` failure other than 0, 1 or 8 fails the check."""
-    out = ci(reply(4, "", "HTTP 502"))
-    assert out.threw is not None, f"exit 4 must throw, got {out}"
+    assert out.threw is not None, f"a failed read must throw, got {out}"
     assert "HTTP 502" in out.threw, f"the error must carry stderr, got {out.threw!r}"
-
-
-def test_ci_head_read_failure_throws() -> None:
-    """A failed head read must not be taken for a matching head."""
-    out = run(render(CI), {"head": reply(1, "", "boom"), "checks": checks()})
-    assert out.threw is not None, f"a failed head read must throw, got {out}"
 
 
 # --- CodeRabbit status ------------------------------------------------------
@@ -526,3 +561,15 @@ def test_lody_wait_follows_the_vk_watch_foreground_round() -> None:
     assert "[Lody wait](lody-automation-waits.md)" in operations, (
         "the vk watch timeout exit must point at the Lody wait"
     )
+
+
+def test_ci_template_prose_describes_the_rollup_and_expected_checks() -> None:
+    """The reference explains the rollup read and the `EXPECTED_CHECKS` source."""
+    text = normalize(WAITS.read_text(encoding="utf-8"))
+    for required in (
+        "reads the complete `statusCheckRollup` of `gh pr view`",
+        "which deduplicates checks that share a job name",
+        "the contents of its `expected-checks.txt`",
+        "returns `false` while any expected identity is missing",
+    ):
+        assert required in text, f"the wait reference must retain {required!r}"

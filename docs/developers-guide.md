@@ -1815,7 +1815,9 @@ extracts each `js` fence from
 `skills/pr-babysitting/references/lody-automation-waits.md`, substitutes
 literals for its placeholders, and runs it under Node through
 `tests/lody_wait_harness.js` against a scripted `ctx.exec`, covering the
-`comenq isdone` and `comenq list` branches, the CI, CodeRabbit-status and
+`comenq isdone` and `comenq list` branches, the CI predicate (the complete
+`statusCheckRollup`, including a hidden duplicate pending leg, `StatusContext`
+entries and a missing expected check), and the CodeRabbit-status and
 assessment-reply predicates, and their thrown errors. The harness runs the
 templates' own `--jq` filters through the real `jq`.
 `tests/test_lody_automation_waits_properties.py` drives the same predicates
@@ -1826,8 +1828,7 @@ the wait-counts-only-after-a-wait-ID and Lody preference wording in
 `tests/test_subagent_definitions.py` keeps the scrutineer phrase test. These
 tests need `node` and `jq`, and skip at collection when either is missing; CI
 installs Node 22 with `actions/setup-node`. When a template changes, run
-`uv run pytest tests/test_lody_automation_waits.py
-tests/test_lody_automation_waits_properties.py`.
+`uv run pytest tests/test_lody_automation_waits.py tests/test_lody_automation_waits_properties.py`.
 
 ### Skill manifest tooling dependencies
 

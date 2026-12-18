@@ -23,10 +23,11 @@ from lody_wait_support import (
     CI,
     HEAD,
     MISSING_PREREQUISITES,
-    head_reply,
+    check_run,
     render,
-    reply,
+    rollup_reply,
     run_cases,
+    status_context,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -168,70 +169,140 @@ def test_assessment_sole_unseen_revision_on_its_page_is_always_found(
             ], f"expected {cid}@{now} to be reported again, got {out.result}"
 
 
-BUCKETS = st.sampled_from(["pass", "fail", "pending", "skipping", "cancel"])
-CHECKS = st.lists(
-    st.tuples(st.text("abcdefgh", min_size=1, max_size=4), BUCKETS),
-    max_size=8,
-    unique_by=lambda c: c[0],
+NAMES = st.sampled_from(["build", "lint", "test", "docs", "integration"])
+WORKFLOWS = st.sampled_from(["CI", "Nightly"])
+RUN_STATES = st.sampled_from(
+    [
+        ("COMPLETED", "SUCCESS"),
+        ("COMPLETED", "FAILURE"),
+        ("COMPLETED", "SKIPPED"),
+        ("COMPLETED", "NEUTRAL"),
+        ("COMPLETED", "CANCELLED"),
+        ("IN_PROGRESS", None),
+        ("QUEUED", None),
+    ]
+)
+STATUS_STATES = st.sampled_from(["SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED"])
+ENTRIES = st.one_of(
+    st.tuples(st.just("run"), NAMES, WORKFLOWS, RUN_STATES),
+    st.tuples(
+        st.just("status"),
+        st.sampled_from(["ci/a", "ci/b"]),
+        st.just(""),
+        STATUS_STATES,
+    ),
 )
 
 
-def gh_exit_code(buckets: set[str]) -> int:
-    """Classify a set of check buckets as `gh pr checks` does.
+def build_entry(entry: tuple[Any, ...]) -> dict[str, Any]:
+    """Build a rollup entry from a drawn tuple.
 
     Parameters
     ----------
-    buckets : set[str]
-        The distinct buckets present: `pass`, `fail`, `pending`, `skipping`
-        or `cancel`.
+    entry : tuple[Any, ...]
+        `("run", name, workflow, (status, conclusion))` or
+        `("status", context, "", state)`.
 
     Returns
     -------
-    int
-        8 when any check is pending; otherwise 1 when any bucket is neither
-        `pass` nor `skipping`; otherwise 0.
+    dict[str, Any]
+        The matching `check_run` or `status_context` entry.
     """
-    if "pending" in buckets:
-        return 8
-    return 1 if buckets - {"pass", "skipping"} else 0
+    kind, name, workflow, state = entry
+    if kind == "run":
+        return check_run(name, state[0], state[1], workflow)
+    return status_context(name, state)
+
+
+def is_pending(entry: tuple[Any, ...]) -> bool:
+    """Classify a drawn entry as the foreground observer does.
+
+    Parameters
+    ----------
+    entry : tuple[Any, ...]
+        A drawn entry, as for `build_entry`.
+
+    Returns
+    -------
+    bool
+        True for a check run that is not completed, or a status context in
+        `PENDING` or `EXPECTED`.
+    """
+    kind, _, _, state = entry
+    if kind == "run":
+        return state[0] != "COMPLETED"
+    return state in ("PENDING", "EXPECTED")
+
+
+def is_passing(entry: tuple[Any, ...]) -> bool:
+    """Classify a terminal drawn entry as passing or not.
+
+    Parameters
+    ----------
+    entry : tuple[Any, ...]
+        A drawn entry, as for `build_entry`.
+
+    Returns
+    -------
+    bool
+        True for a check run concluding `SUCCESS`, `NEUTRAL` or `SKIPPED`, or
+        a status context in `SUCCESS`.
+    """
+    kind, _, _, state = entry
+    if kind == "run":
+        return state[1] in ("SUCCESS", "NEUTRAL", "SKIPPED")
+    return state == "SUCCESS"
 
 
 @settings(max_examples=40, deadline=None)
-@given(st.lists(st.tuples(CHECKS, st.booleans()), min_size=1, max_size=20))
+@given(
+    st.lists(
+        st.tuples(
+            st.lists(ENTRIES, max_size=8),
+            st.lists(st.sampled_from(["build", "integration", "ci/a", "CI::lint"]), max_size=3),
+            st.booleans(),
+        ),
+        min_size=1,
+        max_size=20,
+    )
+)
 def test_ci_waits_only_while_a_check_is_missing_or_pending(
-    drawn: list[tuple[list[tuple[str, str]], bool]],
+    drawn: list[tuple[list[tuple[Any, ...]], list[str], bool]],
 ) -> None:
-    """Pending while no check exists or one is pending; else it resumes."""
-    cases = []
-    for checks, moved in drawn:
-        buckets = {b for _, b in checks}
-        rows = [{"name": n, "bucket": b} for n, b in checks]
-        stderr = "no checks reported" if not checks else ""
-        code = 1 if not checks else gh_exit_code(buckets)
-        cases.append(
-            (
-                render(CI),
-                {
-                    "head": head_reply("f" * 40 if moved else HEAD),
-                    "checks": reply(code, json.dumps(rows) if checks else "", stderr),
-                },
-            )
+    """Wait while a check is pending or an expected one is missing."""
+    cases = [
+        (
+            render(CI, expected=expected),
+            {
+                "rollup": rollup_reply(
+                    *(build_entry(e) for e in entries),
+                    oid="f" * 40 if moved else HEAD,
+                )
+            },
         )
-    for (checks, moved), out in zip(drawn, run_cases(cases)):
+        for entries, expected, moved in drawn
+    ]
+    for (entries, expected, moved), out in zip(drawn, run_cases(cases)):
         assert out.threw is None, f"the predicate threw: {out.threw}"
         if moved:
             # A changed headRefOid always supersedes, whatever the checks say.
             assert out.resumes and "superseded" in out.text, (
                 f"a moved head must resume as superseded, got {out}"
             )
-            assert not any(call[:3] == ["gh", "pr", "checks"] for call in out.calls), (
-                f"checks were read after a head change: {out.calls}"
+            continue
+        missing = any(
+            (want not in {f"{e[2]}::{e[1]}" for e in entries})
+            if "::" in want
+            else (want not in {e[1] for e in entries})
+            for want in expected
+        )
+        if not entries or any(is_pending(e) for e in entries) or missing:
+            assert out.waits, (
+                f"pending, empty or missing {expected} in {entries}: got {out}"
             )
-        elif not checks or any(b == "pending" for _, b in checks):
-            assert out.waits, f"missing or pending checks {checks} must wait, got {out}"
         else:
-            failed = [n for n, b in checks if b not in ("pass", "skipping")]
-            assert out.resumes, f"terminal checks {checks} must resume, got {out}"
+            failed = [e[1] for e in entries if not is_passing(e)]
+            assert out.resumes, f"terminal {entries} must resume, got {out}"
             assert out.result["payload"] == {"failed": failed}, (
-                f"expected failed={failed} for {checks}, got {out.result['payload']}"
+                f"expected failed={failed} for {entries}, got {out.result['payload']}"
             )

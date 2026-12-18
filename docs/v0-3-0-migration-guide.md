@@ -342,7 +342,8 @@ restart, and resumes the session as a new turn when the predicate holds. The
 templates for the four waits that can outlast a turn live in
 [waiting through Lody automation](../skills/pr-babysitting/references/lody-automation-waits.md):
 a queued `comenq` request leaving the queue (`comenq isdone`, with a
-`comenq list` fallback for older releases), every CI check becoming terminal,
+`comenq list` fallback for older releases), every CI check in the complete
+`statusCheckRollup` becoming terminal with every expected check present,
 CodeRabbit's formal review reaching a terminal status, and a reply to a posted
 assessment question. A wait counts as monitoring only once registration has
 returned a wait ID.
