@@ -1434,8 +1434,9 @@ when one is missing. The behavioural modules are
 `tests/test_scrutineer_actions_procedures.py`, and
 `tests/test_scrutineer_ci_wait_properties.py`. The vk watch procedure test,
 `tests/test_vk_watch_procedure.py`, is separate: it needs only `bash`, `jq` and
-`timeout`, skips at collection when `jq` or `timeout` is missing, and uses a
-stub `vk`, `gh` and `date`, so it needs no `vk` install, GitHub App or network.
+`timeout`, and its tests are collected but skipped, through a module-level
+`skipif` mark, when `jq` or `timeout` is missing. It uses a stub `vk`, `gh` and
+`date`, so it needs no `vk` install, GitHub App or network.
 
 ### Test helper: `tests/scrutineer_actions_support.py`
 
