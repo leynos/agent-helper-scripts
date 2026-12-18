@@ -660,12 +660,17 @@ changes take effect together. The procedures live in the
 ## The vidai-mock skill targets VidaiMock 0.5.0
 
 The [`vidai-mock`](../skills/vidai-mock/SKILL.md) skill previously targeted
-VidaiMock 0.3.1. It now targets 0.5.0 and documents scripted scenario playback
-and request recording with `--seen`, which need 0.5.0.
+VidaiMock 0.3.1. It now targets 0.5.0 and documents scripted scenario playback,
+added in VidaiMock 0.4.0, and request recording with `--seen`, which needs
+0.5.0.
 
 ### Migrating
 
 - Run `install-skills` to refresh the deployed skill.
 - Install VidaiMock 0.5.0, for example with
   `cargo install vidaimock --version 0.5.0`, before using scenario playback or
-  `--seen`. `get-ai-tooling` still downloads v0.1.2.
+  `--seen`. `get-ai-tooling` still downloads v0.1.2 into `~/.local/bin`, which
+  may come before `~/.cargo/bin` on `PATH`. Confirm the binary the shell runs
+  with `command -v vidaimock` and `vidaimock --version`; if it is the older
+  release, run `~/.cargo/bin/vidaimock` by its full path or remove
+  `~/.local/bin/vidaimock`.

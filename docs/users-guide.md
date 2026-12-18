@@ -1425,6 +1425,18 @@ an older release than the skill documents and some documented commands and
 flags may not be available. Install 0.5.0, for example with
 `cargo install vidaimock --version 0.5.0`, to match.
 
+`get-ai-tooling` installs into `~/.local/bin`, while Cargo installs into
+`~/.cargo/bin`. If `~/.local/bin` comes first on `PATH`, the shell still runs
+the older binary. Check which binary runs and its version:
+
+```sh
+command -v vidaimock
+vidaimock --version
+```
+
+If it reports the older release, run `~/.cargo/bin/vidaimock` by its full path,
+or remove `~/.local/bin/vidaimock` so the Cargo binary is found.
+
 ## Nextest
 
 The [`nextest`](../skills/nextest/SKILL.md) skill covers `cargo-nextest`, the

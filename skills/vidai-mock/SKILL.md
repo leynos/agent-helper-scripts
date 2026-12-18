@@ -513,8 +513,9 @@ Behaviour to design around, checked against 0.5.0:
   split cannot fall inside a `data:` line.
 - `:vidai-split` ends a server write; it does not control what the client
   reads. TCP does not preserve write boundaries, so adjacent writes can arrive
-  in one read unless a `:vidai-delay` spaces them. Assert on the bytes the
-  client actually reads, not on an expected split.
+  in one read. A `:vidai-delay` between them makes separate reads more likely
+  but cannot guarantee them. Assert on the bytes the client actually reads, not
+  on an expected split.
 - Put `:vidai-cut` in its own block with a short `:vidai-delay`. A cut
   straight after an event can discard that event's writes before they reach the
   socket.
