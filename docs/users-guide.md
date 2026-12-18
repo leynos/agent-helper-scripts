@@ -1876,7 +1876,27 @@ can still prevent a clean verdict. If the observation deadline arrives first,
 pending checks and missing current-head reviews are reported as incomplete,
 never as clean.
 
-For a github.com pull request, `scrutineer` prefers GitHub Event Streams for a
+For a github.com pull request, `scrutineer` first uses `vk watch` when it is
+installed and set up (it is optional; the scrutineer checks `vk watch --help`
+rather than the `vk` version). The watch reads as a GitHub App installation
+and, with `--required`, waits for the complete set of required checks at the
+pinned head. A passing result covers required checks only: it is not review
+approval, and non-required checks and review threads are read separately. The
+scrutineer gives the procedure the end of its observation budget, which sets
+each watch's timeout, and reports incomplete evidence when no time is left.
+Because `vk watch` pins only the head, a pass is checked once more against the
+live head and base, and a change of either reports `superseded`. Exit 0 is a
+verdict unless `evidence_complete` is false or, when present,
+`requirements_complete` is false (that field appears only with `--required`).
+The
+[wait procedure](../skills/pr-babysitting/references/operations.md#prefer-vk-watch)
+states the exit codes, and the
+[vk users' guide](https://github.com/leynos/vk/blob/main/docs/users-guide.md#set-up-the-github-app)
+describes the App set-up. On exit 5 with `no_required_checks`, the watch is
+rerun once without `--required` before any fallback. On exit 2 with
+`host_config_missing` (or another host configuration code), exit 3 or 5, the
+scrutineer uses the fallbacks and never creates credentials itself. Without
+`vk watch`, or on those exits, it prefers GitHub Event Streams for a
 check-suite wait when `gh` is 2.105.0 or later, preview access is enabled, and
 the runtime can run the joined foreground observer loop. It reconciles the live
 PR head and complete check set on attach, reconnect, event, and independent

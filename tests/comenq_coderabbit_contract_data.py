@@ -137,6 +137,10 @@ REQUIRED_SKILL_RULES = {
         "A check-suite event is not a completed review and does not authorize "
         "dispatch, readiness, or merge."
     ),
+    "vk watch scope": (
+        "A passing `vk watch` covers CI only: it does not replace `comenq await` "
+        "or reading the review surfaces."
+    ),
 }
 
 #: Rules that assign work to a named agent role, and the role each names.

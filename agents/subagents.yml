@@ -628,7 +628,8 @@ agent_tools_subagents:
       typecheck, unit and behavioural tests, Markdown lint, Mermaid
       validation, Molecule role tests). Provides CodeRabbit review monitoring
       through an explicitly requested `coderabbit review --agent` pass and
-      monitors GitHub Actions success/failure, preferring GitHub Event Streams
+      monitors GitHub Actions success/failure, preferring `vk watch` when
+      installed and set up for pull-request CI waits, then GitHub Event Streams
       for pull-request check-suite waits and falling back to bounded polling:
       `gh run watch` for standalone Actions runs, and direct status reads for
       uncovered commit statuses, older CLIs, and unavailable preview access.
@@ -949,11 +950,41 @@ agent_tools_subagents:
         review content from any interpretation.
 
       GitHub Actions monitoring (when requested):
+      - Prefer `vk watch` for a github.com pull request when it is installed
+        and set up: it is optional, so use it only when `vk watch --help`
+        succeeds and lists `--required`, and otherwise take the paths below.
+        The invocation, the handling of every exit code and the limits of an
+        exit 0 are stated once, in
+        `skills/pr-babysitting/references/operations.md#prefer-vk-watch`; follow
+        that section. Run it as one foreground call, in line with the
+        foreground-only rule above. Set `head_sha`, `base_sha` (the assigned
+        head and base), `pr_url`, `evidence_dir="$bundle_dir"` and
+        `vk_deadline` (the end of the
+        remaining observation budget, in Unix seconds), and run the block in
+        that section as published, without editing its timeout: it works out
+        the time left before every invocation, passes it as `--timeout` (never
+        more than 24 hours), starts no watch when no time is left, and writes
+        `vk-watch-N.json`, `vk-watch-N.err` and `vk-watch-N.status` to the
+        bundle for each invocation N, so a retry never overwrites an earlier
+        diagnostic. After a pass it reads the live head and base once and
+        reports `superseded` if either differs from the assignment. It ends by
+        printing `vk_outcome`. Act on that outcome as the section states:
+        `no-budget` is reported as incomplete CI evidence, `bad-input` is
+        corrected once, `superseded` is reported, and the block reruns once
+        without `--required` on `no_required_checks`, and reports a fallback
+        for exit 2 with a host configuration code such as `host_config_missing`,
+        exit 3 or exit 5, which continue with the paths below. Record the exit
+        code and the diagnostic as the reason for any fallback; never create
+        credentials or configuration. Report a passing result
+        as CI evidence only, never as review approval. Standalone Actions runs
+        and post-merge or exact-commit jobs that are not on a pull request
+        skip this step.
       - Establish the repository (`OWNER/REPO`), expected commit SHA, PR or
         post-merge integration scope, requested workflows or run IDs, and
         observation deadline. Use explicit `--repo "$repo"` and run IDs;
         never rely on interactive run selection or the current checkout.
-      - For a github.com pull request, prefer the Event Streams wait when `gh`
+      - For a github.com pull request without a usable `vk watch`, prefer the
+        Event Streams wait when `gh`
         is 2.105.0 or later, Event Streams preview access is enabled for the
         authenticated account, and this runtime can run the joined background
         observer loop below, read its local logs, and stop the listener during

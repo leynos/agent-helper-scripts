@@ -46,19 +46,217 @@ through `repos/OWNER/REPO/commits/HEAD_SHA/status`, not a check run; see
 ## Wait for PR CI
 
 Use one transport-selection procedure for hosted pull-request checks. Prefer
-GitHub Event Streams when the pull request is on github.com, `gh` is 2.105.0 or
-later, Event Streams preview access is enabled for the authenticated account,
-and the runtime can run the joined background observer loop below, read its
-local logs, and stop the listener during the call. Use the
-[bounded polling fallback](#bounded-ci-polling-fallback) for standalone Actions
-runs, exact-commit or post-merge jobs, older CLIs, non-github.com hosts,
-accounts without preview access, runtimes that cannot run the joined observer
-loop, and waits whose only coverage is required commit statuses, which the
-stream does not carry. For an eligible PR with Actions checks and an uncovered
-required status, keep the stream for the Actions checks and poll only the
-uncovered status; reserve full polling for a wait with no eligible stream
-coverage. Check `gh --version` before selecting the stream; an older CLI uses
-the fallback.
+[`vk watch`](#prefer-vk-watch) when it is installed and set up; when it is not,
+or it exits 3 or 5, prefer GitHub Event Streams when the pull request is on
+github.com, `gh` is 2.105.0 or later, Event Streams preview access is enabled
+for the authenticated account, and the runtime can run the joined background
+observer loop below, read its local logs, and stop the listener during the
+call. Use the [bounded polling fallback](#bounded-ci-polling-fallback) for
+standalone Actions runs, exact-commit or post-merge jobs, older CLIs,
+non-github.com hosts, accounts without preview access, runtimes that cannot run
+the joined observer loop, and waits whose only coverage is required commit
+statuses, which the stream does not carry. For an eligible PR with Actions
+checks and an uncovered required status, keep the stream for the Actions checks
+and poll only the uncovered status; reserve full polling for a wait with no
+eligible stream coverage. Check `gh --version` before selecting the stream; an
+older CLI uses the fallback.
+
+### Prefer `vk watch`
+
+`vk watch` is optional. It needs the `vk` command and a GitHub App installation
+set up as described in
+[the vk users' guide](https://github.com/leynos/vk/blob/main/docs/users-guide.md#set-up-the-github-app).
+Use it for a github.com pull request only when `vk watch --help` succeeds and
+lists `--required`; do not decide from the `vk` version, because the subcommand
+is newer than some releases. Without it, use the paths below.
+
+Set `head_sha` and `base_sha` (the candidate's full 40-character head and base
+SHAs), `pr_url`, `evidence_dir` and `vk_deadline`, then run this block.
+`vk_deadline` is the time the observation must end, as Unix seconds, for example
+`vk_deadline=$(( $(date +%s) + 600 ))`. The block works out the time left
+before every invocation, including the rerun, and gives `vk watch` that much as
+`--timeout`, in whole seconds and never more than 24 hours, the longest
+`vk watch` accepts. It keeps stdout, stderr and the exit status of every
+invocation in `evidence_dir`, works under `set -e`, reruns once without
+`--required` when the base requires no checks, and, because `vk watch` pins the
+head but not the base, reads the live head and base once after a pass and
+reports `superseded` if either differs from `head_sha` or `base_sha` (an
+unreadable identity reports `pass-incomplete`). It ends by printing
+`vk_outcome`, `vk_status` and `vk_run`, the number in the last invocation's
+file names (`vk_status` is `none` when no watch ran). Running the block again
+continues the numbering after the highest number in any earlier file, so a
+restart keeps the earlier evidence. It needs `jq`.
+
+```bash
+vk_run=0
+for vk_file in "$evidence_dir"/vk-watch-*; do
+  vk_n=${vk_file##*/vk-watch-}
+  vk_n=${vk_n%%.*}
+  case $vk_n in
+    ''|*[!0-9]*) ;;
+    *) if [ "${#vk_n}" -le 9 ] && [ "$((10#$vk_n))" -gt "$vk_run" ]; then
+         vk_run=$((10#$vk_n))
+       fi ;;
+  esac
+done
+vk_status=none
+vk_code=
+vk_spent=no
+vk_watch() {
+  vk_left=$((vk_deadline - $(date +%s)))
+  if [ "$vk_left" -lt 1 ]; then vk_spent=yes; return 0; fi
+  if [ "$vk_left" -gt 86400 ]; then vk_left=86400; fi
+  vk_run=$((vk_run + 1))
+  vk_prefix="$evidence_dir/vk-watch-$vk_run"
+  vk_status=0
+  vk watch "$@" --expect-head "$head_sha" --timeout "${vk_left}s" --json "$pr_url" \
+    >"$vk_prefix.json" 2>"$vk_prefix.err" || vk_status=$?
+  printf '%s\n' "$vk_status" >"$vk_prefix.status"
+  vk_code=$(jq -r '.code // empty' "$vk_prefix.err" 2>/dev/null || true)
+}
+vk_bad=
+case ${vk_deadline:-} in
+  ''|*[!0-9]*|????????????????*)
+    echo "set vk_deadline to a Unix time in seconds, such as" \
+      '$(( $(date +%s) + 600 ))' >&2
+    vk_bad=vk_deadline ;;
+esac
+case ${base_sha:-} in
+  *[!0-9a-f]*) vk_base_ok=no ;;
+  *) [ "${#base_sha}" -eq 40 ] && vk_base_ok=yes || vk_base_ok=no ;;
+esac
+if [ "$vk_base_ok" = no ]; then
+  echo "set base_sha to the full 40-character base SHA of the candidate" >&2
+  vk_bad=${vk_bad:-base_sha}
+fi
+if [ -n "$vk_bad" ]; then
+  vk_outcome=bad-input
+else
+  vk_outcome=
+  vk_watch --required
+  if [ "$vk_status" -eq 5 ] && [ "$vk_code" = no_required_checks ]; then
+    vk_watch
+  fi
+fi
+if [ "$vk_spent" = yes ]; then
+  vk_outcome=no-budget
+elif [ -z "$vk_outcome" ]; then
+  case $vk_status in
+    0) vk_outcome=pass
+       jq -e '.evidence_complete != false and .requirements_complete != false' \
+         "$vk_prefix.json" >/dev/null 2>&1 || vk_outcome=pass-incomplete ;;
+    1) vk_outcome=failed ;;
+    2) case $vk_code in
+         host_config_*|no_config_directory) vk_outcome=fallback ;;
+         *) vk_outcome=usage ;;
+       esac ;;
+    3|5) vk_outcome=fallback ;;
+    4) vk_outcome=superseded ;;
+    8) vk_outcome=timeout ;;
+    130) vk_outcome=interrupted ;;
+    *) vk_outcome=unexpected ;;
+  esac
+fi
+# `vk watch` pins the head but not the base, so a pass is the candidate's only
+# if the pull request still has the candidate's head and base. The identity is
+# read once, after the last watch, and kept beside that watch's files.
+if [ "$vk_outcome" = pass ] || [ "$vk_outcome" = pass-incomplete ]; then
+  vk_live="$evidence_dir/vk-watch-$vk_run.live"
+  vk_live_status=0
+  timeout 30s gh pr view "$pr_url" --json headRefOid,baseRefOid \
+    >"$vk_live.json" 2>"$vk_live.err" || vk_live_status=$?
+  vk_live_head=$(jq -r '.headRefOid // empty' "$vk_live.json" 2>/dev/null || true)
+  vk_live_base=$(jq -r '.baseRefOid // empty' "$vk_live.json" 2>/dev/null || true)
+  if [ "$vk_live_status" -ne 0 ] || [ -z "$vk_live_head" ] || [ -z "$vk_live_base" ]; then
+    vk_outcome=pass-incomplete
+  elif [ "$vk_live_head" != "$head_sha" ] || [ "$vk_live_base" != "$base_sha" ]; then
+    vk_outcome=superseded
+  fi
+fi
+printf 'vk_outcome=%s vk_status=%s vk_run=%s\n' "$vk_outcome" "$vk_status" "$vk_run"
+```
+
+Act on `vk_outcome` as the exit-code list below states: `pass` is a verdict to
+accept; `pass-incomplete` means read the live check set; `failed` is a verdict
+whose failure logs are captured; `fallback` means use the Event Streams or
+bounded polling paths, which stay with the agent; `usage` means correct the
+invocation once; `superseded`, `timeout`, `interrupted` and `unexpected` are
+reported. Two outcomes come from the inputs, not from `vk`: `no-budget` means
+no time was left to start the watch or its rerun, so the CI evidence is
+incomplete, report it as such and start no watch; `bad-input` means
+`vk_deadline` (Unix seconds) or `base_sha` was missing or malformed, the
+message names it, and no watch ran; correct it once. A `superseded` that
+follows exit 0 (`vk_status=0`) is the live head or base check: the pass belongs
+to an earlier candidate, so reassess the new one. Only a timeout may be
+followed by a new watch, as described below.
+
+Pass the deadline of the assignment's observation budget as `vk_deadline` and
+run the block as published: it sets `--timeout` from the time left, never above
+24 hours, so do not edit the timeout, and never wrap the block in a shorter
+`timeout`. Run it as one foreground call that stays open until the command
+exits, or as a background task when the runtime reports the task's completion;
+an agent restricted to foreground work, such as the scrutineer, uses the first.
+A runtime that can do neither for that long passes an earlier `vk_deadline` and
+runs the block again after exit 8 while budget remains; the new run takes the
+next evidence number. Stop a watch only through the task or process ID started
+for this wait; never kill by pattern.
+
+`vk` authenticates only as a GitHub App installation, so its reads spend the
+App's request allowance, not the caller's REST quota. `--required` decides on
+the checks the base branch requires: a required check that has not reported
+keeps the watch waiting until the deadline, so the first check-suite completion
+never ends it early, and a check that is not required cannot fail it. It needs
+the App to hold `Administration: read`.
+
+Only exit 0 and exit 1 write a result to stdout: one JSON document. Read
+`verdict`, `requirements_complete`, `evidence_complete`, `counts` (including
+`failed_required`), `target.state`, `target.head_sha`, and
+`check_items.items[]` (each with `name`, `kind`, `state`, `required`, and `url`
+when GitHub supplies one). Failed checks are listed first, and
+`check_items.truncated` says whether `--limit` cut the list. Every other exit
+writes nothing to stdout and one diagnostic JSON line to stderr, with `class`,
+`code`, `retryable`, `message` and, for exit 8, `last_observation`. Keep stdout
+and stderr in separate files and record the exit status, with one set of files
+for every invocation, so a retry or a restart never overwrites the diagnostic
+that caused it and each diagnostic stays evidence and the reason for any
+fallback.
+
+- 0 `satisfied`: every selected check finished with success, neutral or
+  skipped. Treat it as a verdict unless `evidence_complete` is false or, when
+  present, `requirements_complete` is false; `requirements_complete` appears
+  only with `--required`, and an absent field is not false. If either is false,
+  read the live check set.
+- 1 `checks_failed`: a verdict. Capture the failure logs of every failed item,
+  starting from its `url`. Without `--required`, a `failed_required` of 0 means
+  only optional checks failed.
+- 2 `usage`: the invocation or the host configuration is invalid. With a host
+  configuration code (`host_config_missing`, `host_config_invalid` or
+  `no_config_directory`), the host is not set up for `vk watch`: use the
+  fallbacks at once, record the code, and do not create or edit credentials or
+  configuration. For any other usage error, correct the invocation once if the
+  message names it, then use the fallbacks.
+- 3 `authentication`: the key, the App or the installation cannot read the
+  target. Use the fallbacks and record the code.
+- 4 `superseded`: the head moved. Report the earlier evidence as superseded.
+  Watch the new head only when asked, with its full SHA as `--expect-head`.
+- 5 `observation_unavailable`: an unsupported capability, an unreadable policy
+  or an unclassifiable check. With code `no_required_checks`, the base requires
+  no checks: run once more without `--required` and handle that exit as above,
+  before the fallbacks. Otherwise use the fallbacks and record the code.
+- 8 `timeout`: not a verdict. Report the pending items from `last_observation`
+  as incomplete.
+- 130 `interrupted`: report it; it is not a verdict.
+
+Exit 0 from `--required` covers required checks only. It is not CodeRabbit
+approval, a completed review, resolved threads, or a pass of the non-required
+checks that readiness still inspects. When those matter, run `vk watch` without
+`--required` or read the live check set, and read the review surfaces
+separately.
+
+Use the Event Streams and bounded polling paths below, in that order, when
+`vk watch` is not available, when it ends with exit 3 or exit 5 or with exit 2
+with a host configuration code, and for standalone Actions runs and
+exact-commit or post-merge jobs that are not on a pull request.
 
 ### Prefer the event stream
 
@@ -225,9 +423,9 @@ the candidate after an event before attributing any outcome to a run or attempt.
 
 ```text
 Observe hosted CI for <repository/PR>, published head <SHA>, base <SHA>, with
-observation budget <DURATION>. Use the PR CI wait procedure above: prefer the
-Event Streams path when eligible and use the bounded polling fallback
-otherwise. The fallback watches Actions runs with `gh run watch` and reads
+observation budget <DURATION>. Use the PR CI wait procedure above: prefer
+`vk watch` when it is available, then the Event Streams path when eligible, and
+use the bounded polling fallback otherwise. The fallback watches Actions runs with `gh run watch` and reads
 commit statuses directly when no Actions run exists. Identify every relevant run/check, event, tested commit, and attempt;
 retrieve failing-step logs. Do not mutate the repository, rerun/cancel CI, post
 comments, request reviews, or merge.
