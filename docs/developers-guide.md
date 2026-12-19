@@ -1830,7 +1830,7 @@ tests need `node` and `jq`, and skip at collection when either is missing; CI
 installs Node 22 with `actions/setup-node`. When a template changes, run
 `uv run pytest tests/test_lody_automation_waits.py tests/test_lody_automation_waits_properties.py`.
 
-### Test helper for Lody waits
+### Test helper: `tests/lody_wait_support.py`
 
 `tests/lody_wait_support.py` lets the behavioural and property tests run the
 published wait predicates directly. Its `template` helper selects a `js` fence
