@@ -1407,8 +1407,14 @@ The skill documents the critical path, the run modes, provider and template
 configuration, the chaos controls, and the built-in diagnostic paths `/health`,
 `/status`, and `/metrics`.
 
-The skill targets `vidaimock` 0.3.1, and its commands were checked against that
-release. It ships from this repository, so `install-skills` delivers it with
+The skill targets `vidaimock` 0.5.0, and its commands were checked against that
+release. It covers scripted scenario playback, for replaying exact streams and
+faults, and request recording with `--seen`, for asserting what a client sent;
+see the skill's
+[scripted scenario playback](../skills/vidai-mock/SKILL.md#scripted-scenario-playback)
+and
+[request recording](../skills/vidai-mock/SKILL.md#asserting-what-the-mock-received)
+sections. It ships from this repository, so `install-skills` delivers it with
 the other skills and no separate skill checkout is needed. See the
 [migration guide](v0-2-0-migration-guide.md) if an earlier deployment installed
 the skill from its own repository.
@@ -1416,8 +1422,35 @@ the skill from its own repository.
 The `get-ai-tooling` helper, which runs only when `WITH_AI_TOOLING` is set,
 currently downloads v0.1.2, so a machine provisioned through the bootstrap runs
 an older release than the skill documents and some documented commands and
-flags may not be available. Install 0.3.1, for example with
-`cargo install vidaimock --version 0.3.1`, to match.
+flags may be unavailable.
+
+If VidaiMock is already installed, check its path and version before upgrading.
+
+```sh
+command -v vidaimock
+vidaimock --version
+```
+
+Check the effective Cargo install root in the environment and Cargo
+configuration. Cargo uses `CARGO_INSTALL_ROOT`, then `install.root`, then
+`$CARGO_HOME` (normally `~/.cargo`). It installs executables in
+`<install-root>/bin`, normally `~/.cargo/bin`.
+
+If the destination is free, run `cargo install vidaimock --version '=0.5.0'`.
+If the destination already contains the bootstrap binary
+(`~/.local/bin/vidaimock` when the root is `~/.local`) or another copy, choose
+a fresh root. The following example assumes that `~/.local/vidaimock-0.5.0` is
+unused.
+
+```sh
+cargo install vidaimock --version '=0.5.0' --root "$HOME/.local/vidaimock-0.5.0"
+```
+
+Use the chosen root for the remaining steps. Check
+`<install-root>/bin/vidaimock --version` by absolute path. Run that executable
+directly. To make it the default, prepend `<install-root>/bin` to `PATH` and
+clear Bash's command cache with `hash -r`. Run both checks above to confirm the
+shell selects the installed path and reports 0.5.0. Leave other copies in place.
 
 ## Nextest
 

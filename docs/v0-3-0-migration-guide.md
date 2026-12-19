@@ -656,3 +656,30 @@ changes take effect together. The procedures live in the
   earlier verdict read `NOTHING WAS VERIFIED`, and record that verdict as
   unchecked.
 - Replace `weave unsetup` with `weave setup --off` in local notes and scripts.
+
+## The vidai-mock skill targets VidaiMock 0.5.0
+
+The [`vidai-mock`](../skills/vidai-mock/SKILL.md) skill previously targeted
+VidaiMock 0.3.1. It now targets 0.5.0 and documents scripted scenario playback,
+added in VidaiMock 0.4.0, and request recording with `--seen`, which needs
+0.5.0.
+
+### Migrating
+
+- Run `install-skills` to refresh the deployed skill.
+- If VidaiMock is already installed, check its path and version before
+  upgrading to 0.5.0 for scenario playback or `--seen`. Run
+  `command -v vidaimock` and `vidaimock --version`. The bootstrap helper
+  `get-ai-tooling` still downloads v0.1.2 into `~/.local/bin`.
+- Check Cargo's install root. In order of precedence, Cargo uses
+  `CARGO_INSTALL_ROOT`, the `install.root` configuration key or `$CARGO_HOME`
+  (normally `~/.cargo`). If `<install-root>/bin/vidaimock` is free, run
+  `cargo install vidaimock --version '=0.5.0'`. If it already contains the
+  bootstrap binary or another copy, select a fresh root with `--root` as in the
+  [users' guide](users-guide.md#vidaimock).
+  Leave existing copies in place.
+- Verify `<install-root>/bin/vidaimock --version` by absolute path under the
+  chosen root. Use that path directly. To change the default, prepend
+  `<install-root>/bin` to `PATH` and run `hash -r` in Bash. Repeat
+  `command -v vidaimock` and `vidaimock --version` to confirm the installed
+  path and version 0.5.0.
