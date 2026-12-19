@@ -286,3 +286,22 @@ def test_stop_escalates_only_after_a_timeout(tmp_path: Path, *, timeout: bool) -
     if timeout:
         expected.extend([call.kill(), call.wait()])
     assert process.mock_calls == expected, f"unexpected shutdown sequence: {process.mock_calls}"
+
+
+@pytest.mark.parametrize("script", [":vidai-cut\n", 'event: message_start\ndata: {"type":"message_start"}\n\n'])
+def test_all_dropped_attempts_still_require_the_scripted_cut(tmp_path: Path, script: str) -> None:
+    """Missing event or cut invalidates a run even when every request drops.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Isolated scenario directory.
+    script : str
+        Fixture missing either the event or the cut directive.
+    """
+    (tmp_path / "cut-without-delay.sse").write_text(script, encoding="utf-8")
+    with (
+        patch.object(playback, "SCENARIO_DIR", tmp_path),
+        pytest.raises(AssertionError, match="expected one message_start event"),
+    ):
+        playback._hazard({"attempts": [None] * playback.HAZARD_ATTEMPTS})

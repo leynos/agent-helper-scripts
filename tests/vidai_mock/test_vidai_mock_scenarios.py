@@ -56,7 +56,7 @@ def server(pinned_binary: Path, tmp_path_factory: pytest.TempPathFactory) -> Ite
     with running_server(
         pinned_binary,
         tmp_path_factory.mktemp("vidai-scenarios"),
-        ["--config-dir", str(FIXTURE_CONFIG)],
+        ["--config-dir", str(FIXTURE_CONFIG), "--seen"],
     ) as running:
         yield running
 
@@ -88,6 +88,8 @@ def _stream_repeatedly(
     """
     context["response"] = None
     context["stream"] = None
+    cleared = server.request("GET", "/seen?clear=1")
+    assert cleared.status == 200, f"expected to clear recording, got {cleared.status}"
     attempts: list[StreamedResponse | None] = []
     for _ in range(count):
         try:
@@ -216,20 +218,45 @@ def _stream_body_json(context: dict[str, typ.Any], docstring: str) -> None:
     assert actual == expected, f"expected stream JSON {expected!r}, got {actual!r}"
 
 
+@then("the server recorded every explicit no-delay cut request")
+def _recorded_cuts(server: MockServer) -> None:
+    """Check the server-side request record independently of dropped replies."""
+    reply = server.request("GET", "/seen")
+    assert reply.status == 200, f"expected recording status 200, got {reply.status}"
+    entries = reply.json()
+    assert len(entries) == HAZARD_ATTEMPTS, (
+        f"expected {HAZARD_ATTEMPTS} recorded requests, got {len(entries)}"
+    )
+    for entry in entries:
+        assert entry["path"] == "/demo/v1/messages", f"unexpected route: {entry['path']!r}"
+        scenario = entry["headers"].get("x-vidai-scenario")
+        assert scenario == "cut-without-delay", f"unexpected explicit scenario: {scenario!r}"
+        assert entry["message"]["stream"] is True, f"expected streaming: {entry['message']!r}"
+
+
+def _cut_event() -> str:
+    """Verify the scripted event and immediate cut even when every reply drops."""
+    script = (SCENARIO_DIR / "cut-without-delay.sse").read_text(encoding="utf-8")
+    event = 'event: message_start\ndata: {"type":"message_start"}\n\n'
+    assert script.removesuffix("\n") == event + ":vidai-cut", (
+        f"expected one message_start event followed by an immediate cut, got {script!r}"
+    )
+    return event
+
+
 @then("at least one attempt lost the event before the cut")
 def _hazard(context: dict[str, typ.Any]) -> None:
     """Without a delay the cut can discard the event written just before it.
 
-    On 0.5.0 it reproduces on every attempt: the connection is dropped before
-    even the response head. Any received head must be a successful cut stream. An empty
-    body also counts as loss. Every surviving event must match the script. A release that fixes the hazard fails here, which is the signal to
-    update the skill.
+    On 0.5.0 the connection can drop before the response head. An empty
+    interrupted body also counts as loss. Every surviving event must match
+    the script. The explicit scenario header disables provider fallback.
     """
     attempts: list[StreamedResponse | None] = context["attempts"]
     assert len(attempts) == HAZARD_ATTEMPTS, (
         f"expected {HAZARD_ATTEMPTS} stream attempts, got {len(attempts)}"
     )
-    expected = _script_without_directives("cut-without-delay")
+    expected = _cut_event()
     lost = False
     for index, attempt in enumerate(attempts, start=1):
         if attempt is None:

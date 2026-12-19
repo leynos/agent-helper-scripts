@@ -70,12 +70,13 @@ Feature: Scripted scenario playback behaves as the vidai-mock skill documents
     And the stream ended without its terminating chunk
 
   Scenario: A cut with no delay can lose the event before it
-    Given the request header "x-test-case" is "cut-without-delay"
+    Given the request header "X-Vidai-Scenario" is "cut-without-delay"
     When I stream a POST to "/demo/v1/messages" with the JSON body 20 times
       """
       {"model": "demo-model", "stream": true}
       """
-    Then at least one attempt lost the event before the cut
+    Then the server recorded every explicit no-delay cut request
+    And at least one attempt lost the event before the cut
 
   Scenario: A scripted 404 answers even a streaming request with the body file
     Given the request header "x-test-case" is "missing"
