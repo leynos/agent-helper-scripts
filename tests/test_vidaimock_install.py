@@ -10,6 +10,8 @@ verification. They run in ``make test``; the suite itself does not.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+import contextlib
+from dataclasses import replace
 import hashlib
 import importlib
 import io
@@ -19,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import types
+from unittest.mock import patch
 
 import pytest
 
@@ -30,7 +33,13 @@ BINARY_BYTES = b"#!/bin/sh\necho vidaimock-test\n"
 
 @pytest.fixture(name="vm", scope="module")
 def vidaimock_pin_module() -> Iterator[types.ModuleType]:
-    """Load ``scripts/vidaimock_pin.py`` through the runtime path."""
+    """Load the installer module through its normal runtime import path.
+
+    Yields
+    ------
+    types.ModuleType
+        Imported ``vidaimock_pin`` module for installer tests.
+    """
     directory = str(SCRIPTS_PATH)
     sys.path.insert(0, directory)
     try:
@@ -55,7 +64,20 @@ def _digest(path: Path) -> str:
 
 @pytest.fixture(name="pin")
 def fabricated_pin(vm: types.ModuleType, tmp_path: Path) -> tuple[object, Path]:
-    """Return a pin for a fabricated archive, and the archive's location."""
+    """Create a pin and archive fixture without using the network.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module that constructs the pin value.
+    tmp_path
+        Per-test temporary directory for the fabricated archive.
+
+    Returns
+    -------
+    tuple[object, pathlib.Path]
+        Pin value and path to its local archive.
+    """
     archive = tmp_path / "source.tar.gz"
     _archive(archive)
     pin = vm.Pin(
@@ -81,7 +103,13 @@ def _fetcher(source: Path, calls: list[str]) -> Callable[[str, Path], None]:
 
 
 def test_the_committed_pin_is_complete(vm: types.ModuleType) -> None:
-    """The manifest the gate reads names a version, URL and both digests."""
+    """Check the committed manifest's version, release URL and digests.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    """
     pin = vm.load_pin(PIN_PATH)
 
     assert pin.version == "0.5.0", "expected the VidaiMock 0.5.0 release"
@@ -95,7 +123,17 @@ def test_the_committed_pin_is_complete(vm: types.ModuleType) -> None:
 def test_verifying_an_absent_binary_names_the_install_target(
     vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
 ) -> None:
-    """An empty home fails, and the message says which target repairs it."""
+    """Check that an empty install home reports its repair target.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    pin
+        Fabricated release pin and source archive.
+    tmp_path
+        Per-test directory used as the empty install home.
+    """
     with pytest.raises(vm.BinaryAbsentError, match="Run `make vidaimock`"):
         vm.verify_binary(tmp_path / "home", pin[0])
 
@@ -103,7 +141,17 @@ def test_verifying_an_absent_binary_names_the_install_target(
 def test_install_unpacks_a_verified_binary_and_is_idempotent(
     vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
 ) -> None:
-    """The first install downloads once; the second finds the release intact."""
+    """Check installation, archive cleanup and repeated-install reuse.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    pin
+        Fabricated release pin and source archive.
+    tmp_path
+        Per-test directory used as the install home.
+    """
     calls: list[str] = []
     home = tmp_path / "home"
 
@@ -121,7 +169,17 @@ def test_install_unpacks_a_verified_binary_and_is_idempotent(
 def test_a_changed_binary_fails_verification_and_is_replaced_by_install(
     vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
 ) -> None:
-    """Altered bytes are an absent release: verify names the target, install repairs."""
+    """Check that verification rejects altered bytes and install repairs them.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    pin
+        Fabricated release pin and source archive.
+    tmp_path
+        Per-test directory used as the install home.
+    """
     home = tmp_path / "home"
     binary = vm.install_binary(home, pin[0], _fetcher(pin[1], []))
     binary.write_bytes(b"#!/bin/sh\necho tampered\n")
@@ -138,7 +196,17 @@ def test_a_changed_binary_fails_verification_and_is_replaced_by_install(
 def test_an_archive_with_another_digest_is_never_unpacked(
     vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
 ) -> None:
-    """A download that is not the pinned archive leaves nothing installed."""
+    """Check that a mismatched archive is rejected before extraction.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    pin
+        Fabricated release pin and source archive.
+    tmp_path
+        Per-test directory used for the alternate archive and install home.
+    """
     other = tmp_path / "other.tar.gz"
     _archive(other, binary=b"something else")
     home = tmp_path / "home"
@@ -153,7 +221,17 @@ def test_an_archive_with_another_digest_is_never_unpacked(
 def test_a_non_executable_binary_is_rejected(
     vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
 ) -> None:
-    """The right bytes without the execute bit cannot start the suite."""
+    """Check that a matching but non-executable binary is rejected.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    pin
+        Fabricated release pin and source archive.
+    tmp_path
+        Per-test directory used as the install home.
+    """
     home = tmp_path / "home"
     binary = vm.install_binary(home, pin[0], _fetcher(pin[1], []))
     binary.chmod(0o644)
@@ -169,7 +247,17 @@ def test_a_non_executable_binary_is_rejected(
 def test_other_platforms_are_refused_clearly(
     vm: types.ModuleType, system: str, machine: str
 ) -> None:
-    """The archive is linux x64 only; anything else is named and refused."""
+    """Check that unsupported platform names appear in the error.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    system
+        Unsupported operating system supplied to the platform check.
+    machine
+        Unsupported architecture supplied to the platform check.
+    """
     with pytest.raises(vm.VidaiMockError, match=f"not {system}/{machine}"):
         vm.require_platform(system, machine)
 
@@ -177,7 +265,13 @@ def test_other_platforms_are_refused_clearly(
 
 
 def test_the_home_is_overridable_by_environment(vm: types.ModuleType) -> None:
-    """``VIDAI_MOCK_HOME`` relocates the install; the default is under the cache."""
+    """Check the configured install home and default cache location.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    """
     assert vm.default_home({"VIDAI_MOCK_HOME": "/elsewhere"}) == Path("/elsewhere"), (
         "VIDAI_MOCK_HOME should override the default"
     )
@@ -189,7 +283,15 @@ def test_the_home_is_overridable_by_environment(vm: types.ModuleType) -> None:
 def test_a_manifest_with_an_unknown_key_is_refused(
     vm: types.ModuleType, tmp_path: Path
 ) -> None:
-    """A pin that says more or less than the loader knows is not trusted."""
+    """Check that the manifest loader rejects unknown fields.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    tmp_path
+        Per-test directory for the modified manifest.
+    """
     manifest = tmp_path / "pin.toml"
     manifest.write_text(PIN_PATH.read_text().replace('root = "vidaimock"', 'root = "vidaimock"\nextra = "x"'))
 
@@ -197,12 +299,135 @@ def test_a_manifest_with_an_unknown_key_is_refused(
         vm.load_pin(manifest)
 
 
-def test_the_suite_fails_rather_than_skips_without_the_pinned_binary(tmp_path: Path) -> None:
-    """With nothing installed, the gate's suite errors naming ``make vidaimock``.
+@contextlib.contextmanager
+def _deny_cleanup(home: Path) -> Iterator[list[Path]]:
+    """Record and refuse only the current install's partial archive removal."""
+    archives: list[Path] = []
+    unlink = Path.unlink
 
-    This runs the suite in a child pytest whose install directory is empty. A
-    skip would exit zero with a summary of skips; the contract is a non-zero
-    exit, every test in error, and the repair instruction in the output.
+    def fail_partial_cleanup(path: Path, *, missing_ok: bool = False) -> None:
+        """Leave unrelated cleanup operations intact."""
+        if path.parent == home and path.suffix == ".partial":
+            archives.append(path)
+            raise OSError("partial cleanup denied")
+        unlink(path, missing_ok=missing_ok)
+
+    with patch.object(Path, "unlink", fail_partial_cleanup):
+        yield archives
+
+
+def test_failed_download_cleanup_adds_a_note_to_the_download_error(
+    vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
+) -> None:
+    """Preserve a download failure when removing its partial archive also fails.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    pin
+        Fabricated release pin and source archive.
+    tmp_path
+        Per-test directory used as the install home.
+    """
+    home = tmp_path / "home"
+
+    def failed_fetch(url: str, destination: Path) -> None:
+        """Raise the installer error for a failed download."""
+        raise vm.VidaiMockError(f"download of {url} failed")
+
+    with _deny_cleanup(home) as archives:
+        with pytest.raises(vm.VidaiMockError, match="download of .* failed") as caught:
+            vm.install_binary(home, pin[0], failed_fetch)
+
+    (archive,) = archives
+    assert any("partial cleanup denied" in note and str(archive) in note for note in caught.value.__notes__), (
+        "download error should carry a note naming the archive cleanup failure"
+    )
+
+
+def test_successful_install_with_failed_cleanup_reports_the_archive(
+    vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
+) -> None:
+    """Report cleanup failure after unpacking instead of returning success.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    pin
+        Fabricated release pin and source archive.
+    tmp_path
+        Per-test directory used as the install home.
+    """
+    home = tmp_path / "home"
+    with _deny_cleanup(home) as archives:
+        with pytest.raises(vm.VidaiMockError, match="cannot remove the downloaded archive") as caught:
+            vm.install_binary(home, pin[0], _fetcher(pin[1], []))
+
+    (archive,) = archives
+    assert str(archive) in str(caught.value), "cleanup error should identify the partial archive"
+
+
+def test_binary_read_error_is_not_reported_as_an_absent_binary(
+    vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
+) -> None:
+    """Preserve an I/O failure while hashing an installed binary.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    pin
+        Fabricated release pin and source archive.
+    tmp_path
+        Per-test directory used as the install home.
+    """
+    home = tmp_path / "home"
+    vm.install_binary(home, pin[0], _fetcher(pin[1], []))
+
+    with patch.object(vm, "_sha256", side_effect=OSError("read denied")):
+        with pytest.raises(vm.VidaiMockError, match="cannot read the pinned binary") as caught:
+            vm.verify_binary(home, pin[0])
+
+    assert not isinstance(caught.value, vm.BinaryAbsentError), (
+        "a binary read error must not be classified as an absent or altered binary"
+    )
+
+
+def test_relative_home_is_resolved_from_the_callers_working_directory(
+    vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
+) -> None:
+    """Resolve a relative release home before child working directories change.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    pin
+        Fabricated release pin and source archive.
+    tmp_path
+        Per-test directory used as the caller's working directory.
+    """
+    with contextlib.chdir(tmp_path):
+        actual = vm.release_root(Path("relative-home"), pin[0])
+
+    expected = (tmp_path / "relative-home").resolve() / "9.9.9" / "vidaimock"
+    assert actual.is_absolute(), "relative home should produce an absolute release path"
+    assert actual == expected, "release path should be resolved from the caller's working directory"
+
+
+def test_the_suite_fails_rather_than_skips_without_the_pinned_binary(tmp_path: Path) -> None:
+    """Check that the suite fails and names its install target when the pin is absent.
+
+    Parameters
+    ----------
+    tmp_path
+        Per-test directory containing the empty install home.
+
+    Notes
+    -----
+    The suite runs in a child pytest process with an empty install directory.
     """
     environment = {**os.environ, "VIDAI_MOCK_HOME": str(tmp_path / "empty")}
     completed = subprocess.run(  # noqa: S603 - runs this repository's own suite.
@@ -220,3 +445,84 @@ def test_the_suite_fails_rather_than_skips_without_the_pinned_binary(tmp_path: P
     assert "Run `make vidaimock`" in output, "missing binary should name the install target"
     assert "passed" not in output, "no tests should pass without the pin"
     assert "skipped" not in output, "an absent binary must fail the suite, not skip it"
+
+
+@pytest.mark.parametrize("version", ["", ".", "..", "a/b", "/absolute", "v/", "v\\x", "v\x00x"])
+def test_direct_pin_rejects_invalid_versions(
+    vm: types.ModuleType, pin: tuple[object, Path], version: str
+) -> None:
+    """Reject invalid directory names before any installation starts.
+
+    Parameters
+    ----------
+    vm : types.ModuleType
+        Installer under test.
+    pin : tuple[object, Path]
+        Valid local release to modify.
+    version : str
+        Invalid version component.
+    """
+    with pytest.raises(vm.VidaiMockError, match="version"):
+        replace(pin[0], version=version)
+
+
+def test_overlapping_installs_keep_independent_archives(
+    vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
+) -> None:
+    """Finish a second install while the first download awaits verification.
+
+    Parameters
+    ----------
+    vm : types.ModuleType
+        Installer under test.
+    pin : tuple[object, Path]
+        Pinned release and its local archive.
+    tmp_path : Path
+        Isolated home shared by both installations.
+    """
+    home = tmp_path / "home"
+    sibling = vm.release_root(home, pin[0]) / "unrelated"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_bytes(b"keep")
+    paths: list[Path] = []
+
+    def download(_url: str, destination: Path) -> None:
+        """Finish the overlapping request before returning to the first installer."""
+        paths.append(destination)
+        destination.write_bytes(pin[1].read_bytes())
+        if len(paths) == 1:
+            inner = vm.install_binary(home, pin[0], download)
+            assert inner.read_bytes() == BINARY_BYTES, "second install published incorrect bytes"
+            assert destination.is_file(), "second install removed the first download"
+
+    outer = vm.install_binary(home, pin[0], download)
+    assert len(set(paths)) == 2, f"expected two independent downloads, got {paths}"
+    assert outer.read_bytes() == BINARY_BYTES, "first install published incorrect bytes"
+    assert sibling.read_bytes() == b"keep", "install removed another file in the release tree"
+    assert not any(path.exists() for path in paths), f"partial downloads remain from {paths}"
+
+
+def test_install_refuses_a_redirected_release_directory(
+    vm: types.ModuleType, pin: tuple[object, Path], tmp_path: Path
+) -> None:
+    """A linked version directory must never redirect installation.
+
+    Parameters
+    ----------
+    vm : types.ModuleType
+        Installer under test.
+    pin : tuple[object, Path]
+        Pinned release and its local archive.
+    tmp_path : Path
+        Parent of the isolated home and neighbouring directory.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    neighbour = tmp_path / "other"
+    neighbour.mkdir()
+    (home / "9.9.9").symlink_to(neighbour, target_is_directory=True)
+    calls: list[str] = []
+    with pytest.raises(vm.VidaiMockError, match="symbolic link"):
+        vm.install_binary(home, pin[0], _fetcher(pin[1], calls))
+    assert not calls, f"unexpected downloads for a redirected directory: {calls}"
+    assert not list(neighbour.iterdir()), "a redirected install wrote outside its home"

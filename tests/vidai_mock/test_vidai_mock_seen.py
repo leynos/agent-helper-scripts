@@ -1,4 +1,11 @@
-"""Behavioural checks of the skill's ``--seen`` recording claims."""
+"""Validate the skill's request-recording claims against the pinned server.
+
+This module supplies the steps for ``features/vidai_mock_seen.feature``. Its
+scenarios check recorded methods, paths, headers and parsed messages, secret
+redaction, oldest-first sequence ordering, and reading or clearing the seen
+list. The module-scoped server enables ``--seen`` through ``vidai_support``;
+shared request steps come from ``conftest.py``. Together they detect changes
+in the recording contract documented by the vidai-mock skill."""
 
 from __future__ import annotations
 

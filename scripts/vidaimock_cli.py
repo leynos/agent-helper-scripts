@@ -23,6 +23,7 @@ install directory (by default ``~/.cache/vidaimock``).
 
 from __future__ import annotations
 
+import http.client
 from pathlib import Path
 import shutil
 import sys
@@ -46,21 +47,26 @@ def fetch(url: str, destination: Path) -> None:
 
     Parameters
     ----------
-    url
+    url : str
         URL from the selected, repository-pinned release manifest.
-    destination
+    destination : Path
         File path where the response bytes are written.
+
+    Returns
+    -------
+    None
+        Writes the response bytes to the destination file.
 
     Raises
     ------
     vidaimock_pin.VidaiMockError
-        Raised, naming the URL, when the request fails or times out.
+        Raised, naming the URL, when opening or reading the response fails or times out.
     """
     try:
         with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:  # noqa: S310 - URL from the selected pin, archive verified by digest.
             with destination.open("wb") as sink:
                 shutil.copyfileobj(response, sink)
-    except (urllib.error.URLError, TimeoutError) as error:
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as error:
         raise vidaimock_pin.VidaiMockError(f"download of {url} failed: {error}") from error
 
 
@@ -69,9 +75,9 @@ def install(*, pin: Path = DEFAULT_PIN, home: Path | None = None) -> None:
 
     Parameters
     ----------
-    pin
+    pin : Path
         The manifest naming the release and its digests.
-    home
+    home : Path or None
         Directory to install under; by default ``~/.cache/vidaimock``.
 
     Returns
@@ -91,9 +97,9 @@ def verify(*, pin: Path = DEFAULT_PIN, home: Path | None = None) -> None:
 
     Parameters
     ----------
-    pin
+    pin : Path
         The manifest naming the release and its digests.
-    home
+    home : Path or None
         Directory the release is installed under.
 
     Returns

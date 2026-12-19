@@ -1,9 +1,18 @@
-"""Exercise chunk framing across payloads, wire fragmentation and termination."""
+"""Exercise the incremental HTTP chunk reader across generated wire formats.
+
+These properties drive ``_Reader`` and ``_read_chunks`` in
+``tests/vidai_mock/vidai_support.py`` through a fragmented socket stand-in.
+Generated payloads, size spellings, extensions and read boundaries must retain
+chunk content and boundaries. Completion requires the final trailer empty
+line, and malformed payload delimiters must fail parsing. These controls
+check the harness used by the live VidaiMock scenarios without a network peer."""
 
 from __future__ import annotations
 
 import socket
 import typing as typ
+
+import pytest
 
 from hypothesis import given, strategies as st
 
@@ -28,7 +37,10 @@ class _FragmentedSocket:
     extension=st.booleans(),
     uppercase=st.booleans(),
     padding=st.integers(min_value=0, max_value=3),
-    ending=st.sampled_from([b"0\r\n\r\n", b"", b"0\r\n"]),
+    ending=st.sampled_from(
+        [b"0\r\n\r\n", b"", b"0\r\n", b"0\r\nX-Test: 1\r\n",
+         b"0\r\nX-Test: 1\r\n\r\n"]
+    ),
 )
 def test_chunk_reader_preserves_payload_and_requires_a_complete_terminator(
     chunks: list[bytes],
@@ -75,4 +87,22 @@ def test_chunk_reader_preserves_payload_and_requires_a_complete_terminator(
 
     assert response.body == b"".join(chunks), "chunk framing changed the payload"
     assert [chunk.data for chunk in response.chunks] == chunks, "chunk boundaries changed"
-    assert response.complete == (ending == b"0\r\n\r\n"), "EOF was mistaken for termination"
+    assert response.complete == ending.endswith(b"\r\n\r\n"), "EOF was mistaken for termination"
+
+
+@given(delimiter=st.binary(min_size=2, max_size=2).filter(lambda value: value != b"\r\n"))
+def test_chunk_reader_rejects_non_crlf_payload_delimiters(delimiter: bytes) -> None:
+    """Reject every two-byte delimiter except the HTTP CRLF delimiter.
+
+    Parameters
+    ----------
+    delimiter : bytes
+        A malformed delimiter placed after a complete one-byte chunk payload.
+    """
+    wire = b"1\r\na" + delimiter + b"0\r\n\r\n"
+    reader = _Reader(typ.cast("socket.socket", _FragmentedSocket([wire])))
+    response = StreamedResponse(status=200, headers={})
+
+    with pytest.raises(ValueError, match="HTTP chunk payload is not followed by CRLF"):
+        _read_chunks(reader, response)
+    assert not response.complete, "a malformed payload delimiter must never complete the body"

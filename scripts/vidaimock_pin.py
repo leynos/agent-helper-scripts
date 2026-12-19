@@ -19,13 +19,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+import errno
 import hashlib
 import os
 from pathlib import Path
 import platform
-import shutil
 import tarfile
+import tempfile
 import tomllib
+import uuid
 
 #: The platform the pinned archive was built for.
 SUPPORTED_PLATFORM = ("Linux", "x86_64")
@@ -82,6 +84,19 @@ class Pin:
     binary: str
     binary_sha256: str
 
+    def __post_init__(self) -> None:
+        """Keep release paths relative to their designated directories."""
+        for field in ("version", "root", "binary"):
+            value = getattr(self, field)
+            parts = value.split("/")
+            if (
+                any(part in {"", ".", ".."} for part in parts)
+                or "\\" in value
+                or "\x00" in value
+                or (field != "binary" and len(parts) != 1)
+            ):
+                raise VidaiMockError(f"invalid [release] {field} path: {value!r}")
+
 
 def load_pin(path: Path) -> Pin:
     """Read the pin manifest at ``path``.
@@ -100,7 +115,7 @@ def load_pin(path: Path) -> Pin:
     ------
     VidaiMockError
         Raised, naming the file, when it cannot be read or parsed, lacks the
-        ``[release]`` table, or has a missing or unknown key.
+        ``[release]`` table, or has invalid fields or release paths.
     """
     try:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -223,6 +238,17 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _checked_destination(home: Path, pin: Pin) -> Path:
+    """Reject links beneath the resolved install home before reading or publishing."""
+    candidate = binary_path(home, pin)
+    try:
+        if candidate.is_symlink() or candidate.parent.resolve() != candidate.parent:
+            raise VidaiMockError(f"unexpected symbolic link in the release path: {candidate}")
+    except OSError as error:
+        raise VidaiMockError(f"cannot inspect the release path {candidate}: {error}") from error
+    return candidate
+
+
 def verify_binary(home: Path, pin: Pin) -> Path:
     """Hash the pinned binary under ``home`` and return its path.
 
@@ -246,7 +272,7 @@ def verify_binary(home: Path, pin: Pin) -> Path:
     VidaiMockError
         Raised, naming the file, when the binary cannot be read.
     """
-    candidate = binary_path(home, pin)
+    candidate = _checked_destination(home, pin)
     if not candidate.is_file():
         raise BinaryAbsentError(
             f"VidaiMock {pin.version} is not installed: {candidate} is missing."
@@ -270,16 +296,6 @@ def verify_binary(home: Path, pin: Pin) -> Path:
     return candidate
 
 
-def _remove_tree(directory: Path) -> None:
-    """Delete a directory tree that may be absent, or say why it cannot be."""
-    try:
-        shutil.rmtree(directory)
-    except FileNotFoundError:
-        return
-    except OSError as error:
-        raise VidaiMockError(f"cannot remove {directory}: {error}") from error
-
-
 def _download_and_unpack(home: Path, pin: Pin, fetch: Fetcher, archive: Path) -> None:
     """Fetch, verify and unpack the pinned archive."""
     try:
@@ -290,11 +306,20 @@ def _download_and_unpack(home: Path, pin: Pin, fetch: Fetcher, archive: Path) ->
                 f"downloaded VidaiMock archive has SHA-256 {actual}, expected"
                 f" {pin.archive_sha256}; nothing was unpacked"
             )
-        target = home / pin.version
-        _remove_tree(target)
-        target.mkdir(parents=True)
-        with tarfile.open(archive) as bundle:
-            bundle.extractall(target, filter="data")
+        with tempfile.TemporaryDirectory(dir=home) as staging:
+            stage = Path(staging)
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(stage / pin.version, filter="data")
+            source = verify_binary(stage, pin)
+            try:
+                (stage / pin.version).rename(home / pin.version)
+            except OSError as error:
+                if error.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
+                    raise
+                # Repair an existing install without deleting unrelated files.
+                destination = _checked_destination(home, pin)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                source.replace(destination)
     except (OSError, tarfile.TarError) as error:
         raise VidaiMockError(f"cannot install VidaiMock: {error}") from error
 
@@ -322,7 +347,9 @@ def install_binary(home: Path, pin: Pin, fetch: Fetcher) -> Path:
     Returns
     -------
     Path
-        The verified binary.
+        The verified binary. Each install stages its own archive and
+        publishes the whole release on first install. Repairs replace only
+        the verified executable.
 
     Raises
     ------
@@ -342,7 +369,7 @@ def install_binary(home: Path, pin: Pin, fetch: Fetcher) -> Path:
         home.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         raise VidaiMockError(f"cannot create the VidaiMock home {home}: {error}") from error
-    archive = home / f"vidaimock-{pin.version}.tar.gz.partial"
+    archive = home / f"vidaimock-{pin.version}.{uuid.uuid4().hex}.tar.gz.partial"
     try:
         _download_and_unpack(home, pin, fetch, archive)
     except BaseException as failure:

@@ -24,6 +24,7 @@ import threading
 import time
 import typing as typ
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -177,9 +178,7 @@ def test_second_chunk_consumption_includes_the_peer_delay() -> None:
     assert elapsed >= PAUSE_SECONDS * 0.8, f"elapsed {elapsed:.3f}s lost the peer's pause"
 
 
-def test_chunk_timestamps_precede_reading_the_rest_of_the_body(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_chunk_timestamps_precede_reading_the_rest_of_the_body() -> None:
     """Advancing the peer clock rejects timestamps assigned only at body end."""
     clock = [0.0]
 
@@ -199,10 +198,10 @@ def test_chunk_timestamps_precede_reading_the_rest_of_the_body(
                 clock[0] = PAUSE_SECONDS
             return fragment
 
-    monkeypatch.setattr(vidai_support, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     peer = typ.cast("socket.socket", TimedSocket())
     response = vidai_support.StreamedResponse(status=200, headers={})
-    vidai_support._read_chunks(vidai_support._Reader(peer), response)
+    with patch.object(vidai_support, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+        vidai_support._read_chunks(vidai_support._Reader(peer), response)
 
     assert [chunk.at for chunk in response.chunks] == [0.0, PAUSE_SECONDS], (
         "each chunk must be timestamped before reading the next wire fragment"

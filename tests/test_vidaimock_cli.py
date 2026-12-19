@@ -1,9 +1,16 @@
-"""Exercise VidaiMock CLI diagnostics and installation without a remote server."""
+"""Guard the command and download contracts in ``scripts/vidaimock_cli.py``.
+
+Subprocess tests exercise installation and verification using a fabricated local
+release. Unit tests isolate the network boundary and diagnostic renderer, so
+transport failures and cleanup notes cannot silently escape their CLI contract.
+The real pin module verifies the fabricated release bytes throughout.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 import hashlib
+import http.client
 import importlib
 import io
 import os
@@ -13,6 +20,7 @@ import sys
 import tarfile
 import types
 import urllib.error
+from unittest.mock import patch
 
 import pytest
 
@@ -40,20 +48,7 @@ def vidaimock_cli_module() -> Iterator[types.ModuleType]:
 
 
 def _run_cli(home: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
-    """Run the actual script with an isolated install directory.
-
-    Parameters
-    ----------
-    home : Path
-        Install directory selected through the public environment variable.
-    arguments : str
-        Arguments passed to the command entry point.
-
-    Returns
-    -------
-    subprocess.CompletedProcess[str]
-        Captured diagnostics, output and process status.
-    """
+    """Run the actual script with an isolated install directory."""
     environment = {
         key: value for key, value in os.environ.items() if not key.startswith("VIDAI_MOCK_")
     }
@@ -70,7 +65,13 @@ def _run_cli(home: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_verify_missing_binary_exits_with_install_instruction(tmp_path: Path) -> None:
-    """An empty install fails visibly and tells the caller how to repair it."""
+    """An empty install fails visibly and tells the caller how to repair it.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Isolated directory for the fabricated release and installation.
+    """
     result = _run_cli(tmp_path / "empty", "verify")
 
     assert result.returncode == 1, result.stdout + result.stderr
@@ -81,9 +82,19 @@ def test_verify_missing_binary_exits_with_install_instruction(tmp_path: Path) ->
 
 @pytest.mark.parametrize("error", [urllib.error.URLError("offline"), TimeoutError("stalled")])
 def test_fetch_translates_download_failures(
-    cli: types.ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception
+    cli: types.ModuleType, tmp_path: Path, error: Exception
 ) -> None:
-    """Transport failures become the installer's error with their URL and cause."""
+    """Transport failures become the installer's error with their URL and cause.
+
+    Parameters
+    ----------
+    cli : types.ModuleType
+        The real CLI module loaded through its runtime import path.
+    tmp_path : Path
+        Isolated directory for the fabricated release and installation.
+    error : Exception
+        Transport failure injected at the download boundary.
+    """
     url = "https://example.invalid/release.tar.gz"
 
     def fail_open(requested_url: str, *, timeout: int) -> None:
@@ -92,8 +103,10 @@ def test_fetch_translates_download_failures(
         assert timeout == cli.DOWNLOAD_TIMEOUT_SECONDS > 0, "download used the wrong timeout"
         raise error
 
-    monkeypatch.setattr(cli.urllib.request, "urlopen", fail_open)
-    with pytest.raises(cli.vidaimock_pin.VidaiMockError, match="download of .* failed") as raised:
+    with (
+        patch.object(cli.urllib.request, "urlopen", side_effect=fail_open),
+        pytest.raises(cli.vidaimock_pin.VidaiMockError, match="download of .* failed") as raised,
+    ):
         cli.fetch(url, tmp_path / "download")
 
     assert url in str(raised.value), "download diagnostic omitted the requested URL"
@@ -103,9 +116,19 @@ def test_fetch_translates_download_failures(
 @pytest.mark.parametrize("command", ["install", "verify"])
 def test_cli_preserves_error_notes(
     command: str,
-    cli: types.ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    cli: types.ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The command prints the error and each cleanup note before exiting one."""
+    """The command prints the error and each cleanup note before exiting one.
+
+    Parameters
+    ----------
+    command : str
+        CLI command whose diagnostic contract is exercised.
+    cli : types.ModuleType
+        The real CLI module loaded through its runtime import path.
+    capsys : pytest.CaptureFixture[str]
+        Capture for command output and diagnostics.
+    """
     error = cli.vidaimock_pin.VidaiMockError("fixture failure")
     error.add_note("fixture cleanup also failed")
 
@@ -113,9 +136,17 @@ def test_cli_preserves_error_notes(
         """Raise a noted installer error before any filesystem or network work."""
         raise error
 
-    monkeypatch.setattr(cli.vidaimock_pin, "require_platform", reject_platform)
-    monkeypatch.setattr(sys, "argv", [str(CLI_PATH), command])
-    with pytest.raises(SystemExit) as raised:
+    dispatch = cli.App.__call__
+
+    def invoke_with_tokens(app: object) -> object:
+        """Dispatch explicit test tokens through the real Cyclopts parser."""
+        return dispatch(app, [command])
+
+    with (
+        patch.object(cli.vidaimock_pin, "require_platform", side_effect=reject_platform),
+        patch.object(cli.App, "__call__", autospec=True, side_effect=invoke_with_tokens),
+        pytest.raises(SystemExit) as raised,
+    ):
         cli.cli()
 
     captured = capsys.readouterr()
@@ -126,7 +157,13 @@ def test_cli_preserves_error_notes(
 
 
 def test_install_and_verify_a_local_release(tmp_path: Path) -> None:
-    """The subprocess installs verified bytes and verifies without its source archive."""
+    """The subprocess installs verified bytes and verifies without its source archive.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Isolated directory for the fabricated release and installation.
+    """
     archive = tmp_path / "release.tar.gz"
     with tarfile.open(archive, "w:gz") as bundle:
         member = tarfile.TarInfo("vidaimock/vidaimock")
@@ -160,3 +197,34 @@ def test_install_and_verify_a_local_release(tmp_path: Path) -> None:
     assert "vidaimock: error:" in failed.stderr, failed.stderr
     assert f"download of {archive.as_uri()} failed" in failed.stderr, failed.stderr
     assert not failed.stdout, f"failed install printed success output: {failed.stdout}"
+
+
+@pytest.mark.parametrize(
+    "error", [http.client.IncompleteRead(b"partial", 20), http.client.HTTPException("bad body")]
+)
+def test_fetch_translates_http_body_read_failures(
+    cli: types.ModuleType, tmp_path: Path, error: http.client.HTTPException
+) -> None:
+    """An interrupted HTTP body produces the same diagnostic as an opening failure.
+
+    Parameters
+    ----------
+    cli : types.ModuleType
+        The real CLI module loaded through its runtime import path.
+    tmp_path : Path
+        Isolated directory for the fabricated release and installation.
+    error : Exception
+        Transport failure injected at the download boundary.
+    """
+    url = "https://example.invalid/release.tar.gz"
+    with (
+        io.BytesIO(b"partial") as response,
+        patch.object(response, "read", side_effect=error),
+        patch.object(cli.urllib.request, "urlopen", return_value=response) as opened,
+        pytest.raises(cli.vidaimock_pin.VidaiMockError, match="download of .* failed") as raised,
+    ):
+        cli.fetch(url, tmp_path / "download")
+
+    opened.assert_called_once_with(url, timeout=cli.DOWNLOAD_TIMEOUT_SECONDS)
+    assert url in str(raised.value), "body-read diagnostic omitted the download URL"
+    assert raised.value.__cause__ is error, "body-read diagnostic lost the HTTP failure"

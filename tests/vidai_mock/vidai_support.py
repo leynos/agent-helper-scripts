@@ -248,7 +248,9 @@ def _read_head(reader: _Reader) -> tuple[int, dict[str, str]]:
 def _read_chunks(reader: _Reader, response: StreamedResponse) -> None:
     """Append each chunk to ``response`` and note whether the body terminated.
 
-    The body is complete only when the zero-length terminating chunk arrives.
+    The body is complete only after the zero-length chunk, any trailer fields,
+    and their final empty line arrive. Invalid payload delimiters raise
+    ``ValueError``.
     A peer that closes or resets the connection before it leaves
     ``response.complete`` false, which is how a dropped stream is told apart
     from a finished one.
@@ -257,12 +259,14 @@ def _read_chunks(reader: _Reader, response: StreamedResponse) -> None:
         while True:
             size = int(reader.line().split(b";", 1)[0], 16)
             if size == 0:
-                reader.line()
+                while reader.line():
+                    pass
                 response.complete = True
                 return
             data = reader.exact(size)
+            if reader.exact(len(_CRLF)) != _CRLF:
+                raise ValueError("HTTP chunk payload is not followed by CRLF")
             response.chunks.append(Chunk(data=data, at=time.monotonic()))
-            reader.exact(len(_CRLF))
     except EOFError:
         return
 

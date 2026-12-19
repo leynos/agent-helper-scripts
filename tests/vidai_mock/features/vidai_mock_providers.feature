@@ -100,6 +100,7 @@ Feature: The vidai-mock skill's claims about bundled providers hold on the pinne
       {"model": "gpt-4", "messages": [{"role": "user", "content": "Hi"}]}
       """
     Then the status is 503
+    And the JSON field "error.type" is "server_error"
 
   Scenario: The error simulator answers with the requested code
     When I POST "/error/418" with the JSON body
@@ -132,6 +133,7 @@ Feature: The vidai-mock skill's claims about bundled providers hold on the pinne
   Scenario: An empty request body still reaches the provider
     When I POST "/v1/chat/completions" with an empty body
     Then the status is 200
+    And the JSON field "object" is "chat.completion"
 
   Scenario: A body over --max-body-mb is refused with 413
     When I POST "/v1/chat/completions" with a body of 1100000 bytes
@@ -148,6 +150,7 @@ Feature: The vidai-mock skill's claims about bundled providers hold on the pinne
   Scenario: The Gemini models list is served
     When I GET "/v1beta/models"
     Then the status is 200
+    And the JSON field "data.0.object" is "model"
 
   Scenario: Only the Gemini OpenAI embeddings shim exists under /v1beta/openai
     When I POST "/v1beta/openai/embeddings" with the JSON body
@@ -155,6 +158,7 @@ Feature: The vidai-mock skill's claims about bundled providers hold on the pinne
       {"model": "text-embedding-004", "input": "Hi"}
       """
     Then the status is 200
+    And the JSON field "data.0.object" is "embedding"
     When I POST "/v1beta/openai/chat/completions" with the JSON body
       """
       {"model": "gemini", "messages": [{"role": "user", "content": "Hi"}]}

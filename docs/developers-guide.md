@@ -1867,15 +1867,19 @@ The release is pinned in `tests/vidai_mock/pin.toml`: version 0.5.0, the
 `linux-x64` archive from the GitHub release, and two SHA-256 digests, one for
 the archive and one for the unpacked `vidaimock` binary. `make vidaimock` is
 the only networked step. It downloads the archive (about 3 MB), refuses it
-unless the digest matches, unpacks it under `~/.cache/vidaimock/<version>`
-(`VIDAI_MOCK_HOME` relocates the directory) and re-hashes the binary. The
-installer is `scripts/vidaimock_cli.py`, a Cyclopts front end over the
-standard-library module `scripts/vidaimock_pin.py`; it supports Linux on x86-64
-only and refuses any other platform by name. It does not reuse
-`scripts/model_check_checker.py`: that module's pin is the FizzBee `Checker`
-record, its files are a launcher tree rather than one binary, and its
-diagnostics name FizzBee and `make fizzbee`. Sharing it would have meant
-parameterizing both, which is more machinery than a second 200-line module.
+unless the digest matches and unpacks it in a private staging directory. Each
+install uses its own partial archive. Only the verified executable is moved
+into place under `~/.cache/vidaimock/<version>` (`VIDAI_MOCK_HOME` relocates
+the directory). A repair replaces only the verified executable. The version and
+archive root must each be a single directory name. The binary path must be
+relative to that root, with no empty, `.` or `..` components. The installer is
+`scripts/vidaimock_cli.py`, a Cyclopts front end over the standard-library
+module `scripts/vidaimock_pin.py`; it supports Linux on x86-64 only and refuses
+any other platform by name. It does not reuse `scripts/model_check_checker.py`:
+that module's pin is the FizzBee `Checker` record, its files are a launcher
+tree rather than one binary, and its diagnostics name FizzBee and
+`make fizzbee`. Sharing it would have meant parameterizing both, which is more
+machinery than a separate module.
 
 `make vidai-mock-check` fails, and never skips, when the binary is absent, is
 not the pinned bytes or is not executable. An autouse session fixture in

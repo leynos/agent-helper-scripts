@@ -62,8 +62,8 @@ def server(pinned_binary: Path, tmp_path_factory: pytest.TempPathFactory) -> Ite
 
 
 def _event_blocks(response: StreamedResponse) -> list[str]:
-    """Return the blank-line separated blocks of the body that are events."""
-    return [block for block in response.text.split("\n\n") if block.startswith("event:")]
+    """Return only blank-line-terminated event blocks, discarding an EOF tail."""
+    return [block for block in response.text.split("\n\n")[:-1] if block.startswith("event:")]
 
 
 def _script_without_directives(case: str) -> str:
@@ -236,3 +236,22 @@ def _hazard(context: dict[str, typ.Any]) -> None:
         if attempt is None or not _event_blocks(attempt)
     ]
     assert lost, f"the event survived the cut on all {HAZARD_ATTEMPTS} attempts"
+
+
+@pytest.mark.parametrize("terminated", [False, True], ids=["truncated-tail", "two-complete"])
+def test_event_count_requires_a_terminating_blank_line(*, terminated: bool) -> None:
+    """Count complete events while discarding an unfinished event at EOF.
+
+    Parameters
+    ----------
+    terminated : bool
+        Whether the second event includes its terminating blank line.
+    """
+    body = b"event: a\ndata: 1\n\nevent: b\ndata: 2\n"
+    if terminated:
+        body += b"\n"
+    response = StreamedResponse(status=200, headers={}, chunks=[Chunk(body, 0.0)])
+
+    assert len(_event_blocks(response)) == (2 if terminated else 1), (
+        "an event without its terminating blank line must not count as delivered"
+    )

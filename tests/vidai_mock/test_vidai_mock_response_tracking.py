@@ -1,4 +1,10 @@
-"""Controls for switching between buffered and streamed request steps."""
+"""Check response ownership across buffered and streamed scenario requests.
+
+The controls call the request steps in ``tests/vidai_mock/conftest.py`` with a
+stand-in ``MockServer``. Each buffered GET or POST replaces a prior stream,
+and each streamed POST replaces a prior buffered reply. The shared status
+step must follow the latest response. A failing control reveals a stale slot
+that could make a scenario accept an earlier request's successful status."""
 
 from __future__ import annotations
 
