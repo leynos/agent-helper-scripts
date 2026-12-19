@@ -26,7 +26,9 @@
 const { execFileSync } = require('node:child_process');
 
 function jq(filter, input) {
-  return execFileSync('jq', ['-c', filter], { input: JSON.stringify(input) }).toString();
+  const output = execFileSync('jq', ['-c', filter], { input: JSON.stringify(input) });
+  if (output.length > 128 * 1024) throw new Error('command output exceeded 128 KiB');
+  return output.toString();
 }
 
 function answer(scenario, key) {

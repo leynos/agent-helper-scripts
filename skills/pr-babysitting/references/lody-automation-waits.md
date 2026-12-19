@@ -209,8 +209,10 @@ does. It does not use `gh pr checks`, which deduplicates checks that share a
 job name, workflow and event and keeps the later-started one, so a pending
 matrix leg can be hidden and the wait would wake early. A `CheckRun` is pending
 until its `status` is `COMPLETED`; a `StatusContext` is pending while its
-`state` is `PENDING` or `EXPECTED`. The filter reduces each entry to the fields
-the predicate reads, so the output stays small.
+`state` is `PENDING` or `EXPECTED`. The filter evaluates pending and missing
+checks across the entire rollup before returning the head, decisions, failure
+count and up to 16 failing names of at most 128 characters each. This bounds
+both command output and wake payload. Reconcile all failures in the woken turn.
 
 `EXPECTED_CHECKS` is an array literal of the check identities the foreground
 observer was given, the contents of its `expected-checks.txt`, which come from
@@ -231,8 +233,24 @@ wait end it rather than report on the wrong candidate.
 ```js
 async ({ ctx }) => {
   const expected = EXPECTED_CHECKS;
-  const filter = '{headRefOid, checks: [.statusCheckRollup[] | {type: .__typename, ' +
-    'name: (.name // .context), workflow: (.workflowName // ""), status, conclusion, state}]}';
+  const filter = `
+    def pending:
+      if .__typename == "StatusContext" then .state == "PENDING" or .state == "EXPECTED"
+      else .status != "COMPLETED" end;
+    def passing:
+      if .__typename == "StatusContext" then .state == "SUCCESS"
+      else .conclusion == "SUCCESS" or .conclusion == "NEUTRAL" or .conclusion == "SKIPPED" end;
+    def matches($id):
+      if ($id | contains("::")) then ((.workflowName // "") + "::" + (.name // .context)) == $id
+      else (.name // .context) == $id end;
+    ${JSON.stringify(expected)} as $expected |
+    .statusCheckRollup as $checks |
+    [$checks[] | select(passing | not) | (.name // .context)] as $failed |
+    {headRefOid,
+     pending: (($checks | length) == 0 or any($checks[]; pending)),
+     missing: any($expected[]; . as $id | any($checks[]; matches($id)) | not),
+     failureCount: ($failed | length),
+     failed: ($failed[:16] | map(.[:128]))}`;
   const r = await ctx.exec({
     command: 'gh',
     args: ['pr', 'view', 'PR', '--repo', 'OWNER/REPO',
@@ -245,22 +263,11 @@ async ({ ctx }) => {
   if (view.headRefOid !== 'HEAD_SHA') {
     return { resumeText: 'OWNER/REPO#PR has a new head; HEAD_SHA is superseded. Re-read the candidate.' };
   }
-  const checks = view.checks;
-  const pending = (check) => check.type === 'StatusContext'
-    ? ['PENDING', 'EXPECTED'].includes(check.state)
-    : check.status !== 'COMPLETED';
-  if (checks.length === 0 || checks.some(pending)) return false;
-  const present = (id) => checks.some((check) => id.includes('::')
-    ? `${check.workflow}::${check.name}` === id
-    : check.name === id);
-  if (expected.some((id) => !present(id))) return false;
-  const passing = (check) => check.type === 'StatusContext'
-    ? check.state === 'SUCCESS'
-    : ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(check.conclusion);
-  const failed = checks.filter((check) => !passing(check)).map((check) => check.name);
+  if (view.pending || view.missing) return false;
+  const { failed, failureCount } = view;
   return {
-    resumeText: failed.length
-      ? `CI on HEAD_SHA finished; not passing: ${failed.join(', ')}. Collect the failure logs.`
+    resumeText: failureCount
+      ? `CI on HEAD_SHA finished; not passing: ${failed.join(', ')}. Collect logs for all ${failureCount} failures.`
       : 'Every CI check on HEAD_SHA passed. Reconcile the check set and other providers.',
     payload: { failed },
   };

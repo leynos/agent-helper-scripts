@@ -200,6 +200,22 @@ def test_ci_hidden_duplicate_pending_leg_keeps_waiting(pending_first: bool) -> N
     assert out.waits, f"a duplicate pending leg must return false, got {out}"
 
 
+def test_ci_large_rollup_bounds_output_without_losing_late_decisions() -> None:
+    """A large matrix keeps every leg in the decision and bounds the failure sample."""
+    name = "x" * 200
+    failed = [check_run(name, conclusion="FAILURE") for _ in range(512)]
+    pending = ci(*failed, check_run(name, "IN_PROGRESS", None))
+    assert pending.waits, f"late pending duplicate must keep waiting, got {pending}"
+    missing = ci(*failed, expected=["absent"])
+    assert missing.waits, f"missing check must keep waiting, got {missing}"
+    finished = ci(*failed, expected=[name])
+    assert finished.resumes, f"completed matrix must wake, got {finished}"
+    assert "512 failures" in finished.text, "wake omitted the full failure count"
+    assert finished.result["payload"]["failed"] == [name[:128]] * 16, (
+        "failure sample must bound both name length and row count"
+    )
+
+
 def test_ci_no_checks_keeps_waiting() -> None:
     """An empty rollup is not yet."""
     out = ci()
