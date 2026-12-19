@@ -670,8 +670,13 @@ added in VidaiMock 0.4.0, and request recording with `--seen`, which needs
 - Install VidaiMock 0.5.0, for example with
   `cargo install vidaimock --version 0.5.0`, before using scenario playback or
   `--seen`. `get-ai-tooling` still downloads v0.1.2 into `~/.local/bin`, which
-  may come before `~/.cargo/bin` on `PATH`. Confirm the binary the shell runs
-  with `command -v vidaimock` and `vidaimock --version`; if it is the older
-  release, run `~/.cargo/bin/vidaimock` by its full path or remove
-  `~/.local/bin/vidaimock`. After removing it, make sure `~/.cargo/bin` is on
-  `PATH` and run `hash -r` in Bash so the shell stops using the cached path.
+  may come first on `PATH`. Cargo's install root can be set with
+  `CARGO_INSTALL_ROOT` or the `install.root` Cargo configuration key. When
+  neither is set, the root is `$CARGO_HOME` (normally `~/.cargo`). Cargo
+  installs executables in `<install-root>/bin`, normally `~/.cargo/bin`. Check
+  the effective root, then confirm the selected binary with
+  `command -v vidaimock` and `vidaimock --version`. If it is the older release,
+  run `<install-root>/bin/vidaimock` by its full path or remove
+  `~/.local/bin/vidaimock`. After removing it, put `<install-root>/bin` on
+  `PATH` and run `hash -r` in Bash. Check the selected path and version again
+  to confirm 0.5.0 is used.

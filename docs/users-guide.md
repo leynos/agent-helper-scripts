@@ -1425,20 +1425,23 @@ an older release than the skill documents and some documented commands and
 flags may not be available. Install 0.5.0, for example with
 `cargo install vidaimock --version 0.5.0`, to match.
 
-`get-ai-tooling` installs into `~/.local/bin`, while Cargo installs into
-`~/.cargo/bin`. If `~/.local/bin` comes first on `PATH`, the shell still runs
-the older binary. Check which binary runs and its version:
+`get-ai-tooling` installs into `~/.local/bin`. Cargo's install root can be set
+with `CARGO_INSTALL_ROOT` or the `install.root` Cargo configuration key. When
+neither is set, the root is `$CARGO_HOME` (normally `~/.cargo`). Cargo installs
+executables in `<install-root>/bin`, normally `~/.cargo/bin`. Check the
+effective root in your environment and Cargo configuration, then check which
+binary the shell runs and its version:
 
 ```sh
 command -v vidaimock
 vidaimock --version
 ```
 
-If it reports the older release, run `~/.cargo/bin/vidaimock` by its full path,
-or remove `~/.local/bin/vidaimock` so the Cargo binary is found. After removing
-it, make sure `~/.cargo/bin` is on `PATH` and clear the shell's command cache
-(`hash -r` in Bash), because the shell may otherwise keep using the removed
-path.
+If it reports the older release, run `<install-root>/bin/vidaimock` by its full
+path, or remove `~/.local/bin/vidaimock` so the Cargo binary is found. After
+removing it, put `<install-root>/bin` on `PATH` and clear Bash's command cache
+with `hash -r`. Check `command -v vidaimock` and `vidaimock --version` again to
+confirm the shell now selects 0.5.0.
 
 ## Nextest
 
