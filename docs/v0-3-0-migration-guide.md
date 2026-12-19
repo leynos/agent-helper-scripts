@@ -116,11 +116,13 @@ only. See [model-checking targets](users-guide.md#model-checking-targets).
 
 ### `make ci` needs the pinned VidaiMock release
 
-On Linux x86-64, run `make vidaimock` once before `make ci` to download and
-verify VidaiMock 0.5.0. The new `make vidai-mock-check` gate runs the skill's
-behavioural suite offline and fails if the pinned binary is missing or its
-digest differs. Run `make vidaimock` again to repair the installation. The
-separate `make test` target still works without VidaiMock.
+The pinned VidaiMock 0.5.0 installer supports Linux x86-64 only. Run
+`make vidaimock` once to download and verify the release before running
+`make ci`. The `make ci` sequence now includes `make vidai-mock-check`, which
+runs the skill's behavioural suite offline and fails if the pinned binary is
+missing or its digest differs. Run `make vidaimock` again to repair the
+installation. The separate `make test` target still works without VidaiMock. See
+[validating the skill against the pinned release](users-guide.md#validating-the-skill-against-the-pinned-release).
 
 ## ExecPlan authoring budgets and BDD suggestions
 
