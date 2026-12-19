@@ -16,7 +16,7 @@ Feature: Scripted scenario playback behaves as the vidai-mock skill documents
     Then the status is 200
     And the stream ended with its terminating chunk
     And the stream delivered 2 events
-    And the second event arrived between 0.3 and 10 seconds after the first
+    And the second event arrived between 0.3 and 10 seconds after request start
 
   Scenario: A vidai-split between event and data lines arrives as separate HTTP chunks
     Given the request header "x-test-case" is "split"

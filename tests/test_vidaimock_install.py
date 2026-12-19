@@ -1,4 +1,4 @@
-"""Behavioural tests for installing and verifying the pinned VidaiMock release.
+"""Unit tests for the VidaiMock installer and a subprocess check of the suite.
 
 These cover ``scripts/vidaimock_pin.py`` with a small fabricated archive and a
 fetcher that never touches the network. They are the reason ``make vidai-mock-check``
@@ -9,7 +9,7 @@ verification. They run in ``make test``; the suite itself does not.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import hashlib
 import importlib
 import io
@@ -69,7 +69,7 @@ def fabricated_pin(vm: types.ModuleType, tmp_path: Path) -> tuple[object, Path]:
     return pin, archive
 
 
-def _fetcher(source: Path, calls: list[str]):  # noqa: ANN202 - local test double.
+def _fetcher(source: Path, calls: list[str]) -> Callable[[str, Path], None]:
     """Return a fetcher that copies ``source`` and records each URL."""
 
     def fetch(url: str, destination: Path) -> None:
@@ -84,10 +84,12 @@ def test_the_committed_pin_is_complete(vm: types.ModuleType) -> None:
     """The manifest the gate reads names a version, URL and both digests."""
     pin = vm.load_pin(PIN_PATH)
 
-    assert pin.version == "0.5.0"
-    assert pin.url.startswith("https://github.com/vidaiUK/VidaiMock/releases/download/v0.5.0/")
-    assert len(pin.archive_sha256) == 64
-    assert len(pin.binary_sha256) == 64
+    assert pin.version == "0.5.0", "expected the VidaiMock 0.5.0 release"
+    assert pin.url.startswith("https://github.com/vidaiUK/VidaiMock/releases/download/v0.5.0/"), (
+        "expected the upstream 0.5.0 release URL"
+    )
+    assert len(pin.archive_sha256) == 64, "expected a 64-character archive digest"
+    assert len(pin.binary_sha256) == 64, "expected a 64-character binary digest"
 
 
 def test_verifying_an_absent_binary_names_the_install_target(
@@ -108,10 +110,12 @@ def test_install_unpacks_a_verified_binary_and_is_idempotent(
     first = vm.install_binary(home, pin[0], _fetcher(pin[1], calls))
     second = vm.install_binary(home, pin[0], _fetcher(pin[1], calls))
 
-    assert first == second == home.resolve() / "9.9.9" / "vidaimock" / "vidaimock"
-    assert first.read_bytes() == BINARY_BYTES
-    assert calls == [pin[0].url]
-    assert not list(home.glob("*.partial"))
+    assert first == second == home.resolve() / "9.9.9" / "vidaimock" / "vidaimock", (
+        "both installs must return the same versioned executable"
+    )
+    assert first.read_bytes() == BINARY_BYTES, "installed bytes differ from the archive"
+    assert calls == [pin[0].url], "a second install must reuse the verified binary"
+    assert not list(home.glob("*.partial")), "successful install left a partial download"
 
 
 def test_a_changed_binary_fails_verification_and_is_replaced_by_install(
@@ -127,8 +131,8 @@ def test_a_changed_binary_fails_verification_and_is_replaced_by_install(
 
     calls: list[str] = []
     repaired = vm.install_binary(home, pin[0], _fetcher(pin[1], calls))
-    assert repaired.read_bytes() == BINARY_BYTES
-    assert len(calls) == 1
+    assert repaired.read_bytes() == BINARY_BYTES, "repair must restore the original executable"
+    assert len(calls) == 1, "repair must download exactly once"
 
 
 def test_an_archive_with_another_digest_is_never_unpacked(
@@ -142,8 +146,8 @@ def test_an_archive_with_another_digest_is_never_unpacked(
     with pytest.raises(vm.VidaiMockError, match="downloaded VidaiMock archive has SHA-256"):
         vm.install_binary(home, pin[0], _fetcher(other, []))
 
-    assert not (home / "9.9.9").exists()
-    assert not list(home.glob("*.partial"))
+    assert not (home / "9.9.9").exists(), "unverified archive created a release directory"
+    assert not list(home.glob("*.partial")), "failed verification left a partial download"
 
 
 def test_a_non_executable_binary_is_rejected(
@@ -174,8 +178,12 @@ def test_other_platforms_are_refused_clearly(
 
 def test_the_home_is_overridable_by_environment(vm: types.ModuleType) -> None:
     """``VIDAI_MOCK_HOME`` relocates the install; the default is under the cache."""
-    assert vm.default_home({"VIDAI_MOCK_HOME": "/elsewhere"}) == Path("/elsewhere")
-    assert vm.default_home({}) == Path.home() / ".cache" / "vidaimock"
+    assert vm.default_home({"VIDAI_MOCK_HOME": "/elsewhere"}) == Path("/elsewhere"), (
+        "VIDAI_MOCK_HOME should override the default"
+    )
+    assert vm.default_home({}) == Path.home() / ".cache" / "vidaimock", (
+        "expected the default cache directory"
+    )
 
 
 def test_a_manifest_with_an_unknown_key_is_refused(
@@ -209,6 +217,6 @@ def test_the_suite_fails_rather_than_skips_without_the_pinned_binary(tmp_path: P
 
     output = completed.stdout + completed.stderr
     assert completed.returncode != 0, output
-    assert "Run `make vidaimock`" in output
-    assert "passed" not in output
-    assert "skipped" not in output
+    assert "Run `make vidaimock`" in output, "missing binary should name the install target"
+    assert "passed" not in output, "no tests should pass without the pin"
+    assert "skipped" not in output, "an absent binary must fail the suite, not skip it"

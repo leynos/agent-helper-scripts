@@ -1887,6 +1887,12 @@ a child pytest run against an empty install directory, and covers the installer
 check) with a fabricated archive and no network. The CI workflow runs
 `make vidaimock` as its own step before `make ci`, beside the FizzBee step.
 
+`tests/test_vidaimock_cli.py` runs the CLI against a local archive and checks
+its diagnostics without contacting a release server. Hypothesis tests in
+`tests/test_vidaimock_pin_properties.py` exercise the manifest schema.
+`tests/vidai_mock/test_vidai_mock_properties.py` varies the chunk encoding,
+read boundaries and stream termination.
+
 The suite is a pytest-bdd suite. Each feature file under
 `tests/vidai_mock/features` restates one family of the skill's claims, and each
 module starts its own binary on a free loopback port with `--host 127.0.0.1`
@@ -1894,7 +1900,7 @@ and only the flags its scenarios need, waits for `GET /health`, captures stderr
 to its scratch directory, and stops only the process it started.
 `tests/vidai_mock/vidai_support.py` holds the harness. It uses `http.client`
 for ordinary requests and parses the chunked transfer framing itself for
-streams, so a scenario sees each HTTP chunk, when it arrived and whether the
+streams, so a scenario sees each HTTP chunk, when it was read and whether the
 terminating chunk came, which a buffering client hides. Fixture providers and
 scenario files are under `tests/fixtures/vidai_mock/config`.
 `test_vidai_mock_controls.py` holds the negative controls: a wrong expectation
@@ -1905,9 +1911,10 @@ chunk boundaries and timing.
 One scenario ties the pin to the skill: the ``Target version: `vidaimock` X``
 line in `SKILL.md` must equal the pinned version, so retargeting the skill
 means moving the pin, its digests and the skill together, and running the suite
-against the new release. Timing assertions are lower bounds (a loaded runner
-lengthens an interval, never shortens it below the scripted delay) with a
-generous upper bound that only catches a hang.
+against the new release. Timing assertions measure from request start to
+consumption of the delayed event, with a generous upper bound that only catches
+a hang. A descheduled reader can consume buffered chunks together, so intervals
+between chunk reads cannot reliably measure the server delay.
 
 The suite lives in a subdirectory because `make test` runs `tests/test_*.py`,
 which the subdirectory never matches. That keeps one owner for the suite:

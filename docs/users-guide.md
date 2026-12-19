@@ -1452,6 +1452,21 @@ directly. To make it the default, prepend `<install-root>/bin` to `PATH` and
 clear Bash's command cache with `hash -r`. Run both checks above to confirm the
 shell selects the installed path and reports 0.5.0. Leave other copies in place.
 
+### Validating the skill against the pinned release
+
+On Linux x86-64, run `make vidaimock` once before `make ci`. This is the
+suite's only networked step. It downloads the pinned VidaiMock 0.5.0 archive
+(about 3 MB), verifies the archive and executable digests, and installs the
+release under `~/.cache/vidaimock/0.5.0`. Set `VIDAI_MOCK_HOME` to change the
+default root of `~/.cache/vidaimock`.
+
+Run `make vidai-mock-check` to exercise the skill offline. This check also runs
+as part of `make ci`. If the executable is missing or differs from the pin, the
+check fails and reports how to repair the installation with `make vidaimock`.
+The pinned release supports Linux x86-64 only. See the
+[developers' guide](developers-guide.md#vidai-mock-skill-behavioural-suite) for
+details.
+
 ## Nextest
 
 The [`nextest`](../skills/nextest/SKILL.md) skill covers `cargo-nextest`, the

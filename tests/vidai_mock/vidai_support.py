@@ -48,7 +48,13 @@ _CRLF = b"\r\n"
 
 
 def free_port() -> int:
-    """Return a loopback TCP port the operating system has just released."""
+    """Bind briefly to obtain a currently available loopback port.
+
+    Returns
+    -------
+    int
+        Port number released when the probe socket closes.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind((LOOPBACK, 0))
         return int(probe.getsockname()[1])
@@ -61,6 +67,11 @@ def clean_environment() -> dict[str, str]:
     ``mock-server.toml``, so an inherited one could change what the suite
     observes; ``RUST_LOG`` only changes verbosity but is dropped for the same
     reason.
+
+    Returns
+    -------
+    dict[str, str]
+        Environment variables passed to the server process.
     """
     return {
         key: value
@@ -71,25 +82,55 @@ def clean_environment() -> dict[str, str]:
 
 @dataclass(frozen=True)
 class Response:
-    """One buffered HTTP response."""
+    """One buffered HTTP response.
+
+    Attributes
+    ----------
+    status
+        HTTP status code.
+    headers
+        Response headers keyed by lowercase name.
+    body
+        Complete response body bytes.
+    """
 
     status: int
     headers: dict[str, str]
     body: bytes
 
     def json(self) -> typ.Any:  # noqa: ANN401 - decoded JSON is untyped.
-        """Return the body decoded as JSON."""
+        """Decode the response body as JSON.
+
+        Returns
+        -------
+        Any
+            Value decoded from the response body.
+        """
         return json.loads(self.body)
 
     @property
     def text(self) -> str:
-        """Return the body decoded as UTF-8."""
+        """Decode the response body as UTF-8 text.
+
+        Returns
+        -------
+        str
+            Decoded response body.
+        """
         return self.body.decode("utf-8")
 
 
 @dataclass(frozen=True)
 class Chunk:
-    """One HTTP chunk of a streamed body and when it was read."""
+    """One HTTP chunk of a streamed body and when it was read.
+
+    Attributes
+    ----------
+    data
+        Chunk payload bytes.
+    at
+        Monotonic timestamp recorded when the client read the chunk.
+    """
 
     data: bytes
     at: float
@@ -97,7 +138,21 @@ class Chunk:
 
 @dataclass
 class StreamedResponse:
-    """A response read incrementally from the chunked transfer framing."""
+    """A response read incrementally from chunked transfer framing.
+
+    Attributes
+    ----------
+    status
+        HTTP status code.
+    headers
+        Response headers keyed by lowercase name.
+    chunks
+        Body chunks in the order read by the client.
+    complete
+        Whether the terminating zero-length chunk was read.
+    started
+        Monotonic timestamp recorded before sending the request.
+    """
 
     status: int
     headers: dict[str, str]
@@ -107,17 +162,35 @@ class StreamedResponse:
 
     @property
     def body(self) -> bytes:
-        """Return every chunk's data joined in arrival order."""
+        """Join chunk payloads in read order.
+
+        Returns
+        -------
+        bytes
+            Body bytes accumulated so far.
+        """
         return b"".join(chunk.data for chunk in self.chunks)
 
     @property
     def text(self) -> str:
-        """Return the joined body decoded as UTF-8."""
+        """Decode the joined body as UTF-8 text.
+
+        Returns
+        -------
+        str
+            Decoded body.
+        """
         return self.body.decode("utf-8")
 
     @property
     def lines(self) -> list[str]:
-        """Return the non-empty lines of the joined body."""
+        """Return the non-empty lines of the joined body.
+
+        Returns
+        -------
+        list[str]
+            Non-empty decoded body lines.
+        """
         return [line for line in self.text.splitlines() if line.strip()]
 
 
@@ -197,7 +270,26 @@ def _read_chunks(reader: _Reader, response: StreamedResponse) -> None:
 def build_request(
     method: str, path: str, body: bytes | None, headers: dict[str, str], host: str
 ) -> bytes:
-    """Return the bytes of an HTTP/1.1 request that closes the connection."""
+    """Build an HTTP/1.1 request that closes the connection.
+
+    Parameters
+    ----------
+    method
+        HTTP method to send.
+    path
+        Request target, including its leading slash.
+    body
+        Optional request body bytes.
+    headers
+        Additional request headers.
+    host
+        Host header value.
+
+    Returns
+    -------
+    bytes
+        Encoded request head followed by the body bytes.
+    """
     lines = [f"{method} {path} HTTP/1.1", f"Host: {host}", "Connection: close"]
     lines.extend(f"{name}: {value}" for name, value in headers.items())
     if body is not None:
@@ -207,21 +299,53 @@ def build_request(
 
 
 class MockServer:
-    """One running VidaiMock process and the address it listens on."""
+    """One running VidaiMock process and the address it listens on.
+
+    Attributes
+    ----------
+    process
+        Child process owned by this server wrapper.
+    port
+        Loopback port used by the process.
+    stderr
+        File receiving the process's standard error.
+    """
 
     def __init__(self, process: subprocess.Popen[bytes], port: int, stderr: Path) -> None:
-        """Record the process this object owns, its port and its stderr file."""
+        """Initialize the wrapper for a started server.
+
+        Parameters
+        ----------
+        process
+            Started VidaiMock child process.
+        port
+            Loopback port used by the process.
+        stderr
+            File receiving the process's standard error.
+        """
         self.process = process
         self.port = port
         self.stderr = stderr
 
     @property
     def host(self) -> str:
-        """Return the ``host:port`` the server is bound to."""
+        """Return the loopback address of the server.
+
+        Returns
+        -------
+        str
+            Host and port in ``host:port`` form.
+        """
         return f"{LOOPBACK}:{self.port}"
 
     def stderr_text(self) -> str:
-        """Return what the server has written to stderr so far."""
+        """Read the server's standard error output so far.
+
+        Returns
+        -------
+        str
+            Text written to the stderr file.
+        """
         return self.stderr.read_text(encoding="utf-8", errors="replace")
 
     def request(
@@ -235,6 +359,22 @@ class MockServer:
         """Send one request and return the fully buffered response.
 
         A ``dict`` body is sent as JSON with the matching content type.
+
+        Parameters
+        ----------
+        method
+            HTTP method to send.
+        path
+            Request target, including its leading slash.
+        body
+            Optional bytes or JSON object to send.
+        headers
+            Additional request headers.
+
+        Returns
+        -------
+        Response
+            Complete buffered response.
         """
         sent = dict(headers or {})
         payload: bytes | None
@@ -268,6 +408,22 @@ class MockServer:
         Each chunk is stamped when it is read. A response without chunked
         framing, such as a scenario ``.status`` reply, is returned as a single
         chunk holding the whole body and ``complete`` true.
+
+        Parameters
+        ----------
+        method
+            HTTP method to send.
+        path
+            Request target, including its leading slash.
+        body
+            Optional bytes or JSON object to send.
+        headers
+            Additional request headers.
+
+        Returns
+        -------
+        StreamedResponse
+            Response with client read timestamps for its chunks.
         """
         sent = dict(headers or {})
         payload: bytes | None
@@ -292,7 +448,13 @@ class MockServer:
             return response
 
     def stop(self) -> None:
-        """Terminate the process this object started, and only that process."""
+        """Stop the owned process, escalating if it exceeds the wait limit.
+
+        Returns
+        -------
+        None
+            Returns after the process exits.
+        """
         if self.process.poll() is None:
             self.process.terminate()
             try:
@@ -334,6 +496,11 @@ def running_server(
     arguments
         Extra command-line flags, such as ``--seen`` or ``--config-dir DIR``.
 
+    Yields
+    ------
+    MockServer
+        Ready server wrapper, stopped when the context exits.
+
     Raises
     ------
     RuntimeError
@@ -361,8 +528,23 @@ def running_server(
         server.stop()
 
 
-def dig(document: typ.Any, path: str) -> typ.Any:  # noqa: ANN401 - decoded JSON is untyped.
-    """Return the value at a dotted ``path``, treating digits as list indices."""
+def dig(
+    document: typ.Any, path: str
+) -> typ.Any:  # noqa: ANN401 - decoded JSON values have no fixed schema.
+    """Return the value at a dotted path, using digits as list indices.
+
+    Parameters
+    ----------
+    document
+        Arbitrary decoded JSON value to traverse.
+    path
+        Dot-separated object keys and list indices.
+
+    Returns
+    -------
+    Any
+        Value found at the requested path.
+    """
     current = document
     for part in path.split("."):
         current = current[int(part)] if isinstance(current, list) else current[part]
@@ -370,24 +552,62 @@ def dig(document: typ.Any, path: str) -> typ.Any:  # noqa: ANN401 - decoded JSON
 
 
 def buffered(context: dict[str, typ.Any]) -> Response:
-    """Return the buffered response the scenario produced."""
+    """Return the buffered response produced by a scenario step.
+
+    Parameters
+    ----------
+    context
+        Scenario context containing the buffered response slot.
+
+    Returns
+    -------
+    Response
+        Buffered HTTP response from the scenario.
+    """
     response = context["response"]
     assert response is not None, "the scenario sent no buffered request"
     return typ.cast("Response", response)
 
 
 def streamed(context: dict[str, typ.Any]) -> StreamedResponse:
-    """Return the streamed response the scenario produced."""
+    """Return the streamed response produced by a scenario step.
+
+    Parameters
+    ----------
+    context
+        Scenario context containing the streamed response slot.
+
+    Returns
+    -------
+    StreamedResponse
+        Incrementally read HTTP response from the scenario.
+    """
     response = context["stream"]
     assert response is not None, "the scenario sent no streaming request"
     return typ.cast("StreamedResponse", response)
 
 
-def assert_json_field(document: typ.Any, path: str, expected: typ.Any) -> None:  # noqa: ANN401
+def assert_json_field(
+    document: typ.Any, path: str, expected: typ.Any
+) -> None:  # noqa: ANN401 - decoded JSON values have no fixed schema.
     """Assert that the value at a dotted ``path`` equals ``expected``.
 
     The scenario steps and the negative controls share this check, so the
     controls prove the very comparison the scenarios rely on.
+
+    Parameters
+    ----------
+    document
+        Arbitrary decoded JSON value to inspect.
+    path
+        Dot-separated object keys and list indices.
+    expected
+        Expected decoded JSON value at ``path``.
+
+    Raises
+    ------
+    AssertionError
+        If the selected value differs from ``expected``.
     """
     actual = dig(document, path)
     assert actual == expected, f"{path}: expected {expected!r}, got {actual!r}"

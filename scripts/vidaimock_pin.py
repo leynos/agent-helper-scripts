@@ -57,7 +57,23 @@ class BinaryAbsentError(VidaiMockError):
 
 @dataclass(frozen=True)
 class Pin:
-    """One pinned VidaiMock release and the digests it must have."""
+    """One pinned VidaiMock release and the digests it must have.
+
+    Attributes
+    ----------
+    version
+        Release version used in the install directory.
+    url
+        URL of the release archive.
+    archive_sha256
+        Expected SHA-256 digest of the archive.
+    root
+        Top-level directory inside the archive.
+    binary
+        Relative path to the executable inside ``root``.
+    binary_sha256
+        Expected SHA-256 digest of the executable.
+    """
 
     version: str
     url: str
@@ -69,6 +85,16 @@ class Pin:
 
 def load_pin(path: Path) -> Pin:
     """Read the pin manifest at ``path``.
+
+    Parameters
+    ----------
+    path
+        TOML file containing the ``[release]`` pin table.
+
+    Returns
+    -------
+    Pin
+        Validated release metadata and expected digests.
 
     Raises
     ------
@@ -103,7 +129,18 @@ def load_pin(path: Path) -> Pin:
 
 
 def default_home(environment: Mapping[str, str] | None = None) -> Path:
-    """Return the install directory: ``VIDAI_MOCK_HOME`` or ``~/.cache/vidaimock``."""
+    """Return the configured install directory or the default cache directory.
+
+    Parameters
+    ----------
+    environment
+        Environment mapping to inspect, or ``os.environ`` when omitted.
+
+    Returns
+    -------
+    pathlib.Path
+        ``VIDAI_MOCK_HOME`` when set, otherwise ``~/.cache/vidaimock``.
+    """
     environment = os.environ if environment is None else environment
     configured = environment.get(HOME_VARIABLE)
     return Path(configured) if configured else Path.home() / ".cache" / "vidaimock"
@@ -111,6 +148,18 @@ def default_home(environment: Mapping[str, str] | None = None) -> Path:
 
 def require_platform(system: str | None = None, machine: str | None = None) -> None:
     """Refuse a platform the pinned archive was not built for.
+
+    Parameters
+    ----------
+    system
+        Operating system name to check, or the current platform when omitted.
+    machine
+        Machine architecture to check, or the current architecture when omitted.
+
+    Returns
+    -------
+    None
+        Returns when the platform is supported.
 
     Raises
     ------
@@ -128,14 +177,40 @@ def require_platform(system: str | None = None, machine: str | None = None) -> N
 def release_root(home: Path, pin: Pin) -> Path:
     """Return the directory the pinned release unpacks to under ``home``.
 
-    A relative home would be resolved again from each child's working
-    directory, so it is resolved once, from the caller's. Nothing is read.
+    Parameters
+    ----------
+    home
+        Base directory for installed releases.
+    pin
+        Release metadata selecting the version and archive root.
+
+    Returns
+    -------
+    pathlib.Path
+        Resolved directory containing the release files.
+
+    Notes
+    -----
+    A relative home is resolved once from the caller's working directory.
     """
     return home.resolve() / pin.version / pin.root
 
 
 def binary_path(home: Path, pin: Pin) -> Path:
-    """Return where the release's binary is, without verifying it."""
+    """Return the release binary path without checking its contents.
+
+    Parameters
+    ----------
+    home
+        Base directory for installed releases.
+    pin
+        Release metadata selecting the binary path.
+
+    Returns
+    -------
+    pathlib.Path
+        Expected path of the pinned executable.
+    """
     return release_root(home, pin) / pin.binary
 
 
@@ -150,6 +225,18 @@ def _sha256(path: Path) -> str:
 
 def verify_binary(home: Path, pin: Pin) -> Path:
     """Hash the pinned binary under ``home`` and return its path.
+
+    Parameters
+    ----------
+    home
+        Base directory for installed releases.
+    pin
+        Release metadata with the expected executable digest.
+
+    Returns
+    -------
+    pathlib.Path
+        Path of the verified executable.
 
     Raises
     ------
@@ -194,13 +281,7 @@ def _remove_tree(directory: Path) -> None:
 
 
 def _download_and_unpack(home: Path, pin: Pin, fetch: Fetcher, archive: Path) -> None:
-    """Fetch the archive, check its digest, and unpack it over the release.
-
-    Raises
-    ------
-    VidaiMockError
-        Raised when the download, the digest check or the unpacking fails.
-    """
+    """Fetch, verify and unpack the pinned archive."""
     try:
         fetch(pin.url, archive)
         actual = _sha256(archive)

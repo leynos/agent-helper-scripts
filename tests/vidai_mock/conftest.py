@@ -40,7 +40,13 @@ import vidaimock_pin  # noqa: E402 - needs the scripts directory on the path.
 
 @pytest.fixture(scope="session")
 def pin() -> vidaimock_pin.Pin:
-    """Return the pinned release the suite validates the skill against."""
+    """Read the release selected for the behavioural suite.
+
+    Returns
+    -------
+    vidaimock_pin.Pin
+        The release metadata and both expected digests from the manifest.
+    """
     return vidaimock_pin.load_pin(PIN_PATH)
 
 
@@ -52,6 +58,16 @@ def pinned_binary(pin: vidaimock_pin.Pin) -> Path:
     autouse, so every test errors with the same repair instruction when the
     release is absent or altered; there is no path on which the suite quietly
     runs against some other binary or not at all.
+
+    Parameters
+    ----------
+    pin : vidaimock_pin.Pin
+        Release to locate and verify.
+
+    Returns
+    -------
+    Path
+        Executable matching the pin in the configured installation directory.
     """
     try:
         vidaimock_pin.require_platform()
@@ -62,7 +78,13 @@ def pinned_binary(pin: vidaimock_pin.Pin) -> Path:
 
 @pytest.fixture
 def context() -> dict[str, typ.Any]:
-    """Hold the headers to send, and the response each scenario observes."""
+    """Start each scenario with empty headers and no response.
+
+    Returns
+    -------
+    dict[str, typing.Any]
+        Scenario state with separate slots for buffered and streamed responses.
+    """
     return {"headers": {}, "response": None, "stream": None}
 
 
@@ -85,6 +107,7 @@ def _request_header(context: dict[str, typ.Any], name: str, value: str) -> None:
 @when(parsers.parse('I GET "{path}"'))
 def _get(server: MockServer, context: dict[str, typ.Any], path: str) -> None:
     """Send a GET request with no body."""
+    context["stream"] = None
     context["response"] = server.request("GET", path, headers=context["headers"])
 
 
@@ -93,6 +116,7 @@ def _post_json(
     server: MockServer, context: dict[str, typ.Any], path: str, docstring: str
 ) -> None:
     """Send a POST whose JSON body is the step's docstring."""
+    context["stream"] = None
     context["response"] = server.request(
         "POST", path, body=json.loads(docstring), headers=context["headers"]
     )
@@ -101,6 +125,7 @@ def _post_json(
 @when(parsers.parse('I POST "{path}" with an empty body'))
 def _post_empty(server: MockServer, context: dict[str, typ.Any], path: str) -> None:
     """Send a POST with a zero-length body."""
+    context["stream"] = None
     context["response"] = server.request("POST", path, body=b"", headers=context["headers"])
 
 
@@ -110,6 +135,7 @@ def _post_sized(
 ) -> None:
     """Send a POST whose body is ``size`` bytes of padding."""
     headers = {"Content-Type": "application/json", **context["headers"]}
+    context["stream"] = None
     context["response"] = server.request("POST", path, body=b" " * size, headers=headers)
 
 
@@ -118,6 +144,7 @@ def _stream_json(
     server: MockServer, context: dict[str, typ.Any], path: str, docstring: str
 ) -> None:
     """Send a POST and read the reply incrementally from its chunk framing."""
+    context["response"] = None
     context["stream"] = server.stream(
         "POST", path, body=json.loads(docstring), headers=context["headers"]
     )
@@ -139,7 +166,9 @@ def _status_is(context: dict[str, typ.Any], status: int) -> None:
 @then("the JSON body is exactly")
 def _json_body_exactly(context: dict[str, typ.Any], docstring: str) -> None:
     """The decoded body equals the decoded docstring, key for key."""
-    assert buffered(context).json() == json.loads(docstring)
+    assert buffered(context).json() == json.loads(docstring), (
+        "response body differs from the expected JSON"
+    )
 
 
 @then(parsers.parse('the JSON field "{path}" is {value}'))
@@ -152,7 +181,7 @@ def _json_field_is(context: dict[str, typ.Any], path: str, value: str) -> None:
 def _json_field_starts(context: dict[str, typ.Any], path: str, prefix: str) -> None:
     """The string at the dotted path begins with ``prefix``."""
     actual = dig(buffered(context).json(), path)
-    assert isinstance(actual, str)
+    assert isinstance(actual, str), f"expected a string at {path}"
     assert actual.startswith(prefix), f"{path}: {actual!r} does not start with {prefix!r}"
 
 
@@ -160,34 +189,36 @@ def _json_field_starts(context: dict[str, typ.Any], path: str, prefix: str) -> N
 def _json_field_words(context: dict[str, typ.Any], path: str, count: int) -> None:
     """The string at the dotted path is made of exactly ``count`` words."""
     actual = dig(buffered(context).json(), path)
-    assert isinstance(actual, str)
+    assert isinstance(actual, str), f"expected a string at {path}"
     assert len(actual.split()) == count, f"{path}: {actual!r} is not {count} words"
 
 
 @then(parsers.parse('the response header "{name}" is "{value}"'))
 def _header_is(context: dict[str, typ.Any], name: str, value: str) -> None:
     """The buffered reply carries the header with exactly this value."""
-    assert buffered(context).headers.get(name.lower()) == value
+    assert buffered(context).headers.get(name.lower()) == value, (
+        f"expected header {name} to equal {value!r}"
+    )
 
 
 @then(parsers.parse('the response carries a "{name}" header'))
 def _header_present(context: dict[str, typ.Any], name: str) -> None:
     """The buffered reply carries the header, whatever its value."""
-    assert name.lower() in buffered(context).headers
+    assert name.lower() in buffered(context).headers, f"missing header {name}"
 
 
 @then(parsers.parse('the response has no "{name}" header'))
 def _header_absent(context: dict[str, typ.Any], name: str) -> None:
     """The buffered reply does not carry the header."""
-    assert name.lower() not in buffered(context).headers
+    assert name.lower() not in buffered(context).headers, f"unexpected header {name}"
 
 
 @then(parsers.parse('the JSON body has an integer "{field}"'))
 def _json_body_integer(context: dict[str, typ.Any], field: str) -> None:
     """The decoded body has an integer (not boolean) value under ``field``."""
     value = buffered(context).json()[field]
-    assert isinstance(value, int)
-    assert not isinstance(value, bool)
+    assert isinstance(value, int), f"expected an integer at {field}"
+    assert not isinstance(value, bool), f"expected an integer at {field}, got a boolean"
 
 
 @then(parsers.parse('the JSON body has the keys "{keys}"'))
@@ -212,17 +243,17 @@ def _stream_complete(context: dict[str, typ.Any]) -> None:
 @then(parsers.parse('the last data line is "{line}"'))
 def _last_data_line(context: dict[str, typ.Any], line: str) -> None:
     """The final non-empty line of the stream is exactly ``line``."""
-    assert streamed(context).lines[-1] == line
+    assert streamed(context).lines[-1] == line, f"expected final line {line!r}"
 
 
 @then("the data line before it is a usage chunk with empty choices")
 def _usage_chunk(context: dict[str, typ.Any]) -> None:
     """The line preceding ``[DONE]`` is a usage chunk whose ``choices`` is ``[]``."""
     penultimate = streamed(context).lines[-2]
-    assert penultimate.startswith("data: ")
+    assert penultimate.startswith("data: "), "expected a data frame before the last line"
     chunk = json.loads(penultimate.removeprefix("data: "))
-    assert chunk["choices"] == []
-    assert "usage" in chunk
+    assert chunk["choices"] == [], "expected an empty choices list in the usage frame"
+    assert "usage" in chunk, "usage frame has no usage field"
 
 
 @then(parsers.parse('the terminal Gemini frame has finishReason "{reason}"'))
@@ -231,5 +262,4 @@ def _gemini_terminal(context: dict[str, typ.Any], reason: str) -> None:
     lines = streamed(context).lines
     assert lines[-1].startswith("data: {"), f"unexpected last line {lines[-1]!r}"
     frame = json.loads(lines[-1].removeprefix("data: "))
-    assert frame["candidates"][0]["finishReason"] == reason
-
+    assert frame["candidates"][0]["finishReason"] == reason, f"expected finish reason {reason!r}"

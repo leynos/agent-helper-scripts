@@ -30,7 +30,20 @@ scenarios("features/vidai_mock_providers.feature")
 
 @pytest.fixture(scope="module")
 def server(pinned_binary: Path, tmp_path_factory: pytest.TempPathFactory) -> Iterator[MockServer]:
-    """Run one binary with `--seen`, `--mode realistic` and a 1 MiB body limit."""
+    """Run one binary with `--seen`, `--mode realistic` and a 1 MiB body limit.
+
+    Parameters
+    ----------
+    pinned_binary : Path
+        Digest-verified VidaiMock executable.
+    tmp_path_factory : pytest.TempPathFactory
+        Factory for this module's isolated server directory.
+
+    Yields
+    ------
+    MockServer
+        Server shared by this module and stopped when the module finishes.
+    """
     with running_server(
         pinned_binary,
         tmp_path_factory.mktemp("vidai-providers"),
@@ -59,4 +72,6 @@ def _binary_version(pinned_binary: Path, pin: vidaimock_pin.Pin) -> None:
         check=True,
         timeout=30,
     )
-    assert completed.stdout.strip() == f"vidaimock {pin.version}"
+    assert completed.stdout.strip() == f"vidaimock {pin.version}", (
+        f"expected vidaimock {pin.version}, got {completed.stdout.strip()!r}"
+    )

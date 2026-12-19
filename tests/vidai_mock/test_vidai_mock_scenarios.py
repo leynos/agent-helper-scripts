@@ -6,9 +6,9 @@ scenarios. Streamed replies are read from the raw chunked framing so the
 scenarios can assert on individual HTTP chunks, on arrival times, and on
 whether the body ended with its terminating chunk.
 
-Timing assertions are lower bounds with a generous upper bound: a loaded CI
-runner can only make an interval longer, never shorter than the scripted
-delay.
+Timing assertions measure from request start to event consumption. Reader
+descheduling can buffer multiple chunks, so their read timestamps do not
+measure the server's interval between events.
 """
 
 from __future__ import annotations
@@ -21,7 +21,14 @@ import typing as typ
 import pytest
 from pytest_bdd import parsers, scenarios, then, when
 
-from vidai_support import FIXTURE_CONFIG, MockServer, StreamedResponse, running_server, streamed
+from vidai_support import (
+    FIXTURE_CONFIG,
+    Chunk,
+    MockServer,
+    StreamedResponse,
+    running_server,
+    streamed,
+)
 
 SCENARIO_DIR = FIXTURE_CONFIG / "scenarios" / "demo"
 DIRECTIVE_PREFIX = ":vidai-"
@@ -32,7 +39,20 @@ scenarios("features/vidai_mock_scenarios.feature")
 
 @pytest.fixture(scope="module")
 def server(pinned_binary: Path, tmp_path_factory: pytest.TempPathFactory) -> Iterator[MockServer]:
-    """Run one binary whose ``--config-dir`` holds the demo scenario provider."""
+    """Run one binary whose ``--config-dir`` holds the demo scenario provider.
+
+    Parameters
+    ----------
+    pinned_binary : Path
+        Digest-verified VidaiMock executable.
+    tmp_path_factory : pytest.TempPathFactory
+        Factory for this module's isolated server directory.
+
+    Yields
+    ------
+    MockServer
+        Server shared by this module and stopped when the module finishes.
+    """
     with running_server(
         pinned_binary,
         tmp_path_factory.mktemp("vidai-scenarios"),
@@ -66,6 +86,8 @@ def _stream_repeatedly(
     A connection dropped before any response byte is recorded as ``None``,
     which is how a cut that discarded everything looks to a client.
     """
+    context["response"] = None
+    context["stream"] = None
     attempts: list[StreamedResponse | None] = []
     for _ in range(count):
         try:
@@ -76,6 +98,7 @@ def _stream_repeatedly(
             )
         except EOFError:
             attempts.append(None)
+        context["stream"] = attempts[-1]
     context["attempts"] = attempts
 
 
@@ -87,26 +110,54 @@ def _stream_repeatedly(
 @then(parsers.parse("the stream delivered {count:d} events"))
 def _delivered_events(context: dict[str, typ.Any], count: int) -> None:
     """The body holds exactly ``count`` whole events."""
-    assert len(_event_blocks(streamed(context))) == count
+    assert len(_event_blocks(streamed(context))) == count, f"expected {count} complete events"
 
 
-@then(parsers.parse("the second event arrived between {low:g} and {high:g} seconds after the first"))
+@then(
+    parsers.parse("the second event arrived between {low:g} and {high:g} seconds after request start")
+)
 def _spacing(context: dict[str, typ.Any], low: float, high: float) -> None:
-    """The gap between the first two chunks is at least the scripted delay.
+    """The second chunk cannot be consumed before the scripted delay elapses.
 
-    A late runner lengthens the gap but cannot shorten it below the delay, so
-    only the lower bound is tight; the upper bound just catches a hang.
+    Measuring from request start tolerates a reader that resumes after both
+    chunks have arrived. The upper bound only catches a hang.
     """
-    chunks = streamed(context).chunks
+    response = streamed(context)
+    chunks = response.chunks
     assert len(chunks) >= 2, f"expected two chunks, got {len(chunks)}"
-    gap = chunks[1].at - chunks[0].at
-    assert low <= gap <= high, f"gap between events was {gap:.3f}s, expected {low}-{high}s"
+    elapsed = chunks[1].at - response.started
+    assert low <= elapsed <= high, f"second event took {elapsed:.3f}s, expected {low}-{high}s"
+
+
+def test_delay_accepts_events_buffered_while_the_reader_was_descheduled() -> None:
+    """Coalesced read timestamps preserve the request-to-second-event delay."""
+    response = StreamedResponse(
+        status=200,
+        headers={},
+        started=10.0,
+        chunks=[Chunk(b"event: a\n\n", 10.6), Chunk(b"event: b\n\n", 10.6)],
+    )
+
+    _spacing({"stream": response}, 0.3, 10.0)
+
+
+def test_delay_rejects_a_second_event_before_the_lower_bound() -> None:
+    """A peer that omits its delay still fails the lower-bound assertion."""
+    response = StreamedResponse(
+        status=200,
+        headers={},
+        started=10.0,
+        chunks=[Chunk(b"event: a\n\n", 10.0), Chunk(b"event: b\n\n", 10.1)],
+    )
+
+    with pytest.raises(AssertionError, match="second event took"):
+        _spacing({"stream": response}, 0.3, 10.0)
 
 
 @then("the stream ended without its terminating chunk")
 def _stream_dropped(context: dict[str, typ.Any]) -> None:
     """The connection was dropped, not closed with a zero-length chunk."""
-    assert not streamed(context).complete
+    assert not streamed(context).complete, "cut stream unexpectedly included a terminator"
 
 
 @then("the event line and the data line of the content_block_delta event are separate HTTP chunks")
@@ -114,7 +165,9 @@ def _split_chunks(context: dict[str, typ.Any]) -> None:
     """The directive turned one event into two HTTP chunks."""
     chunks = [chunk.data for chunk in streamed(context).chunks]
     event_index = chunks.index(b"event: content_block_delta\n")
-    assert chunks[event_index + 1].startswith(b'data: {"type":"content_block_delta"}')
+    assert chunks[event_index + 1].startswith(b'data: {"type":"content_block_delta"}'), (
+        "expected content_block_delta in the next chunk"
+    )
 
 
 @then("every HTTP chunk ends at a line boundary")
@@ -127,13 +180,15 @@ def _chunks_end_on_lines(context: dict[str, typ.Any]) -> None:
 @then("the body is exactly the scenario file with its directives removed")
 def _body_matches_script(context: dict[str, typ.Any]) -> None:
     """Whole lines, in order, are what reached the wire."""
-    assert streamed(context).text == _script_without_directives("split")
+    assert streamed(context).text == _script_without_directives("split"), (
+        "split stream differs from the script without directives"
+    )
 
 
 @then(parsers.parse('the body contains the line "{line}"'))
 def _contains_line(context: dict[str, typ.Any], line: str) -> None:
     """A comment line was sent as written."""
-    assert line in streamed(context).text.splitlines()
+    assert line in streamed(context).text.splitlines(), f"missing stream line {line!r}"
 
 
 @then("the body contains no vidai directive")
@@ -141,19 +196,23 @@ def _no_directives(context: dict[str, typ.Any]) -> None:
     """Directive lines are consumed by the server, never sent."""
     body = streamed(context).text
     assert body, "the stream carried no body to inspect"
-    assert DIRECTIVE_PREFIX not in body
+    assert DIRECTIVE_PREFIX not in body, "a playback directive reached the client"
 
 
 @then(parsers.parse('the stream header "{name}" is "{value}"'))
 def _stream_header(context: dict[str, typ.Any], name: str, value: str) -> None:
     """The streamed reply carries the header with this exact value."""
-    assert streamed(context).headers.get(name.lower()) == value
+    assert streamed(context).headers.get(name.lower()) == value, (
+        f"expected stream header {name} to equal {value!r}"
+    )
 
 
 @then("the stream body is JSON")
 def _stream_body_json(context: dict[str, typ.Any], docstring: str) -> None:
     """The whole reply body decodes to the expected document."""
-    assert json.loads(streamed(context).text) == json.loads(docstring)
+    assert json.loads(streamed(context).text) == json.loads(docstring), (
+        "stream body differs from the expected JSON"
+    )
 
 
 @then("at least one attempt lost the event before the cut")
@@ -167,7 +226,7 @@ def _hazard(context: dict[str, typ.Any]) -> None:
     update the skill.
     """
     attempts: list[StreamedResponse | None] = context["attempts"]
-    assert len(attempts) == HAZARD_ATTEMPTS
+    assert len(attempts) == HAZARD_ATTEMPTS, f"expected {HAZARD_ATTEMPTS} stream attempts"
     lost = [
         attempt
         for attempt in attempts

@@ -44,13 +44,20 @@ DEFAULT_PIN = Path(__file__).resolve().parent.parent / "tests" / "vidai_mock" / 
 def fetch(url: str, destination: Path) -> None:
     """Download ``url`` to ``destination``, failing on an HTTP error.
 
+    Parameters
+    ----------
+    url
+        URL from the selected, repository-pinned release manifest.
+    destination
+        File path where the response bytes are written.
+
     Raises
     ------
     vidaimock_pin.VidaiMockError
         Raised, naming the URL, when the request fails or times out.
     """
     try:
-        with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:  # noqa: S310
+        with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:  # noqa: S310 - URL from the selected pin, archive verified by digest.
             with destination.open("wb") as sink:
                 shutil.copyfileobj(response, sink)
     except (urllib.error.URLError, TimeoutError) as error:
