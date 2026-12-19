@@ -1439,7 +1439,8 @@ configuration. Cargo uses `CARGO_INSTALL_ROOT`, then `install.root`, then
 If the destination is free, run `cargo install vidaimock --version '=0.5.0'`.
 If the destination already contains the bootstrap binary
 (`~/.local/bin/vidaimock` when the root is `~/.local`) or another copy, choose
-a fresh root. For example, if the following directory is unused, run
+a fresh root. The following example assumes that `~/.local/vidaimock-0.5.0` is
+unused.
 
 ```sh
 cargo install vidaimock --version '=0.5.0' --root "$HOME/.local/vidaimock-0.5.0"
