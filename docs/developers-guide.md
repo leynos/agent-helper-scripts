@@ -1830,6 +1830,25 @@ tests need `node` and `jq`, and skip at collection when either is missing; CI
 installs Node 22 with `actions/setup-node`. When a template changes, run
 `uv run pytest tests/test_lody_automation_waits.py tests/test_lody_automation_waits_properties.py`.
 
+### Test helper for Lody waits
+
+`tests/lody_wait_support.py` lets the behavioural and property tests run the
+published wait predicates directly. Its `template` helper selects a `js` fence
+by heading and index from
+`skills/pr-babysitting/references/lody-automation-waits.md`. The `render`
+helper fills its placeholders with literals. Use `run` for one rendered program
+and scenario, or `run_cases` for a batch. The latter runs
+`tests/lody_wait_harness.js` in one Node process and requires a successful exit
+within 120 seconds.
+
+Build scripted command responses with `reply` for exit status and output,
+`head_reply` for the PR head and `comment` for an assessment reply. Combine
+`check_run` and `status_context` entries with `rollup_reply` to exercise a CI
+snapshot. Each case produces an `Outcome` whose `result`, `threw` and `calls`
+fields record the return value, any thrown error and the commands attempted. Use
+`waits` and `resumes` to check the decision and `text` to inspect the resume
+message.
+
 ### Skill manifest tooling dependencies
 
 `skills-ref` and `yamllint` are also development-only dependencies in the
