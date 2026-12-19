@@ -1,0 +1,7 @@
+event: message_start
+data: {"type":"message_start"}
+
+:vidai-delay 400
+event: content_block_delta
+data: {"type":"content_block_delta"}
+

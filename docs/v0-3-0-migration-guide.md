@@ -114,6 +114,16 @@ assessment, and delivery details.
 `model-check` and names `make fizzbee`. The checker supports Linux on x86-64
 only. See [model-checking targets](users-guide.md#model-checking-targets).
 
+### `make ci` needs the pinned VidaiMock release
+
+The pinned VidaiMock 0.5.0 installer supports Linux x86-64 only. Run
+`make vidaimock` once to download and verify the release before running
+`make ci`. The `make ci` sequence now includes `make vidai-mock-check`, which
+runs the skill's behavioural suite offline and fails if the pinned binary is
+missing or its digest differs. Run `make vidaimock` again to repair the
+installation. The separate `make test` target still works without VidaiMock. See
+[validating the skill against the pinned release](users-guide.md#validating-the-skill-against-the-pinned-release).
+
 ## ExecPlan authoring budgets and BDD suggestions
 
 The `execplans` skill and its template now require independent code,

@@ -1,0 +1,20 @@
+# The VidaiMock release the `vidai-mock` skill is validated against.
+#
+# `make vidaimock` fetches this release and verifies it against the digests
+# below; `make vidai-mock-check` runs the behavioural suite against the
+# installed binary and never downloads anything. Retargeting the skill means
+# moving `version` here and in skills/vidai-mock/SKILL.md together: the suite
+# asserts that the two agree.
+#
+# `sha256` is the digest of the release archive as published on the GitHub
+# release. `binary_sha256` is the digest of the unpacked `vidaimock` binary,
+# computed from that archive. The binary is what the suite executes, so it is
+# the digest the gate re-checks on every run.
+
+[release]
+version = "0.5.0"
+url = "https://github.com/vidaiUK/VidaiMock/releases/download/v0.5.0/vidaimock-linux-x64.tar.gz"
+sha256 = "e257ef88dd34ef4f51ad507c376cc8965d4e51c8b3219fba6fd7d9e2ceed90bc"
+root = "vidaimock"
+binary = "vidaimock"
+binary_sha256 = "e7e50b5ab64db9e2bd289826f3939237f75076986c9d5407773da9c811a09cdc"

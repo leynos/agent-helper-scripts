@@ -40,7 +40,7 @@ MOLD ?= $(shell command -v mold)
 FEMTOLOGGING_LINK_ENV := $(if $(filter Linux,$(UNAME_S)),\
 	$(if $(RUSTFLAGS),,$(if $(MOLD),,RUSTFLAGS=)),)
 
-PYTHON_SCRIPTS := $(sort $(wildcard hooks/*.py scripts/*.py scripts/*/*.py tests/*.py))
+PYTHON_SCRIPTS := $(sort $(wildcard hooks/*.py scripts/*.py scripts/*/*.py tests/*.py tests/vidai_mock/*.py))
 PYTEST := $(FEMTOLOGGING_LINK_ENV) uv run --group dev python -m pytest
 # The spelling gate is the shared builder, pinned to a released tag. It owns the
 # Typos version, the phrase corrections, and the generated typos.toml, so this
@@ -75,6 +75,11 @@ NIXIE ?= nixie
 # network once `make fizzbee` has fetched the release.
 MODEL_CHECK := uv run --script scripts/model_check_cli.py
 MODEL_SUITE ?= specs/pr-readiness/suite.toml
+# The VidaiMock gate. The manifest pins the release by the digest of its archive
+# and of the unpacked binary; `make vidaimock` is the one networked step, and
+# the gate never needs the network once it has run.
+VIDAIMOCK := uv run --script scripts/vidaimock_cli.py
+VIDAIMOCK_PIN ?= tests/vidai_mock/pin.toml
 
 # Test targets:
 # - test-entrypoints: rust-entrypoint process tests using cuprum and cmd-mox.
@@ -84,7 +89,7 @@ MODEL_SUITE ?= specs/pr-readiness/suite.toml
 # - fizzbee: fetch and verify the pinned checker (the one networked step).
 # - model-check: the mandatory routine suite, part of `ci`.
 # - model-check-extended: the routine suite plus the larger explorations.
-.PHONY: all clean check-fmt fmt markdownlint nixie lint typecheck syntax-check shell-syntax-check check-home-phase-boundary skill-frontmatter-lint skill-manifest-validate skill-manifest-check spelling test-entrypoints test ci interrogate fizzbee model-check model-check-extended cyclopts-floor
+.PHONY: all clean check-fmt fmt markdownlint nixie lint typecheck syntax-check shell-syntax-check check-home-phase-boundary skill-frontmatter-lint skill-manifest-validate skill-manifest-check spelling test-entrypoints test ci interrogate fizzbee model-check model-check-extended vidaimock vidai-mock-check cyclopts-floor
 
 all: ci
 
@@ -92,7 +97,7 @@ all: ci
 # markdownlint-cli2 action, which brings its own linter, so the workflow sets
 # CI_SKIP_MARKDOWNLINT=1 rather than repeating the list and letting the two
 # drift apart when a gate is added here.
-CI_GATES := check-fmt markdownlint lint typecheck model-check test
+CI_GATES := check-fmt markdownlint lint typecheck model-check vidai-mock-check test
 ifeq ($(CI_SKIP_MARKDOWNLINT),1)
 CI_GATES := $(filter-out markdownlint,$(CI_GATES))
 endif
@@ -203,6 +208,18 @@ model-check: ## Run the mandatory model-checking suite
 # Runs the routine suite as well, so it can never be run instead of it.
 model-check-extended: ## Run the routine suite and the larger explorations
 	@env -u MODEL_CHECK_ONLY $(MODEL_CHECK) check --suite $(MODEL_SUITE) --tier extended
+
+# `vidai-mock-check` does not fetch the binary either: it runs the behavioural
+# suite for the `vidai-mock` skill against the pinned release and fails, naming
+# `make vidaimock`, when the binary is absent or is not the pinned bytes.
+vidaimock: ## Fetch and verify the pinned VidaiMock release
+	@$(VIDAIMOCK) install --pin $(VIDAIMOCK_PIN)
+
+# The suite lives under tests/vidai_mock, which the `test` target's
+# `tests/test_*.py` wildcard never reaches, so `make ci` runs it exactly once,
+# here. It fails (never skips) when the pinned binary is missing.
+vidai-mock-check: ## Validate the vidai-mock skill against the pinned VidaiMock
+	@$(PYTEST) tests/vidai_mock -v
 
 # The published Cyclopts examples declare `cyclopts>=4.3,<5`, while the dev
 # group resolves the newest compatible release. This runs the contract tests

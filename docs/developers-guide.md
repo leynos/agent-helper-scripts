@@ -1849,6 +1849,84 @@ fields record the return value, any thrown error and the commands attempted. Use
 `waits` and `resumes` to check the decision and `text` to inspect the resume
 message.
 
+### vidai-mock skill behavioural suite
+
+`skills/vidai-mock/SKILL.md` makes claims about the behaviour of a binary it
+does not ship: exact status codes, error envelopes, header values, stream
+framing and scripted-fault semantics. The suite under `tests/vidai_mock` starts
+the real VidaiMock release the skill targets and checks those claims, so a
+retarget cannot silently leave the skill describing behaviour the release no
+longer has.
+
+```bash
+make vidaimock          # once: fetch and verify the pinned release
+make vidai-mock-check   # the suite, part of `make ci`; never downloads
+```
+
+The release is pinned in `tests/vidai_mock/pin.toml`: version 0.5.0, the
+`linux-x64` archive from the GitHub release, and two SHA-256 digests, one for
+the archive and one for the unpacked `vidaimock` binary. `make vidaimock` is
+the only networked step. It downloads the archive (about 3 MB), refuses it
+unless the digest matches and unpacks it in a private staging directory. Each
+install uses its own partial archive. After verifying the executable, the
+installer moves the entire staged version directory, including any extra
+archive files, to `~/.cache/vidaimock/<version>` on first installation. Set
+`VIDAI_MOCK_HOME` to relocate the cache. When repairing a non-empty version
+directory, the installer replaces only the executable. The version and archive
+root must each be a single directory name. The binary path must be relative to
+that root, with no empty, `.` or `..` components. The installer is
+`scripts/vidaimock_cli.py`, a Cyclopts front end over the standard-library
+module `scripts/vidaimock_pin.py`; it supports Linux on x86-64 only and refuses
+any other platform by name. It does not reuse `scripts/model_check_checker.py`:
+that module's pin is the FizzBee `Checker` record, its files are a launcher
+tree rather than one binary, and its diagnostics name FizzBee and
+`make fizzbee`. Sharing it would have meant parameterizing both, which is more
+machinery than a separate module.
+
+`make vidai-mock-check` fails, and never skips, when the binary is absent, is
+not the pinned bytes or is not executable. An autouse session fixture in
+`tests/vidai_mock/conftest.py` hashes the installed binary and calls
+`pytest.fail` with a message that names `make vidaimock`, so every test errors
+with the repair instruction. `tests/test_vidaimock_install.py` proves this with
+a child pytest run against an empty install directory, and covers the installer
+(idempotence, an archive with another digest, an altered binary, the platform
+check) with a fabricated archive and no network. The CI workflow runs
+`make vidaimock` as its own step before `make ci`, beside the FizzBee step.
+
+`tests/test_vidaimock_cli.py` runs the CLI against a local archive and checks
+its diagnostics without contacting a release server. Hypothesis tests in
+`tests/test_vidaimock_pin_properties.py` exercise the manifest schema.
+`tests/vidai_mock/test_vidai_mock_properties.py` varies the chunk encoding,
+read boundaries and stream termination.
+
+The suite is a pytest-bdd suite. Each feature file under
+`tests/vidai_mock/features` restates one family of the skill's claims, and each
+module starts its own binary on a free loopback port with `--host 127.0.0.1`
+and only the flags its scenarios need, waits for `GET /health`, captures stderr
+to its scratch directory, and stops only the process it started.
+`tests/vidai_mock/vidai_support.py` holds the harness. It uses `http.client`
+for ordinary requests and parses the chunked transfer framing itself for
+streams, so a scenario sees each HTTP chunk, when it was read and whether the
+terminating chunk came, which a buffering client hides. Fixture providers and
+scenario files are under `tests/fixtures/vidai_mock/config`.
+`test_vidai_mock_controls.py` holds the negative controls: a wrong expectation
+is rejected against the real server, and the stream reader is pointed at a
+scripted peer to prove it tells a dropped stream from a finished one and keeps
+chunk boundaries and timing.
+
+One scenario ties the pin to the skill: the ``Target version: `vidaimock` X``
+line in `SKILL.md` must equal the pinned version, so retargeting the skill
+means moving the pin, its digests and the skill together, and running the suite
+against the new release. Timing assertions measure from request start to
+consumption of the delayed event, with a generous upper bound that only catches
+a hang. A descheduled reader can consume buffered chunks together, so intervals
+between chunk reads cannot reliably measure the server delay.
+
+The suite lives in a subdirectory because `make test` runs `tests/test_*.py`,
+which the subdirectory never matches. That keeps one owner for the suite:
+`make ci` runs `vidai-mock-check` once, and `make test` stays runnable on a
+host that has not run `make vidaimock`.
+
 ### Skill manifest tooling dependencies
 
 `skills-ref` and `yamllint` are also development-only dependencies in the
@@ -2985,6 +3063,8 @@ validation sequence:
 - `make lint`
 - `make typecheck`
 - `make model-check`, after `make fizzbee` has fetched the pinned checker
+- `make vidai-mock-check`, after `make vidaimock` has fetched the pinned
+  VidaiMock release
 - `make test`
 - `make markdownlint`
 - `make nixie` when a Mermaid diagram changed
