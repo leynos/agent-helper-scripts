@@ -91,7 +91,7 @@ def _entry_keys(context: dict[str, typ.Any], keys: str) -> None:
 @then(parsers.parse('the entry\'s "{key}" is "{value}"'))
 def _entry_value(context: dict[str, typ.Any], key: str, value: str) -> None:
     """A top-level key of the entry has this string value."""
-    assert _only_entry(context)[key] == value, f"incorrect recorded value for {key}"
+    assert _only_entry(context)[key] == value, f"expected recorded {key} to equal {value!r}"
 
 
 @then(parsers.parse('the entry\'s parsed message has the model "{model}"'))
@@ -103,7 +103,9 @@ def _entry_model(context: dict[str, typ.Any], model: str) -> None:
 @then(parsers.parse('the entry\'s header "{name}" is "{value}"'))
 def _entry_header(context: dict[str, typ.Any], name: str, value: str) -> None:
     """A stored request header has this value."""
-    assert _only_entry(context)["headers"][name] == value, f"incorrect recorded header {name}"
+    assert _only_entry(context)["headers"][name] == value, (
+        f"expected recorded header {name} to equal {value!r}"
+    )
 
 
 @then(parsers.parse('the seen list never contains "{secret}"'))

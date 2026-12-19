@@ -110,7 +110,8 @@ def _stream_repeatedly(
 @then(parsers.parse("the stream delivered {count:d} events"))
 def _delivered_events(context: dict[str, typ.Any], count: int) -> None:
     """The body holds exactly ``count`` whole events."""
-    assert len(_event_blocks(streamed(context))) == count, f"expected {count} complete events"
+    actual = len(_event_blocks(streamed(context)))
+    assert actual == count, f"expected {count} complete events, got {actual}"
 
 
 @then(
@@ -166,7 +167,7 @@ def _split_chunks(context: dict[str, typ.Any]) -> None:
     chunks = [chunk.data for chunk in streamed(context).chunks]
     event_index = chunks.index(b"event: content_block_delta\n")
     assert chunks[event_index + 1].startswith(b'data: {"type":"content_block_delta"}'), (
-        "expected content_block_delta in the next chunk"
+        f"expected content_block_delta in the next chunk, got {chunks[event_index + 1]!r}"
     )
 
 
@@ -180,15 +181,16 @@ def _chunks_end_on_lines(context: dict[str, typ.Any]) -> None:
 @then("the body is exactly the scenario file with its directives removed")
 def _body_matches_script(context: dict[str, typ.Any]) -> None:
     """Whole lines, in order, are what reached the wire."""
-    assert streamed(context).text == _script_without_directives("split"), (
-        "split stream differs from the script without directives"
-    )
+    actual = streamed(context).text
+    expected = _script_without_directives("split")
+    assert actual == expected, f"expected split stream {expected!r}, got {actual!r}"
 
 
 @then(parsers.parse('the body contains the line "{line}"'))
 def _contains_line(context: dict[str, typ.Any], line: str) -> None:
     """A comment line was sent as written."""
-    assert line in streamed(context).text.splitlines(), f"missing stream line {line!r}"
+    lines = streamed(context).text.splitlines()
+    assert line in lines, f"expected stream line {line!r}, got {lines!r}"
 
 
 @then("the body contains no vidai directive")
@@ -196,23 +198,22 @@ def _no_directives(context: dict[str, typ.Any]) -> None:
     """Directive lines are consumed by the server, never sent."""
     body = streamed(context).text
     assert body, "the stream carried no body to inspect"
-    assert DIRECTIVE_PREFIX not in body, "a playback directive reached the client"
+    assert DIRECTIVE_PREFIX not in body, f"expected no playback directives, got {body!r}"
 
 
 @then(parsers.parse('the stream header "{name}" is "{value}"'))
 def _stream_header(context: dict[str, typ.Any], name: str, value: str) -> None:
     """The streamed reply carries the header with this exact value."""
-    assert streamed(context).headers.get(name.lower()) == value, (
-        f"expected stream header {name} to equal {value!r}"
-    )
+    actual = streamed(context).headers.get(name.lower())
+    assert actual == value, f"expected stream header {name} to equal {value!r}, got {actual!r}"
 
 
 @then("the stream body is JSON")
 def _stream_body_json(context: dict[str, typ.Any], docstring: str) -> None:
     """The whole reply body decodes to the expected document."""
-    assert json.loads(streamed(context).text) == json.loads(docstring), (
-        "stream body differs from the expected JSON"
-    )
+    actual = json.loads(streamed(context).text)
+    expected = json.loads(docstring)
+    assert actual == expected, f"expected stream JSON {expected!r}, got {actual!r}"
 
 
 @then("at least one attempt lost the event before the cut")
@@ -226,7 +227,9 @@ def _hazard(context: dict[str, typ.Any]) -> None:
     update the skill.
     """
     attempts: list[StreamedResponse | None] = context["attempts"]
-    assert len(attempts) == HAZARD_ATTEMPTS, f"expected {HAZARD_ATTEMPTS} stream attempts"
+    assert len(attempts) == HAZARD_ATTEMPTS, (
+        f"expected {HAZARD_ATTEMPTS} stream attempts, got {len(attempts)}"
+    )
     lost = [
         attempt
         for attempt in attempts
