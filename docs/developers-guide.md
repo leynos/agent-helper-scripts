@@ -1497,7 +1497,16 @@ an explicitly identified exclusive resource. Unhealthy admission is reported
 with its status output.
 
 All monitoring is foreground-only: polls, waits and watchers must finish in the
-active turn. Do not start detached work or rely on a background result. Before
+active turn. Do not start detached work or rely on a background result. The one
+exception is the Lody handoff. Only when `LODY_SESSION_ID` is set, only for a
+templated wait (PR CI checks, CodeRabbit's formal review, a `comenq` request
+queued on a local daemon, or an assessment reply), and only after one complete
+foreground round (for CI, one pass of the PR CI wait transport order), the
+scrutineer stops polling and reports the pending items as pending with the
+status `lody-wait-proposed` and a ready-to-register `lody_automation` command
+built from `skills/pr-babysitting/references/lody-automation-waits.md`. The
+scrutineer cannot register the wait: the supervising agent does, and a proposal
+is not monitoring. Without `LODY_SESSION_ID` the hard rule is unchanged. Before
 either GitHub monitoring flow, create one private evidence bundle under `/tmp`
 with `umask 077` and `mktemp -d`; retain it for all requested flows. If the
 observation deadline arrives before evidence is complete, stop polling and
@@ -1550,6 +1559,15 @@ only exact duplicates at the same location while listing all duplicate
 references. The report distinguishes stale, unresolved, head-unverified and
 incomplete evidence; it never treats an outer green check or partial collection
 as proof of a clean review.
+
+The Lody handoff detects Lody from `LODY_SESSION_ID` (or the `lody_automation`
+tool, for an agent that has it). The templates run on the Lody host with a
+limited environment, so they need `gh` logged in under `HOME` without a token,
+and `comenq` with an explicit `--socket`; the `isdone` predicate does not test
+for support or fall back itself. The agent runs `comenq isdone --help` before
+registering and selects the `isdone` template when it succeeds, or the
+`comenq list` template, which matches the identifier exactly, when it fails; an
+`isdone` predicate registered against a release that lacks the command throws.
 
 Actions monitoring requires an authenticated `gh` CLI and `jq`. For a
 github.com pull request the scrutineer first tries `vk watch`, which is
@@ -1791,6 +1809,45 @@ check. `tests/test_subagent_definitions.py` pins the Scrutineer models and
 load-bearing instruction requirements, including foreground-only monitoring and
 the PR review workflow; update those contract assertions when the authoritative
 manifest changes.
+
+The Lody wait templates are executable. `tests/test_lody_automation_waits.py`
+extracts each `js` fence from
+`skills/pr-babysitting/references/lody-automation-waits.md`, substitutes
+literals for its placeholders, and runs it under Node through
+`tests/lody_wait_harness.js` against a scripted `ctx.exec`, covering the
+`comenq isdone` and `comenq list` branches, the CI predicate (the complete
+`statusCheckRollup`, including a hidden duplicate pending leg, `StatusContext`
+entries and a missing expected check), and the CodeRabbit-status and
+assessment-reply predicates, and their thrown errors. The harness runs the
+templates' own `--jq` filters through the real `jq`.
+`tests/test_lody_automation_waits_properties.py` drives the same predicates
+with Hypothesis, one Node process per test. The behavioural module also pins
+the wait-counts-only-after-a-wait-ID and Lody preference wording in
+`skills/comenq-coderabbit/SKILL.md` and the `lody-wait-proposed` and
+`LODY_SESSION_ID` gate in `agents/subagents.yml`;
+`tests/test_subagent_definitions.py` keeps the scrutineer phrase test. These
+tests need `node` and `jq`, and skip at collection when either is missing; CI
+installs Node 22 with `actions/setup-node`. When a template changes, run
+`uv run pytest tests/test_lody_automation_waits.py tests/test_lody_automation_waits_properties.py`.
+
+### Test helper: `tests/lody_wait_support.py`
+
+`tests/lody_wait_support.py` lets the behavioural and property tests run the
+published wait predicates directly. Its `template` helper selects a `js` fence
+by heading and index from
+`skills/pr-babysitting/references/lody-automation-waits.md`. The `render`
+helper fills its placeholders with literals. Use `run` for one rendered program
+and scenario, or `run_cases` for a batch. The latter runs
+`tests/lody_wait_harness.js` in one Node process and requires a successful exit
+within 120 seconds.
+
+Build scripted command responses with `reply` for exit status and output,
+`head_reply` for the PR head and `comment` for an assessment reply. Combine
+`check_run` and `status_context` entries with `rollup_reply` to exercise a CI
+snapshot. Each case produces an `Outcome` whose `result`, `threw` and `calls`
+fields record the return value, any thrown error and the commands attempted. Use
+`waits` and `resumes` to check the decision and `text` to inspect the resume
+message.
 
 ### Skill manifest tooling dependencies
 

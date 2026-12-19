@@ -92,6 +92,21 @@ Confirm its arguments with `comenq await --help` and await the recorded queue
 ID. Comment posting does not mean CodeRabbit has completed the review; continue
 observing the review on the intended candidate after the comment is posted.
 
+When the session runs under Lody, prefer a Lody automation wait to a long
+`comenq await`, because a queued request can sit for longer than one turn.
+Register the comenq template in
+[waiting through Lody automation](../pr-babysitting/references/lody-automation-waits.md#a-queued-comenq-request-has-left-the-queue),
+then end the turn. Run `comenq isdone --help` first: when it succeeds, use
+`comenq isdone QUEUE_ID` in the predicate: it exits `0` once the request has
+left the queue and prints how it ended, `1` while it is queued, and `2` when it
+cannot tell. When it fails, register the `comenq list` template instead, which
+matches the identifier exactly; the predicate does not fall back by itself.
+Lody runs the predicate without `XDG_RUNTIME_DIR`, so pass the daemon socket
+with `--socket`. On the wake, confirm the outcome, then wait for the review
+itself with the formal-review template. The predicate runs on the Lody host and
+reaches only a local daemon: when the queue is on another host, keep the
+foreground `comenq await` over the SSH route below.
+
 For remote invocation, preserve the comment body as one remote argument. Use
 the configured host in place of the placeholder:
 
@@ -119,7 +134,8 @@ cooldowns unchanged.
 Use live queue ETA and service activity rather than fixed cooldown assumptions
 or minute-by-minute polling. Priority changes require the queue owner's policy
 and a recorded blocking dependency. A pending handoff must say it is pending;
-it is not a completed review or a promise of an unscheduled background check.
+it is not a completed review or a promise of an unscheduled background check. A
+registered Lody wait is a scheduled check: name its wait ID in the handoff.
 
 ## CI wait transport
 
@@ -130,7 +146,11 @@ procedure. It prefers
 when it is installed and set up, then GitHub Event Streams for an eligible
 check-suite wait, and retains bounded polling for standalone Actions runs,
 older CLIs, unavailable preview access, runtimes without live listener output,
-and commit statuses the stream does not carry.
+and commit statuses the stream does not carry. Under Lody, one complete
+foreground round of that order comes first; a CI wait still pending after it
+moves to a Lody wait, as the
+[Lody wait reference](https://github.com/leynos/agent-helper-scripts/blob/main/skills/pr-babysitting/references/lody-automation-waits.md)
+describes.
 
 A passing `vk watch` covers CI only: it does not replace `comenq await` or
 reading the review surfaces. The SSE wait observes CI only. A check-suite event

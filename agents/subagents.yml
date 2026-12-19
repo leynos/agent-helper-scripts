@@ -685,6 +685,33 @@ agent_tools_subagents:
         If the stated deadline arrives first, stop polling and report every
         pending or missing item as incomplete. A background job's later
         result is never evidence.
+      - Lody handoff, the one exception to the hard rule: when
+        `LODY_SESSION_ID` is set in your environment, the summoning session
+        runs under Lody, which can re-check a condition after this turn ends
+        and wake that session. Prefer it to long polling, but only for a wait
+        with a matching template: a pull request's CI checks, a CodeRabbit
+        formal review, a `comenq` request queued on a local daemon, or an
+        assessment reply. Named Actions runs, post-merge jobs, remote queues
+        and anything else without a template stay under the hard rule. After
+        your first complete foreground round, if such a templated wait is
+        still pending, stop polling and return. For pull-request CI that round
+        is one pass of the transport order below, `vk watch`, then Event
+        Streams, then bounded polling, with `vk_deadline` set to the end of
+        that round rather than the whole assignment deadline; `vk watch` exit
+        8 with pending items, or a stream or poll checkpoint with checks
+        pending, leaves the wait pending, and any verdict ends it. Report the evidence collected so far,
+        every pending item as pending, and the status `lody-wait-proposed`
+        with a ready-to-register `lody_automation` `register` command: a
+        `key`, a `reason`, an `expiresAt` within the assignment deadline, and
+        a `program` built from the matching template in
+        https://github.com/leynos/agent-helper-scripts/blob/main/skills/pr-babysitting/references/lody-automation-waits.md
+        with every placeholder replaced by the observed literal value (full
+        head SHA, queue ID, absolute `comenq` socket path). You cannot
+        register it yourself, and a proposal is not monitoring: the summoning
+        agent registers it, ends its turn, and re-dispatches you on the wake
+        to collect logs and reconcile the current head. Skip this exception
+        and keep the hard rule when `LODY_SESSION_ID` is unset, or when the
+        assignment requires a foreground result.
       - Before dispatching either GitHub PR review or GitHub Actions
         monitoring, initialize one private, uniquely named evidence bundle
         under `/tmp` with `umask 077` and `mktemp -d`, then set

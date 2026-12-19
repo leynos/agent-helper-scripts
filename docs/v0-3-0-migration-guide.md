@@ -333,6 +333,43 @@ unchanged. No installer code or review-policy change is required. The readiness
 model was re-checked against `PRR-DELIV-01` for the revised waiting section and
 `make model-check` passes, so no model change is needed.
 
+## Lody automation waits
+
+`pr-babysitting` and `comenq-coderabbit` now prefer a Lody automation wait to a
+long foreground poll when the session runs under Lody. Lody re-checks a
+JavaScript predicate on the host after the agent's turn ends, survives a daemon
+restart, and resumes the session as a new turn when the predicate holds. The
+templates for the four waits that can outlast a turn live in
+[waiting through Lody automation](../skills/pr-babysitting/references/lody-automation-waits.md):
+a queued `comenq` request leaving the queue (`comenq isdone`, with a
+`comenq list` fallback for older releases), every CI check in the complete
+`statusCheckRollup` becoming terminal with every expected check present,
+CodeRabbit's formal review reaching a terminal status, and a reply to a posted
+assessment question. A wait counts as monitoring only once registration has
+returned a wait ID.
+
+The preference applies only when `LODY_SESSION_ID` is set or the
+`lody_automation` tool is available. Without either, every procedure keeps its
+foreground form unchanged, so a session outside Lody needs no migration.
+
+The scrutineer cannot register a wait itself. When `LODY_SESSION_ID` is set and
+a templated wait is still pending after one complete foreground round, it stops
+polling and reports the status `lody-wait-proposed` with a ready-to-register
+`register` command. The supervising agent registers it, ends its turn, and
+dispatches the scrutineer again on the wake. The foreground round that precedes
+it follows the order in
+[PR CI waits try `vk watch` first](#pr-ci-waits-try-vk-watch-first): `vk watch`
+when installed and set up, then GitHub Event Streams, then bounded polling. A
+CI wait still pending after that round goes to the Lody wait, which reads `gh`
+on the Lody host and does not need `vk watch`. Waits with no template, such as
+a named Actions run, a post-merge job or a remote queue, stay foreground-only.
+
+Refresh the skills with `install-skills`, and refresh the provider-native
+Scrutineer definition with `install-sub-agents`; `install-skills` alone leaves
+an existing definition without the `lody-wait-proposed` handoff. No
+review-policy change is required. The decision is recorded in
+[ADR 0008](adrs/adr-0008-lody-automation-waits-by-supervisor-handoff.md).
+
 ## Repository scratch sidecars
 
 The `scratch` skill standardizes repository-specific experiments, recovery
