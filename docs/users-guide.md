@@ -1436,13 +1436,13 @@ configuration. Cargo uses `CARGO_INSTALL_ROOT`, then `install.root`, then
 `$CARGO_HOME` (normally `~/.cargo`). It installs executables in
 `<install-root>/bin`, normally `~/.cargo/bin`.
 
-If the destination is free, run `cargo install vidaimock --version =0.5.0`. If
-the destination already contains the bootstrap binary (`~/.local/bin/vidaimock`
-when the root is `~/.local`) or another copy, choose a fresh root. For example,
-if the following directory is unused, run
+If the destination is free, run `cargo install vidaimock --version '=0.5.0'`.
+If the destination already contains the bootstrap binary
+(`~/.local/bin/vidaimock` when the root is `~/.local`) or another copy, choose
+a fresh root. For example, if the following directory is unused, run
 
 ```sh
-cargo install vidaimock --version =0.5.0 --root "$HOME/.local/vidaimock-0.5.0"
+cargo install vidaimock --version '=0.5.0' --root "$HOME/.local/vidaimock-0.5.0"
 ```
 
 Use the chosen root for the remaining steps. Check

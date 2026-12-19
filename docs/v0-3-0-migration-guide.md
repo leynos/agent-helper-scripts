@@ -674,7 +674,7 @@ added in VidaiMock 0.4.0, and request recording with `--seen`, which needs
 - Check Cargo's install root. In order of precedence, Cargo uses
   `CARGO_INSTALL_ROOT`, the `install.root` configuration key or `$CARGO_HOME`
   (normally `~/.cargo`). If `<install-root>/bin/vidaimock` is free, run
-  `cargo install vidaimock --version =0.5.0`. If it already contains the
+  `cargo install vidaimock --version '=0.5.0'`. If it already contains the
   bootstrap binary or another copy, select a fresh root with `--root` as in the
   [users' guide](users-guide.md#vidaimock).
   Leave existing copies in place.
