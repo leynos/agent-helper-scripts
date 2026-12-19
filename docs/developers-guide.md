@@ -1868,11 +1868,13 @@ The release is pinned in `tests/vidai_mock/pin.toml`: version 0.5.0, the
 the archive and one for the unpacked `vidaimock` binary. `make vidaimock` is
 the only networked step. It downloads the archive (about 3 MB), refuses it
 unless the digest matches and unpacks it in a private staging directory. Each
-install uses its own partial archive. Only the verified executable is moved
-into place under `~/.cache/vidaimock/<version>` (`VIDAI_MOCK_HOME` relocates
-the directory). A repair replaces only the verified executable. The version and
-archive root must each be a single directory name. The binary path must be
-relative to that root, with no empty, `.` or `..` components. The installer is
+install uses its own partial archive. After verifying the executable, the
+installer moves the entire staged version directory, including any extra
+archive files, to `~/.cache/vidaimock/<version>` on first installation. Set
+`VIDAI_MOCK_HOME` to relocate the cache. When repairing a non-empty version
+directory, the installer replaces only the executable. The version and archive
+root must each be a single directory name. The binary path must be relative to
+that root, with no empty, `.` or `..` components. The installer is
 `scripts/vidaimock_cli.py`, a Cyclopts front end over the standard-library
 module `scripts/vidaimock_pin.py`; it supports Linux on x86-64 only and refuses
 any other platform by name. It does not reuse `scripts/model_check_checker.py`:

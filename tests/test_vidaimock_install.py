@@ -280,6 +280,26 @@ def test_the_home_is_overridable_by_environment(vm: types.ModuleType) -> None:
     )
 
 
+def test_invalid_utf8_names_the_manifest(vm: types.ModuleType, tmp_path: Path) -> None:
+    """Report a decoding failure through the pin loader's public error type.
+
+    Parameters
+    ----------
+    vm
+        Imported installer module under test.
+    tmp_path
+        Per-test directory for the malformed manifest.
+    """
+    manifest = tmp_path / "invalid.toml"
+    manifest.write_bytes(b"[release]\n# \xff")
+
+    with pytest.raises(vm.VidaiMockError) as error:
+        vm.load_pin(manifest)
+
+    assert str(manifest) in str(error.value), "expected the failing manifest path"
+    assert isinstance(error.value.__cause__, UnicodeDecodeError), "expected a decoding failure"
+
+
 def test_a_manifest_with_an_unknown_key_is_refused(
     vm: types.ModuleType, tmp_path: Path
 ) -> None:

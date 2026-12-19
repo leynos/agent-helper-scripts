@@ -122,7 +122,7 @@ def load_pin(path: Path) -> Pin:
     """
     try:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as error:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise VidaiMockError(f"cannot read the VidaiMock pin {path}: {error}") from error
     release = document.get("release")
     if not isinstance(release, Mapping):
