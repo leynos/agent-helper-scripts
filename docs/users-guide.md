@@ -1422,26 +1422,34 @@ the skill from its own repository.
 The `get-ai-tooling` helper, which runs only when `WITH_AI_TOOLING` is set,
 currently downloads v0.1.2, so a machine provisioned through the bootstrap runs
 an older release than the skill documents and some documented commands and
-flags may not be available. Install 0.5.0, for example with
-`cargo install vidaimock --version 0.5.0`, to match.
+flags may be unavailable.
 
-`get-ai-tooling` installs into `~/.local/bin`. Cargo's install root can be set
-with `CARGO_INSTALL_ROOT` or the `install.root` Cargo configuration key. When
-neither is set, the root is `$CARGO_HOME` (normally `~/.cargo`). Cargo installs
-executables in `<install-root>/bin`, normally `~/.cargo/bin`. Check the
-effective root in your environment and Cargo configuration, then check which
-binary the shell runs and its version:
+If VidaiMock is already installed, check its path and version before upgrading.
 
 ```sh
 command -v vidaimock
 vidaimock --version
 ```
 
-If it reports the older release, run `<install-root>/bin/vidaimock` by its full
-path, or remove `~/.local/bin/vidaimock` so the Cargo binary is found. After
-removing it, put `<install-root>/bin` on `PATH` and clear Bash's command cache
-with `hash -r`. Check `command -v vidaimock` and `vidaimock --version` again to
-confirm the shell now selects 0.5.0.
+Check the effective Cargo install root in the environment and Cargo
+configuration. Cargo uses `CARGO_INSTALL_ROOT`, then `install.root`, then
+`$CARGO_HOME` (normally `~/.cargo`). It installs executables in
+`<install-root>/bin`, normally `~/.cargo/bin`.
+
+If the destination is free, run `cargo install vidaimock --version =0.5.0`. If
+the destination already contains the bootstrap binary (`~/.local/bin/vidaimock`
+when the root is `~/.local`) or another copy, choose a fresh root. For example,
+if the following directory is unused, run
+
+```sh
+cargo install vidaimock --version =0.5.0 --root "$HOME/.local/vidaimock-0.5.0"
+```
+
+Use the chosen root for the remaining steps. Check
+`<install-root>/bin/vidaimock --version` by absolute path. Run that executable
+directly. To make it the default, prepend `<install-root>/bin` to `PATH` and
+clear Bash's command cache with `hash -r`. Run both checks above to confirm the
+shell selects the installed path and reports 0.5.0. Leave other copies in place.
 
 ## Nextest
 

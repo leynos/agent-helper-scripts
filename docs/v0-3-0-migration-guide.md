@@ -667,16 +667,19 @@ added in VidaiMock 0.4.0, and request recording with `--seen`, which needs
 ### Migrating
 
 - Run `install-skills` to refresh the deployed skill.
-- Install VidaiMock 0.5.0, for example with
-  `cargo install vidaimock --version 0.5.0`, before using scenario playback or
-  `--seen`. `get-ai-tooling` still downloads v0.1.2 into `~/.local/bin`, which
-  may come first on `PATH`. Cargo's install root can be set with
-  `CARGO_INSTALL_ROOT` or the `install.root` Cargo configuration key. When
-  neither is set, the root is `$CARGO_HOME` (normally `~/.cargo`). Cargo
-  installs executables in `<install-root>/bin`, normally `~/.cargo/bin`. Check
-  the effective root, then confirm the selected binary with
-  `command -v vidaimock` and `vidaimock --version`. If it is the older release,
-  run `<install-root>/bin/vidaimock` by its full path or remove
-  `~/.local/bin/vidaimock`. After removing it, put `<install-root>/bin` on
-  `PATH` and run `hash -r` in Bash. Check the selected path and version again
-  to confirm 0.5.0 is used.
+- If VidaiMock is already installed, check its path and version before
+  upgrading to 0.5.0 for scenario playback or `--seen`. Run
+  `command -v vidaimock` and `vidaimock --version`. The bootstrap helper
+  `get-ai-tooling` still downloads v0.1.2 into `~/.local/bin`.
+- Check Cargo's install root. In order of precedence, Cargo uses
+  `CARGO_INSTALL_ROOT`, the `install.root` configuration key or `$CARGO_HOME`
+  (normally `~/.cargo`). If `<install-root>/bin/vidaimock` is free, run
+  `cargo install vidaimock --version =0.5.0`. If it already contains the
+  bootstrap binary or another copy, select a fresh root with `--root` as in the
+  [users' guide](users-guide.md#vidaimock).
+  Leave existing copies in place.
+- Verify `<install-root>/bin/vidaimock --version` by absolute path under the
+  chosen root. Use that path directly. To change the default, prepend
+  `<install-root>/bin` to `PATH` and run `hash -r` in Bash. Repeat
+  `command -v vidaimock` and `vidaimock --version` to confirm the installed
+  path and version 0.5.0.
