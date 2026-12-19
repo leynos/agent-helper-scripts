@@ -305,3 +305,23 @@ def test_all_dropped_attempts_still_require_the_scripted_cut(tmp_path: Path, scr
         pytest.raises(AssertionError, match="expected one message_start event"),
     ):
         playback._hazard({"attempts": [None] * playback.HAZARD_ATTEMPTS})
+
+
+def test_recording_alone_cannot_prove_cut_playback() -> None:
+    """Reject recorded requests whose handler never produced a successful reply."""
+    server = Mock(spec=MockServer)
+    entry = {
+        "path": "/demo/v1/messages",
+        "headers": {"x-vidai-scenario": "cut-without-delay"},
+        "message": {"stream": True},
+    }
+    recorded = Mock(status=200)
+    recorded.json.return_value = [entry] * playback.HAZARD_ATTEMPTS
+    counter = 'http_requests_total{status="200",path="/demo/v1/messages",method="POST"}'
+    before = 7
+    unchanged = Mock(status=200, text=f"{counter} {before}")
+    advanced = Mock(status=200, text=f"{counter} {before + playback.HAZARD_ATTEMPTS}")
+    server.request.side_effect = [recorded, unchanged, recorded, advanced]
+    with pytest.raises(AssertionError, match="successful scenario responses, got 0"):
+        playback._recorded_cuts(server, {"successes_before": before})
+    playback._recorded_cuts(server, {"successes_before": before})

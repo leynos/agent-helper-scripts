@@ -75,7 +75,7 @@ Feature: Scripted scenario playback behaves as the vidai-mock skill documents
       """
       {"model": "demo-model", "stream": true}
       """
-    Then the server recorded every explicit no-delay cut request
+    Then the server handled every explicit no-delay cut request
     And at least one attempt lost the event before the cut
 
   Scenario: A scripted 404 answers even a streaming request with the body file

@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 import json
 from pathlib import Path
+import re
 import typing as typ
 
 import pytest
@@ -77,6 +78,18 @@ def _script_without_directives(case: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def _successful_posts(server: MockServer) -> int:
+    """Read the demo route's completed 200 count independently of request recording."""
+    metrics = server.request("GET", "/metrics")
+    assert metrics.status == 200, f"expected metrics status 200, got {metrics.status}"
+    for line in metrics.text.splitlines():
+        if line.startswith("http_requests_total{"):
+            labels = dict(re.findall(r'(\w+)="([^"]*)"', line))
+            if labels == {"method": "POST", "path": "/demo/v1/messages", "status": "200"}:
+                return int(line.rsplit(maxsplit=1)[-1])
+    return 0
+
+
 @when(parsers.parse('I stream a POST to "{path}" with the JSON body {count:d} times'))
 def _stream_repeatedly(
     server: MockServer, context: dict[str, typ.Any], path: str, count: int, docstring: str
@@ -88,6 +101,7 @@ def _stream_repeatedly(
     """
     context["response"] = None
     context["stream"] = None
+    context["successes_before"] = _successful_posts(server)
     cleared = server.request("GET", "/seen?clear=1")
     assert cleared.status == 200, f"expected to clear recording, got {cleared.status}"
     attempts: list[StreamedResponse | None] = []
@@ -218,9 +232,9 @@ def _stream_body_json(context: dict[str, typ.Any], docstring: str) -> None:
     assert actual == expected, f"expected stream JSON {expected!r}, got {actual!r}"
 
 
-@then("the server recorded every explicit no-delay cut request")
-def _recorded_cuts(server: MockServer) -> None:
-    """Check the server-side request record independently of dropped replies."""
+@then("the server handled every explicit no-delay cut request")
+def _recorded_cuts(server: MockServer, context: dict[str, typ.Any]) -> None:
+    """Require both explicit selection and a generated 200 for every recorded POST."""
     reply = server.request("GET", "/seen")
     assert reply.status == 200, f"expected recording status 200, got {reply.status}"
     entries = reply.json()
@@ -232,6 +246,13 @@ def _recorded_cuts(server: MockServer) -> None:
         scenario = entry["headers"].get("x-vidai-scenario")
         assert scenario == "cut-without-delay", f"unexpected explicit scenario: {scenario!r}"
         assert entry["message"]["stream"] is True, f"expected streaming: {entry['message']!r}"
+
+    # Recording happens before handling. An unknown explicit scenario produces
+    # a 500, whereas a played cut produces a 200 even if its head never arrives.
+    handled = _successful_posts(server) - context["successes_before"]
+    assert handled == HAZARD_ATTEMPTS, (
+        f"expected {HAZARD_ATTEMPTS} successful scenario responses, got {handled}"
+    )
 
 
 def _cut_event() -> str:
