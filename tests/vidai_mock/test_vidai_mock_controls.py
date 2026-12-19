@@ -11,23 +11,27 @@ misbehaves in a known way, and assert that the mistake is caught:
   from request start, including a pause scripted by the peer.
 
 The misbehaving peer is a tiny loopback socket server that speaks just enough
-HTTP to script chunk boundaries and pauses exactly.
+HTTP to script chunk boundaries and pauses exactly. Additional controls
+cover the no-delay cut, environment isolation and child process shutdown.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 import contextlib
+import os
 from pathlib import Path
 import socket
+import subprocess
 import threading
 import time
 import typing as typ
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
+import test_vidai_mock_scenarios as playback
 import vidai_support
 
 from vidai_support import (
@@ -206,3 +210,79 @@ def test_chunk_timestamps_precede_reading_the_rest_of_the_body() -> None:
     assert [chunk.at for chunk in response.chunks] == [0.0, PAUSE_SECONDS], (
         "each chunk must be timestamped before reading the next wire fragment"
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "complete", "diagnostic"),
+    [
+        (404, b'{"error":"missing"}', False, "expected 200, got 404"),
+        (200, b'{"error":"missing"}', False, "expected 'event: message_start"),
+        (200, b"", True, "finished normally"),
+    ],
+)
+def test_cut_rejects_an_unplayed_scenario(
+    status: int, body: bytes, complete: bool, diagnostic: str
+) -> None:
+    """An earlier dropped response cannot hide a later unrelated reply.
+
+    Parameters
+    ----------
+    status : int
+        HTTP status of the final attempt.
+    body : bytes
+        Response body for an unplayed scenario.
+    complete : bool
+        Whether a normal terminator arrived.
+    diagnostic : str
+        Expected reason for rejecting the reply.
+    """
+    reply = vidai_support.StreamedResponse(
+        status=status, headers={}, chunks=[vidai_support.Chunk(body, 0.0)], complete=complete
+    )
+    attempts = [None] * (playback.HAZARD_ATTEMPTS - 1) + [reply]
+    with pytest.raises(AssertionError, match=diagnostic):
+        playback._hazard({"attempts": attempts})
+
+
+def test_cut_requires_loss_even_when_every_event_matches() -> None:
+    """Require a lost event and allow a 200 response cut before any body bytes."""
+    body = playback._script_without_directives("cut-without-delay").encode()
+    delivered = vidai_support.StreamedResponse(
+        status=200, headers={}, chunks=[vidai_support.Chunk(body, 0.0)]
+    )
+    attempts = [delivered] * playback.HAZARD_ATTEMPTS
+    with pytest.raises(AssertionError, match="survived the cut"):
+        playback._hazard({"attempts": attempts})
+    attempts[-1] = vidai_support.StreamedResponse(status=200, headers={})
+    playback._hazard({"attempts": attempts})
+
+
+def test_server_environment_removes_only_configuration_overrides() -> None:
+    """Keep unrelated variables when isolating the mock server from the host."""
+    variables = {"VIDAIMOCK_HOST": "example.invalid", "RUST_LOG": "trace", "KEEP": "yes"}
+    with patch.dict(os.environ, variables, clear=True):
+        cleaned = vidai_support.clean_environment()
+    assert cleaned == {"KEEP": "yes"}, f"expected only the unrelated variable, got {cleaned!r}"
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_stop_escalates_only_after_a_timeout(tmp_path: Path, *, timeout: bool) -> None:
+    """Wait for termination and reap the child after a forced stop.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Directory for the server wrapper's diagnostic path.
+    timeout : bool
+        Whether the first wait exceeds its deadline.
+    """
+    process = Mock(spec=subprocess.Popen)
+    process.poll.return_value = None
+    limit = vidai_support.STOP_TIMEOUT_SECONDS
+    if timeout:
+        process.wait.side_effect = [subprocess.TimeoutExpired("vidaimock", limit), 0]
+    MockServer(process, 1234, tmp_path / "stderr.log").stop()
+    expected = [call.poll(), call.terminate(), call.wait(timeout=limit)]
+    if timeout:
+        expected.extend([call.kill(), call.wait()])
+    assert process.mock_calls == expected, f"unexpected shutdown sequence: {process.mock_calls}"

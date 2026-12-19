@@ -221,20 +221,28 @@ def _hazard(context: dict[str, typ.Any]) -> None:
     """Without a delay the cut can discard the event written just before it.
 
     On 0.5.0 it reproduces on every attempt: the connection is dropped before
-    even the response head. The scenario asserts only "at least one", which is
-    what the skill claims ("can discard"), so it holds on a faster or slower
-    host. A release that fixes the hazard fails here, which is the signal to
+    even the response head. Any received head must be a successful cut stream. An empty
+    body also counts as loss. Every surviving event must match the script. A release that fixes the hazard fails here, which is the signal to
     update the skill.
     """
     attempts: list[StreamedResponse | None] = context["attempts"]
     assert len(attempts) == HAZARD_ATTEMPTS, (
         f"expected {HAZARD_ATTEMPTS} stream attempts, got {len(attempts)}"
     )
-    lost = [
-        attempt
-        for attempt in attempts
-        if attempt is None or not _event_blocks(attempt)
-    ]
+    expected = _script_without_directives("cut-without-delay")
+    lost = False
+    for index, attempt in enumerate(attempts, start=1):
+        if attempt is None:
+            lost = True
+            continue
+        assert attempt.status == 200, f"attempt {index} expected 200, got {attempt.status}"
+        assert not attempt.complete, f"attempt {index} finished normally despite the cut"
+        if not attempt.body:
+            lost = True
+            continue
+        assert attempt.text == expected, (
+            f"attempt {index} expected {expected!r}, got {attempt.text!r}"
+        )
     assert lost, f"the event survived the cut on all {HAZARD_ATTEMPTS} attempts"
 
 

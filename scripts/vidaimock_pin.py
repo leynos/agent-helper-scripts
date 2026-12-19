@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import errno
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import tarfile
 import tempfile
@@ -88,12 +88,15 @@ class Pin:
         """Keep release paths relative to their designated directories."""
         for field in ("version", "root", "binary"):
             value = getattr(self, field)
-            parts = value.split("/")
+            path = PurePosixPath(value)
             if (
-                any(part in {"", ".", ".."} for part in parts)
+                not path.parts
+                or path.is_absolute()
+                or path.as_posix() != value
+                or ".." in path.parts
                 or "\\" in value
                 or "\x00" in value
-                or (field != "binary" and len(parts) != 1)
+                or (field != "binary" and len(path.parts) != 1)
             ):
                 raise VidaiMockError(f"invalid [release] {field} path: {value!r}")
 
