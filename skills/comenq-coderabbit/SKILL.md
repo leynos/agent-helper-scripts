@@ -37,6 +37,27 @@ handoff and reconciliation templates, incident references, and offline
 scenarios for checking this workflow. Historical counts and outcomes are
 examples, not current PR status or estate-wide thresholds.
 
+## Why the first review can be rate limited
+
+On a busy shared host, expect CodeRabbit to report `Review rate limited` on the
+first automatic review or after a push. An initial refusal is a normal wait.
+Queue wait time is never an intractable blocker, even when the ETA moves or
+several observation windows expire.
+
+The shared deployment uses paid CodeRabbit seats, each limited to one review
+per hour. Two different orders matter:
+
+- **Requests** normally leave the queue in first-in, first-out (FIFO) order.
+  Agents keep their place by waiting on the same queue ID. Racing to post at
+  the next reset or deleting and requeuing defeats that coordination.
+- **Seats** take turns in round-robin order. The dispatcher rotates through
+  the paid seats, so successive requests can use different seats. An hour is
+  the per-seat allowance, not a promised wait for any individual PR.
+
+Check the live queue for the posting estimate. A service reset time says when a
+limit may clear. It cannot say how many requests are ahead. On other
+deployments, check the configured allowance and dispatcher policy.
+
 ## Connection and routing
 
 Use the existing authorized daemon and account configuration. On its host, call
@@ -88,9 +109,11 @@ comenq put OWNER/REPO PR_NUMBER "@coderabbitai review"
 ```
 
 Use `comenq await` to wait in the foreground for a queued comment to be posted.
-Confirm its arguments with `comenq await --help` and await the recorded queue
-ID. Comment posting does not mean CodeRabbit has completed the review; continue
-observing the review on the intended candidate after the comment is posted.
+Confirm its arguments with `comenq await --help` and run
+`comenq await QUEUE_ID` for the recorded ID. If the foreground wait ends early,
+check the queue and history. Resume waiting on that ID if pending. Comment
+posting does not mean CodeRabbit has completed the review; continue observing
+the review on the intended candidate after the comment is posted.
 
 When the session runs under Lody, prefer a Lody automation wait to a long
 `comenq await`, because a queued request can sit for longer than one turn.
