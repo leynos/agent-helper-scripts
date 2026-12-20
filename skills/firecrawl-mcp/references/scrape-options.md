@@ -1,5 +1,8 @@
 # Scrape Options Reference
 
+For provider calls, apply the [Alexandria budget](alexandria-options.md) before
+enabling agent `exchange` or using an Alexandria scrape payload.
+
 Complete parameter reference for `firecrawl_scrape`.
 
 ## Parameters

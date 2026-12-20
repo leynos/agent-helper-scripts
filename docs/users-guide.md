@@ -96,6 +96,15 @@ skills are now maintained in
 [`leynos/typescript-skill`](https://github.com/leynos/typescript-skill).
 `install-skills` installs them with `typescript-router` from that catalogue.
 
+## Firecrawl research
+
+Use `firecrawl-mcp` to find academic papers, investigate implementation history
+in the Developer Index, or retrieve provider records from Alexandria. Check the
+connected tools after upgrading and reconnect the client to refresh its tool
+list. The [Firecrawl skill](../skills/firecrawl-mcp/SKILL.md) asks for approval
+before an Alexandria search exceeds 10 credits or when its cost cannot be
+bounded. This guidance does not configure a billing limit on the account.
+
 ## Repository scratch sidecars
 
 Use [`scratch`](../skills/scratch/SKILL.md) to create, audit, migrate, or
