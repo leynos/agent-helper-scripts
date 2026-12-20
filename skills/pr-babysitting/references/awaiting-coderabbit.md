@@ -196,8 +196,11 @@ push. Classify each poll as follows:
 - `rate-limited`: a current explicit review rate limit. If no newer active or
   completed review covers the current candidate, inspect `comenq list` and
   history, reuse a suitable pending entry, or enqueue once through
-  `comenq-coderabbit`. Record the stated wait as the ETA; the queue's own
-  cooldown governs delivery.
+  `comenq-coderabbit`. Record CodeRabbit's reset advice separately from the
+  live queue ETA. An initial rate limit is expected. Keep waiting on the same
+  queue ID through a registered Lody automation wait when available, otherwise
+  with `comenq await QUEUE_ID`. A successful post starts observation of the
+  review. Queue delay alone is never an impasse.
 - `paused` or `skipped`: the diff was not reviewed. A draft skip on a ready PR
   is stale; re-read after startup time. Otherwise diagnose the cause and follow
   `comenq-coderabbit`'s recovery guidance for a separately justified managed

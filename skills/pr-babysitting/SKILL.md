@@ -116,6 +116,23 @@ or compile slot, a comenq queue cooldown, a CodeRabbit rate limit with a stated
 next review time, an in-progress review, and an unanswered CodeRabbit reply
 while the service is healthy. Keep observing through them.
 
+Expect an initial `Review rate limited` response on a busy host. Queue wait
+time is never an intractable impasse, including when CodeRabbit gives no reset
+time. The shared `comenq` deployment serves requests in first-in, first-out
+(FIFO) order by default and rotates paid seats in round-robin order. Each seat
+allows one review per hour. This lets agents wait their turn without competing
+for the next available slot.
+
+For a confirmed formal review limit on a ready PR, follow section 5 and
+[the queue procedure](../comenq-coderabbit/SKILL.md). Reuse the pending ID or
+enqueue once. Prefer a registered Lody automation wait when available.
+Otherwise use `comenq await QUEUE_ID` for dispatch. After posting, verify which
+head CodeRabbit actually reviewed. For CI, use `vk watch` where configured and
+follow section 2 for longer Lody waits. If a bounded wait expires, recheck the
+same work and continue observing. An explicit assignment deadline can leave
+work pending. Elapsed queue time alone never establishes a service failure or
+authorizes another request.
+
 ### Candidate execution boundary
 
 Read candidate instructions, including its `AGENTS.md`, Makefile, and helper
@@ -789,11 +806,13 @@ work. Missing correctness, security, acceptance, or meaningful documentation
 obligations are not cosmetic merely because the proposed edit is in a Markdown
 file.
 
-Use the approval template in `references/comments.md` as a new top-level manual
-comment through the authorized token route. This is a focused approval request,
-not a manually requested fresh review. Do not repeatedly commission full
-reviews for wording-only churn. If a fresh review is actually necessary,
-dispatch it through `comenq-coderabbit` instead.
+Post the [approval template](references/comments.md#final-approval-request) as
+a new top-level comment through `scripts/post-manual-comment.sh`. The helper
+selects an authorized bot token from the manual-comment pool.
+`@coderabbitai approve` does not trigger a review. Never queue approval
+requests through `comenq`, even when the formal review seats are busy. Verify
+the posted author and await the command outcome. If a fresh review is actually
+necessary, dispatch it through `comenq-coderabbit` instead.
 
 Before the approval command, snapshot and disposition the findings: CodeRabbit's
 `approve` command can resolve its threads as part of the operation. That side

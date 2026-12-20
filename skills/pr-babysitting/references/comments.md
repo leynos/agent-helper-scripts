@@ -298,7 +298,11 @@ follow-up issues.
 ## Final approval request
 
 Before sending, ensure the final-round and substantive-disposition conditions in
-`SKILL.md` hold. Use a new top-level comment, not an inline reply.
+`SKILL.md` hold. Use the [posting helper](#posting-helper) to post a new
+top-level comment with a bot token from the manual-comment pool. Never queue
+`@coderabbitai approve` through `comenq`. Approval does not trigger a review or
+require a free review seat. Verify the author and command outcome before
+counting the approval.
 
 ```text
 @coderabbitai approve
