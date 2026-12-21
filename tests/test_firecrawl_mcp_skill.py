@@ -90,7 +90,13 @@ REQUIRED_CLAUSES = (
     (
         "alexandria",
         "Enforce the 10-credit cap before each call",
-        "the agent budget does not enforce a cumulative server-side billing limit",
+        "the guidance does not configure an account billing limit",
+        "This guidance does not configure an account billing limit.",
+    ),
+    (
+        "alexandria",
+        "Enforce the 10-credit cap before each call",
+        "the server does not aggregate spending across tools",
         "The server does not enforce a cumulative budget across tools.",
     ),
     (

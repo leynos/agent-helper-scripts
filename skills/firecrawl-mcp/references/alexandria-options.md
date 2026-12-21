@@ -22,8 +22,9 @@ and agent work used in that search. Never split a search to reset the cap.
    Wait for explicit clearance. Honour the approved ceiling. If no bound is
    possible, explain that uncertainty and require explicit consent to it.
 4. Reconcile actual charges using `data.creditsCost` and other reported charges.
-   Keep the reservation when billing is uncertain. This is a skill rule. The
-   server does not enforce a cumulative budget across tools.
+   Keep the reservation when billing is uncertain. This guidance does not
+   configure an account billing limit. The server does not enforce a cumulative
+   budget across tools.
 
 ## Discover and inspect
 
