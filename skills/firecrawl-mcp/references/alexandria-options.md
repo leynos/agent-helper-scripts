@@ -43,11 +43,14 @@ data. Never send credentials or private details in discovery.
 
 ## Execute and check
 
-After checking the contract and budget, call `alexandria_library_read` with one
-small request. For example, request one observation.
+After checking the contract and budget, generate a fresh UUID for the top-level
+`requestId`. Save it with the exact payload before the first
+`alexandria_library_read` call. Replace the example UUID below with that value.
+This request asks for one observation.
 
 ```json
 {
+  "requestId": "d9173d58-c59e-488b-bd35-c02250a2d0ec",
   "calls": [
     {
       "provider": "fred",
@@ -64,7 +67,8 @@ and completeness before citing the original source. One observation may be the
 oldest. Report gaps and skipped providers.
 
 - Retry an uncertain identical request with its original `requestId`.
-  Avoid replaying successful items as fresh work.
+  Use a new ID for a changed payload. Avoid replaying successful items as fresh
+  work.
 - For missing access, billing errors, or paid-plan restrictions, report the
   limitation. Refer provider terms to the administrator via the returned action
   URL. Do not accept terms or transmit feedback on the user's behalf without

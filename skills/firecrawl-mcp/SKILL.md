@@ -50,7 +50,8 @@ Choose a specialist tool first when the question calls for one.
   `alexandria_library_read`. Read
   [the Alexandria guide](references/alexandria-options.md) first. **Ask the
   user before exceeding 10 credits per Alexandria search** or proceeding with
-  unknown cost. Count all related calls together.
+  unknown cost. Count all related calls together, including batches and
+  follow-up calls. This rule does not set an account billing limit.
 
 For ordinary web tasks, pick the first match.
 

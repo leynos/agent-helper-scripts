@@ -98,12 +98,14 @@ skills are now maintained in
 
 ## Firecrawl research
 
-Use `firecrawl-mcp` to find academic papers, investigate implementation history
-in the Developer Index, or retrieve provider records from Alexandria. Check the
-connected tools after upgrading and reconnect the client to refresh its tool
-list. The [Firecrawl skill](../skills/firecrawl-mcp/SKILL.md) asks for approval
-before an Alexandria search exceeds 10 credits or when its cost cannot be
-bounded. This guidance does not configure a billing limit on the account.
+Use `firecrawl-mcp` to find academic papers in the Research Index, investigate
+implementation history in the Developer Index, or retrieve provider records
+from Alexandria. Check the connected tools after upgrading and reconnect the
+client to refresh its tool list. The
+[Firecrawl skill](../skills/firecrawl-mcp/SKILL.md) asks for approval before an
+Alexandria search exceeds 10 credits or when its cost cannot be bounded. The
+total includes batches and follow-up calls. This guidance does not configure a
+billing limit on the account.
 
 ## Repository scratch sidecars
 
