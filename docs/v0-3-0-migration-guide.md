@@ -693,3 +693,30 @@ added in VidaiMock 0.4.0, and request recording with `--seen`, which needs
   `<install-root>/bin` to `PATH` and run `hash -r` in Bash. Repeat
   `command -v vidaimock` and `vidaimock --version` to confirm the installed
   path and version 0.5.0.
+
+## Firecrawl research routing and Alexandria approval
+
+The [`firecrawl-mcp`](../skills/firecrawl-mcp/SKILL.md) skill previously pinned
+its examples to one hosted profile and listed the tools of each profile. It now
+targets Firecrawl MCP 3.46.0 and asks the agent to check the connected tool
+list and input schemas.
+
+- Academic questions go to the Research Index, implementation history to the
+  Developer Index, and structured provider records to Alexandria.
+- The agent asks for approval before an Alexandria search exceeds 10 credits,
+  or when its cost cannot be bounded. The total covers batches, retries and
+  follow-up calls.
+- The rule is an instruction to the agent. It does not configure a billing
+  limit on the account.
+- `sources` examples for `firecrawl_search` use strings such as `["web"]`.
+  Version 3.46.0 accepts strings or objects with a `type` field.
+- The documented category filters are `developer`, `gov`, `research` and `pdf`.
+  The skill no longer documents the `github` category; use `developer` instead.
+
+### Migrating
+
+- Run `install-skills` to refresh the deployed skill.
+- Reconnect the MCP client to refresh its tool list after a server upgrade.
+- Check the live schema before passing `sources` as strings to an older server,
+  which may require objects.
+- Replace the `github` category in saved prompts and scripts.

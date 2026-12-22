@@ -72,6 +72,12 @@ REQUIRED_CLAUSES = (
     (
         "alexandria",
         "Enforce the 10-credit cap before each call",
+        "the budget check adds spending, reservations, and the next maximum",
+        "spent plus reserved plus the next maximum",
+    ),
+    (
+        "alexandria",
+        "Enforce the 10-credit cap before each call",
         "execution stays within ten credits without approval",
         "at most 10 credits.",
     ),
