@@ -414,3 +414,137 @@ def test_codex_server_paths_follow_the_target_home(
     definition = tomllib.loads((home / ".codex/agents/helper.toml").read_text())
     root = definition["mcp_servers"]["context_pack"]["env"]["CONTEXT_PACK_ROOT"]
     assert root == str(home / ".local/state/context-pack")
+
+
+@pytest.mark.parametrize("state", ["present", "absent"])
+def test_a_link_to_a_directory_at_a_script_path(tmp_path: Path, state: str) -> None:
+    """A present script is refused there; retirement removes only the link."""
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "tool").write_text("new\n")
+    home = tmp_path / "home"
+    target = tmp_path / "theirs"
+    target.mkdir()
+    link = home / ".local/bin/tool"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+    document = {
+        "agent_tools_subagents": [agent()],
+        "agent_tools_subagent_scripts": [{"name": "tool", "state": state}],
+    }
+
+    if state == "present":
+        with pytest.raises(manifest.ManifestError, match=r"tool is a directory"):
+            run(document, home, source)
+        assert not (home / ".claude").exists(), "nothing may be written first"
+    else:
+        run(document, home, source)
+
+    assert link.is_symlink() is (state == "present")
+    assert target.is_dir()
+
+
+def _checkout(root: Path) -> Path:
+    """Stage a checkout with one script and return its scripts directory."""
+    source = root / "agents/scripts"
+    source.mkdir(parents=True)
+    (source / "tool").write_text("new\n")
+    return source
+
+
+_SCRIPT_ONLY = {
+    "agent_tools_subagents": [],
+    "agent_tools_subagent_scripts": [{"name": "tool"}],
+}
+
+
+@pytest.mark.parametrize("linked", ["agents/scripts/tool", "agents/scripts", "agents"])
+def test_a_script_source_outside_the_checkout_is_refused(
+    tmp_path: Path, linked: str
+) -> None:
+    """A link, at any level, may not publish a file from elsewhere."""
+    source = _checkout(tmp_path / "checkout")
+    outside = _checkout(tmp_path / "outside")
+    moved = tmp_path / "checkout" / linked
+    moved.rename(tmp_path / "unused")
+    moved.symlink_to(outside.parents[1] / linked)
+    home = tmp_path / "home"
+
+    with pytest.raises(manifest.ManifestError, match=r"tool.*outside.*checkout"):
+        run(_SCRIPT_ONLY, home, source)
+
+    assert not home.exists(), "nothing may be written first"
+
+
+def test_a_script_source_linked_within_a_linked_checkout_is_installed(
+    tmp_path: Path,
+) -> None:
+    """Links are fine while every one of them stays inside the checkout."""
+    source = _checkout(tmp_path / "moved")
+    (source / "tool").rename(tmp_path / "moved/real-tool")
+    (source / "tool").symlink_to("../../real-tool")
+    (tmp_path / "checkout").symlink_to(tmp_path / "moved")
+
+    run(_SCRIPT_ONLY, tmp_path / "home", tmp_path / "checkout/agents/scripts")
+
+    assert (tmp_path / "home/.local/bin/tool").read_text() == "new\n"
+
+
+def test_a_manifest_outside_agents_confines_scripts_to_its_directory(
+    tmp_path: Path,
+) -> None:
+    """A custom manifest location does not widen what may be read."""
+    source = tmp_path / "custom/scripts"
+    source.mkdir(parents=True)
+    (tmp_path / "secret").write_text("secret\n")
+    (source / "tool").symlink_to(tmp_path / "secret")
+
+    with pytest.raises(manifest.ManifestError, match=r"outside"):
+        run(_SCRIPT_ONLY, tmp_path / "home", source)
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        ".claude/agents/helper.md",
+        ".codex/agents/helper.toml",
+        ".gemini/config/agents/helper.md",
+    ],
+)
+def test_a_linked_agent_file_is_replaced_even_when_it_matches(
+    tmp_path: Path, relative: str
+) -> None:
+    """A link left in place would let later edits of its target change the agent."""
+    document = {"agent_tools_subagents": [agent()]}
+    home = tmp_path / "home"
+    run(document, home)
+    link = home / relative
+    target = tmp_path / "theirs"
+    link.rename(target)
+    link.symlink_to(target)
+    before = (target.read_bytes(), target.stat().st_mtime_ns)
+
+    assert run(document, home) == [link]
+
+    assert not link.is_symlink()
+    assert link.read_bytes() == before[0]
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == before
+    assert run(document, home) == []
+
+
+def test_a_linked_codex_config_is_edited_through_the_link(tmp_path: Path) -> None:
+    """``config.toml`` is the user's file, often kept in a dotfiles repository."""
+    target = tmp_path / "dotfiles.toml"
+    target.write_text('model = "mine"\n')
+    home = tmp_path / "home"
+    link = home / ".codex/config.toml"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+
+    run({"agent_tools_subagents": [agent()]}, home)
+
+    assert link.is_symlink()
+    config = tomllib.loads(target.read_text())
+    assert config["model"] == "mine"
+    assert "helper" in config["agents"]
+    assert run({"agent_tools_subagents": [agent()]}, home) == []

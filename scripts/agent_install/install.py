@@ -18,7 +18,7 @@ import stat
 import tempfile
 
 from . import codex_config, render
-from .manifest import Agent, Manifest, ManifestError, file_slug, slugify
+from .manifest import Agent, Manifest, ManifestError, Script, file_slug, slugify
 
 _EXECUTABLE_MODE = 0o755
 _LIBRARY_MODE = 0o644
@@ -58,29 +58,47 @@ class Plan:
     remove_scripts: tuple[Change, ...]
 
 
-def _script_path(home: Path, name: str) -> Path:
-    """Return where a script is installed, refusing a directory there."""
-    target = home / ".local/bin" / name
-    if target.is_dir() and not target.is_symlink():
-        msg = f"{target} is a directory; move it and run again"
+def _script_path(home: Path, script: Script) -> Path:
+    """Return where a script goes, refusing a directory there.
+
+    A link to a directory is refused for a present script. Retirement only
+    unlinks it.
+    """
+    target = home / ".local/bin" / script.name
+    only_unlinked = script.state == "absent" and target.is_symlink()
+    if target.is_dir() and not only_unlinked:
+        msg = f"{target} is a directory or a link to one; move it and run again"
         raise ManifestError(msg)
     return target
 
 
+def _script_origin(source: Path, name: str) -> Path:
+    """Return the resolved source file of a script, inside its checkout."""
+    directory = source.absolute().parent
+    # The manifest of a checkout sits in its ``agents`` directory.
+    checkout = directory.parent if directory.name == "agents" else directory
+    origin = source / name
+    if not origin.is_file():
+        msg = f"script {name!r} is missing from the checkout: {origin}"
+        raise ManifestError(msg)
+    resolved = origin.resolve()
+    if not resolved.is_relative_to(checkout.resolve()):
+        msg = f"script {name!r} resolves to {resolved}, outside the checkout {checkout}"
+        raise ManifestError(msg)
+    return resolved
+
+
 def _script_changes(manifest: Manifest, source: Path, home: Path) -> list[Change]:
-    """Read every present script, failing if a source file is missing."""
+    """Read every present script, failing if a source file is unusable."""
     changes = []
     for script in manifest.scripts:
-        target = _script_path(home, script.name)
+        target = _script_path(home, script)
         if script.state == "absent":
             changes.append(Change(target, None))
             continue
-        origin = source / script.name
-        if not origin.is_file():
-            msg = f"script {script.name!r} is missing from the checkout: {origin}"
-            raise ManifestError(msg)
+        content = _script_origin(source, script.name).read_bytes()
         mode = _LIBRARY_MODE if script.kind == "library" else _EXECUTABLE_MODE
-        changes.append(Change(target, origin.read_bytes(), mode, enforce_mode=True))
+        changes.append(Change(target, content, mode, enforce_mode=True))
     return changes
 
 
@@ -167,8 +185,8 @@ def plan_installation(manifest: Manifest, script_source: Path, home: Path) -> Pl
     Raises
     ------
     ManifestError
-        If a script source is missing, a directory is in a script's place, or an
-        existing file cannot be edited.
+        If a script source is missing or outside its checkout, a directory is in
+        a script's place, or an existing file cannot be edited.
     """
     scripts = _script_changes(manifest, script_source, home)
     agents = [
@@ -231,8 +249,10 @@ def _remove(path: Path) -> bool:
 def _holds(change: Change) -> bool:
     """Return whether the file already has the wanted content."""
     path = change.path
-    # A mode fix must not reach through a link, so such a link is replaced.
-    if change.enforce_mode and path.is_symlink():
+    # A link would let later edits of its target change what is installed, and a
+    # mode fix must not reach through it, so it is replaced. ``config.toml`` is
+    # planned at its resolved path, which keeps a user's link to it.
+    if path.is_symlink():
         return False
     return path.is_file() and path.read_bytes() == change.content
 

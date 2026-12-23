@@ -1,0 +1,50 @@
+[features]
+child_agents_md = true
+sqlite = true
+memories = true
+js_repl = true
+multi_agent = true
+
+[agents]
+max_threads = 6
+max_depth = 1
+
+[agents.wyvern]
+description = "Fast reconnaissance sub-agent for read-heavy exploration, file triage, and concise summaries. Use when speed matters more than deep reasoning or code edits."
+config_file = "agents/wyvern.toml"
+nickname_candidates = [
+  "Cyvern",
+  "Ashwing",
+  "Grothkelm",
+  "Vesperax",
+  "Cindermaw",
+  "Thalweg",
+  "Quartzskein",
+  "Brondwythe",
+  "Sablerift",
+  "Noctule",
+  "Harroway",
+  "Scoriath",
+]
+
+[agents.scribe]
+description = "Documentation-focused sub-agent for targeted changes to READMEs, ADRs, design docs, comments, and other prose-heavy project materials. Use when the task is primarily explanatory, editorial, or structural rather than behavioural."
+config_file = "agents/scribe.toml"
+nickname_candidates = [
+  "KilgoreTrout",
+  "RichardCastle",
+  "JessicaFletcher",
+  "ElleryQueen",
+  "AlanWake",
+  "LemonySnicket",
+  "PaulSheldon",
+  "BeedleBard",
+  "Adso",
+  "JoMarch",
+  "VickyVale",
+  "CarrieBradshaw",
+  "FordPrefect",
+  "JohnWatson",
+  "SidneyPrescott",
+  "Lemuel Gulliver",
+]

@@ -17,33 +17,8 @@ WYVERN_SCRIBE = {
     name: {"description": "d", "config_file": f"agents/{name}.toml"}
     for name in ("wyvern", "scribe")
 }
-#: The block the first releases appended, without any sentinel.
-LEGACY = """\
-[features]
-child_agents_md = true
-sqlite = true
-memories = true
-js_repl = true
-multi_agent = true
-
-[agents]
-max_threads = 6
-max_depth = 1
-
-[agents.wyvern]
-description = "Old Wyvern."
-config_file = "agents/wyvern.toml"
-nickname_candidates = [
-  "Cyvern",
-]
-
-[agents.scribe]
-description = "Old Scribe."
-config_file = "agents/scribe.toml"
-nickname_candidates = [
-  "Adso",
-]
-"""
+#: The block earlier releases appended, without any sentinel, byte for byte.
+LEGACY = (Path(__file__).parent / "fixtures/legacy_codex_block.toml").read_text()
 USERS_FEATURES = "[features]\nuser_feature = true\n\n"
 
 
@@ -80,6 +55,28 @@ def test_an_edited_old_block_that_breaks_the_file_is_not_removed(block: str) -> 
     """Removing it would lose the user's lines, so the file is refused."""
     with pytest.raises(codex_config.CodexConfigError, match="not valid TOML"):
         codex_config.updated_config(USERS_FEATURES + block, {})
+
+
+@pytest.mark.parametrize(
+    ("written", "edited"),
+    [
+        ('description = "Fast', 'description = "My fast'),
+        ('  "Cyvern",\n', '  "Cyvern",\n  "Mine",\n'),
+        ('  "Adso",\n', ""),
+        ("max_depth = 1", "max_depth = 1  # my reason"),
+        ('  "Cyvern",', '  "Cyvern",  # my favourite'),
+    ],
+    ids=["description", "added-nickname", "removed-nickname", "comment", "in-list"],
+)
+def test_an_old_block_holding_the_users_text_is_not_removed(
+    written: str, edited: str
+) -> None:
+    """Any edit or inline comment is theirs, so the file is left to them."""
+    assert written in LEGACY, "the case must change the block"
+    text = USERS_FEATURES + LEGACY.replace(written, edited, 1)
+
+    with pytest.raises(codex_config.CodexConfigError, match="by hand"):
+        codex_config.updated_config(text, {})
 
 
 def test_an_old_block_that_breaks_the_file_is_removed_but_not_its_comments() -> None:

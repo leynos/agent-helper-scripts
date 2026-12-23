@@ -10,34 +10,13 @@ import tomllib
 from install_sub_agents_support import REPO_ROOT, install_sub_agents, simulated_host
 import pytest
 
-_COMPLETE_FEATURES = """[features]
-child_agents_md = true
-sqlite = true
-memories = true
-js_repl = true
-multi_agent = true
-"""
-_AGENTS_HEAD = f"""{_COMPLETE_FEATURES}
-[agents]
-max_threads = 6
-max_depth = 1
-"""
-
-
-def _agent_table(name: str, *nicknames: str, closed: bool = True) -> str:
-    """Return one agent table of the unmarked legacy block."""
-    table = f'\n[agents.{name}]\nconfig_file = "agents/{name}.toml"\n'
-    if nicknames:
-        listed = "".join(f'  "{nickname}",\n' for nickname in nicknames)
-        table += f"nickname_candidates = [\n{listed}" + ("]\n" if closed else "")
-    return table
+_BLOCK = (REPO_ROOT / "tests/fixtures/legacy_codex_block.toml").read_text()
+_COMPLETE_FEATURES = _BLOCK[: _BLOCK.index("\n[agents]")]
 
 
 def _legacy(*, closed: bool = True) -> str:
     """Return the legacy block, optionally cut off inside its last list."""
-    wyvern = _agent_table("wyvern", "LegacyWyvernNick")
-    scribe = _agent_table("scribe", "LegacyScribeNick", closed=closed)
-    return f"{_AGENTS_HEAD}{wyvern}{scribe}"
+    return _BLOCK if closed else _BLOCK.removesuffix("]\n")
 
 
 def _partial_candidates() -> str:
@@ -106,9 +85,7 @@ def test_an_unusable_config_is_left_untouched(
 
 def test_a_valid_legacy_block_is_merged_in_place(host: dict[str, object]) -> None:
     """A lone block parses, so it is edited rather than removed."""
-    _config(host).write_text(
-        _AGENTS_HEAD + _agent_table("wyvern") + _agent_table("scribe")
-    )
+    _config(host).write_text(_BLOCK)
 
     result = install_sub_agents(host)
 

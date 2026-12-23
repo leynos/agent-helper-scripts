@@ -43,6 +43,9 @@ subagent.
   running it on a playbook-managed host leaves the shared files unchanged.
 - The rendering exists twice. A change to the modules or the role reaches this
   repository when the pin moves, not before.
+- Like the playbook role, it refuses a script source that resolves outside its
+  checkout, and a script path that a write would redirect. The pinned role
+  predates the scripts step, so the parity gate does not compare the two yet.
 - The installer is stricter than the playbook in three ways: it rejects a value
   of the wrong type that Ansible would coerce, it validates the whole manifest
   before writing anything, and it refuses a Factory Droid file that is a

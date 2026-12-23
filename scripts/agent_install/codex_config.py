@@ -6,8 +6,9 @@ is preserved.
 
 Earlier releases appended a text block that could repeat tables the user already
 had, leaving invalid TOML. The sentinel-marked block is removed whole. The
-older unmarked one is removed only if the file does not parse, and only if it
-still holds exactly what was written, so that no line of the user's is lost.
+older unmarked one is removed only if the file does not parse, and only if its
+values are those written and it has no inline comment, so that no text of the
+user's is lost. Whole-line comments are kept.
 """
 
 from __future__ import annotations
@@ -26,10 +27,44 @@ _DEFAULTS: dict[str, dict[str, object]] = {
     ),
     "agents": {"max_threads": 6, "max_depth": 1},
 }
-# The unmarked block wrote these sections, in this order, with the values that
-# are now the defaults.
-_LEGACY_HEADERS = ["[features]", "[agents]", "[agents.wyvern]", "[agents.scribe]"]
-_LEGACY_ENTRY_KEYS = frozenset({"description", "config_file", "nickname_candidates"})
+def _legacy_entry(
+    slug: str, description: str, nicknames: str
+) -> dict[str, object]:
+    """Return an agent table as the unmarked block wrote it."""
+    return {
+        "description": description,
+        "config_file": f"agents/{slug}.toml",
+        "nickname_candidates": nicknames.split(","),
+    }
+
+
+# The tables of the unmarked block. Every release that appended it wrote the
+# same text, with the values that are now the defaults.
+_LEGACY_TABLES: dict[str, object] = {
+    "features": _DEFAULTS["features"],
+    "agents": {
+        **_DEFAULTS["agents"],
+        "wyvern": _legacy_entry(
+            "wyvern",
+            "Fast reconnaissance sub-agent for read-heavy exploration, file "
+            "triage, and concise summaries. Use when speed matters more than "
+            "deep reasoning or code edits.",
+            "Cyvern,Ashwing,Grothkelm,Vesperax,Cindermaw,Thalweg,Quartzskein,"
+            "Brondwythe,Sablerift,Noctule,Harroway,Scoriath",
+        ),
+        "scribe": _legacy_entry(
+            "scribe",
+            "Documentation-focused sub-agent for targeted changes to READMEs, "
+            "ADRs, design docs, comments, and other prose-heavy project "
+            "materials. Use when the task is primarily explanatory, editorial, "
+            "or structural rather than behavioural.",
+            "KilgoreTrout,RichardCastle,JessicaFletcher,ElleryQueen,AlanWake,"
+            "LemonySnicket,PaulSheldon,BeedleBard,Adso,JoMarch,VickyVale,"
+            "CarrieBradshaw,FordPrefect,JohnWatson,SidneyPrescott,Lemuel Gulliver",
+        ),
+    },
+}
+_LEGACY_SECTIONS = 4
 _TABLE_HEADER = re.compile(r"(?m)^(?=\[[^\[\]\n]+\]\r?$)")
 _SENTINEL_BLOCK = re.compile(
     rf"(?ms)^{re.escape(_BEGIN)}\r?$.*?^{re.escape(_END)}\r?(?:\n|\Z)"
@@ -62,31 +97,25 @@ def _parses(text: str) -> bool:
     return True
 
 
-def _is_original_entry(slug: str, entry: cabc.Mapping[str, object]) -> bool:
-    """Return whether a legacy agent table holds only what was written."""
-    if not set(entry) <= _LEGACY_ENTRY_KEYS:
-        return False
-    return entry.get("config_file") == f"agents/{slug}.toml"
+def _is_comment(line: str) -> bool:
+    """Return whether a line holds only a comment."""
+    return line.lstrip().startswith("#")
 
 
 def _is_legacy_block(sections: cabc.Sequence[str]) -> bool:
-    """Return whether four sections are the unmarked block, unedited."""
-    headers = [section.partition("\n")[0].rstrip() for section in sections]
+    """Return whether some sections are the unmarked block and nothing more."""
     block = "".join(sections)
-    if headers != _LEGACY_HEADERS or not _parses(block):
+    # No original value holds a "#", so one outside a whole-line comment is the
+    # user's inline comment, which removing the block would lose.
+    if any("#" in line and not _is_comment(line) for line in block.splitlines()):
         return False
-    tables = tomllib.loads(block)
-    agents = tables["agents"]
-    entries = {slug: agents.pop(slug) for slug in ("wyvern", "scribe")}
-    if tables != _DEFAULTS:
-        return False
-    return all(_is_original_entry(slug, entry) for slug, entry in entries.items())
+    return _parses(block) and tomllib.loads(block) == _LEGACY_TABLES
 
 
 def _comments(sections: cabc.Sequence[str]) -> str:
     """Return the comment lines of some sections."""
     lines = "".join(sections).splitlines(keepends=True)
-    return "".join(line for line in lines if line.lstrip().startswith("#"))
+    return "".join(line for line in lines if _is_comment(line))
 
 
 def _strip_legacy_blocks(text: str) -> str:
@@ -94,7 +123,7 @@ def _strip_legacy_blocks(text: str) -> str:
     sections = _TABLE_HEADER.split(text)
     index = 0
     while index < len(sections):
-        window = slice(index, index + len(_LEGACY_HEADERS))
+        window = slice(index, index + _LEGACY_SECTIONS)
         if _is_legacy_block(sections[window]):
             sections[window] = [_comments(sections[window])]
         index += 1
@@ -160,6 +189,10 @@ def updated_config(
         result = tomlkit.dumps(document)
         tomllib.loads(result)
     except (tomlkit.exceptions.TOMLKitError, tomllib.TOMLDecodeError) as error:
-        msg = f"it is not valid TOML: {error}"
+        msg = (
+            f"it is not valid TOML: {error}. A settings block that an earlier "
+            "release appended is removed only if unchanged; if you edited it or "
+            "added comments to it, merge or delete it by hand"
+        )
         raise CodexConfigError(msg) from error
     return result
