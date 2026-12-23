@@ -77,7 +77,7 @@ def test_grepai_scope_routes_known_symbols_and_exact_text_separately() -> None:
     _assert_grepai_scope(markdown)
     for clause in (INTENT_ANCHOR, LETAS_ANCHOR, RIPGREP_ANCHOR):
         mutated = mutate_one_clause(markdown, clause, "")
-        with pytest.raises(AssertionError):
+        with pytest.raises(AssertionError, match="scope must"):
             _assert_grepai_scope(mutated)
 
 
@@ -99,6 +99,12 @@ def test_grepai_description_does_not_claim_a_global_default() -> None:
     """The discovery description states intent-based search only."""
     markdown = _read(SKILL_PATH)
 
-    assert _description(markdown) == OVERLAPPING_DESCRIPTION
-    assert "primary" not in _description(markdown).lower()
-    assert "default" not in _description(markdown).lower()
+    assert _description(markdown) == OVERLAPPING_DESCRIPTION, (
+        "the grepai description must lead with intent-based discovery"
+    )
+    assert "primary" not in _description(markdown).lower(), (
+        "the grepai description must not claim primary-tool status"
+    )
+    assert "default" not in _description(markdown).lower(), (
+        "the grepai description must not claim a global default"
+    )

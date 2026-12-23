@@ -152,7 +152,7 @@ def test_leta_scope_separates_known_symbols_ripgrep_and_grepai() -> None:
     _assert_scope_separation(markdown)
     for clause in (LETAS_SCOPE_ANCHOR, RIPGREP_SCOPE_ANCHOR, GREPAI_SCOPE_ANCHOR):
         mutated = mutate_one_clause(markdown, clause, "")
-        with pytest.raises(AssertionError):
+        with pytest.raises(AssertionError, match="scope must"):
             _assert_scope_separation(mutated)
 
 
@@ -163,7 +163,7 @@ def test_leta_fallback_covers_missing_binary_and_unregistered_workspace() -> Non
     _assert_fallback_policy(markdown)
     for clause in (FALLBACK_ANCHOR, MISSING_BINARY_FALLBACK, MISSING_WORKSPACE_FALLBACK):
         mutated = mutate_one_clause(markdown, clause, "")
-        with pytest.raises(AssertionError):
+        with pytest.raises(AssertionError, match="fallback must"):
             _assert_fallback_policy(mutated)
 
 
