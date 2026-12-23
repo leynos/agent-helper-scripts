@@ -1,23 +1,26 @@
 # Search Options Reference
 
-Complete parameter reference for `firecrawl_search`.
+Common parameters for `firecrawl_search`.
 
 ## Parameters
 
-| Parameter       | Type     | Default             | Description                                                                        |
-| --------------- | -------- | ------------------- | ---------------------------------------------------------------------------------- |
-| `query`         | string   | *required*          | The search query                                                                   |
-| `limit`         | integer  | —                   | Maximum results to return. Applies **per source type** when using multiple sources |
-| `location`      | string   | —                   | Geographic location for results (e.g. `"United States"`, `"United Kingdom"`)       |
-| `tbs`           | string   | —                   | Time-based filter (see below)                                                      |
-| `filter`        | string   | —                   | Additional search filter                                                           |
-| `sources`       | object[] | `[{"type": "web"}]` | Source types to search, as objects with a `type` field (see below)                 |
-| `categories`    | string[] | —                   | Category filters (see below)                                                       |
-| `scrapeOptions` | object   | —                   | Options for scraping each result page (see below)                                  |
-| `enterprise`    | string[] | —                   | Enterprise options: `"default"`, `"anon"`, `"zdr"`                                 |
+| Parameter       | Type     | Default           | Description                                                                        |
+| --------------- | -------- | ----------------- | ---------------------------------------------------------------------------------- |
+| `query`         | string   | *required*        | The search query                                                                   |
+| `limit`         | integer  | —                 | Maximum results to return. Applies **per source type** when using multiple sources |
+| `location`      | string   | —                 | Geographic location for results (e.g. `"United States"`, `"United Kingdom"`)       |
+| `tbs`           | string   | —                 | Time-based filter (see below)                                                      |
+| `filter`        | string   | —                 | Additional search filter                                                           |
+| `sources`       | array    | Profile-dependent | Source types (see below)                                                           |
+| `categories`    | string[] | —                 | Category filters (see below)                                                       |
+| `scrapeOptions` | object   | —                 | Options for scraping each result page (see below)                                  |
+| `enterprise`    | string[] | —                 | Enterprise options: `"default"`, `"anon"`, `"zdr"`                                 |
 
-The default shown for `sources` is the API's behaviour when the field is
-omitted; the MCP schema leaves `sources` optional rather than filling it in.
+Authenticated cloud searches can include Alexandria suggestions even with an
+explicit web source. Use `domainTools: false` to disable domain matching. For
+discovery alone use `{"sources":["alexandria"],"query":"consumer prices"}`.
+Check [the Alexandria budget](alexandria-options.md) before execution. For
+papers and developer passages see [index searches](research-options.md).
 
 ## Time-based filtering (`tbs`)
 
@@ -34,8 +37,8 @@ Use time filters when freshness matters. For news, CVEs, or recent events,
 
 ## Source types (`sources`)
 
-Each entry is an object with a `type` field — a plain string array fails MCP
-tool validation.
+Version 3.46.0 accepts strings or objects with a `type` field. Older servers
+may require objects. Check the live schema.
 
 | Entry                  | Returns                                                         |
 | ---------------------- | --------------------------------------------------------------- |
@@ -57,13 +60,14 @@ type, make separate calls.
 
 ## Category filters (`categories`)
 
-| Category   | Scoped to                                         |
-| ---------- | ------------------------------------------------- |
-| `github`   | GitHub repositories, code, issues, documentation  |
-| `research` | Academic sites: arXiv, Nature, IEEE, PubMed, etc. |
-| `pdf`      | PDF documents across the web                      |
+| Category    | Scoped to                                         |
+| ----------- | ------------------------------------------------- |
+| `developer` | Developer Index                                   |
+| `gov`       | Government Index                                  |
+| `research`  | Academic sites: arXiv, Nature, IEEE, PubMed, etc. |
+| `pdf`       | PDF documents across the web                      |
 
-Categories can be combined: `categories: ["github", "research"]`.
+Categories can be combined: `categories: ["pdf", "research"]`.
 
 ## Scrape integration (`scrapeOptions`)
 
@@ -85,9 +89,8 @@ This performs a scrape on each result URL. Every scrape option from
 `firecrawl_scrape` is available here (formats, tags, waitFor, actions,
 location, etc.).
 
-**Credit impact:** Each scraped result costs additional credits. A search with
-`limit: 5` and `scrapeOptions` costs 1 base + 5 scrape credits minimum (more
-with JSON mode or enhanced proxy).
+**Credit impact.** Standard web search costs two credits per started group of
+ten results. Add scraping charges for each scraped page and any extras.
 
 ### When to use scrapeOptions vs separate scrape calls
 
@@ -140,13 +143,13 @@ formats (e.g. `markdown`, `html`).
 }
 ```
 
-### Search GitHub for repositories
+### Search developer material
 
 ```json
 {
   "query": "protobuf TypeScript runtime",
   "limit": 5,
-  "categories": ["github"]
+  "categories": ["developer"]
 }
 ```
 

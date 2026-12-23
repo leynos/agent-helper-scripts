@@ -56,6 +56,11 @@ for the `pr-babysitting` changes to end states, CodeRabbit and CodeScene
 signals, the shipped comment helper, default trust, and the published review
 index.
 
+See the
+[Firecrawl section](v0-3-0-migration-guide.md#firecrawl-research-routing-and-alexandria-approval)
+of the same guide for the new research routing, the Alexandria approval rule,
+and the changed search options.
+
 ### Post-turn quality stop hook removed
 
 This repository no longer provides the post-turn quality stop hook. It has
@@ -95,6 +100,17 @@ The `biome-typescript`, `fast-check`, `lemmascript` and `zod4-typescript`
 skills are now maintained in
 [`leynos/typescript-skill`](https://github.com/leynos/typescript-skill).
 `install-skills` installs them with `typescript-router` from that catalogue.
+
+## Firecrawl research
+
+Use `firecrawl-mcp` to find academic papers in the Research Index, investigate
+implementation history in the Developer Index, or retrieve provider records
+from Alexandria. Check the connected tools after upgrading and reconnect the
+client to refresh its tool list. The
+[Firecrawl skill](../skills/firecrawl-mcp/SKILL.md) asks for approval before an
+Alexandria search exceeds 10 credits or when its cost cannot be bounded. The
+total includes batches and follow-up calls. This guidance does not configure a
+billing limit on the account.
 
 ## Repository scratch sidecars
 

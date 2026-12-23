@@ -163,6 +163,9 @@ ______________________________________________________________________
 
 ## Agent (`firecrawl_agent`)
 
+For provider calls, apply the [Alexandria budget](alexandria-options.md) before
+enabling agent `exchange` or using an Alexandria scrape payload.
+
 Autonomous web research agent. Give it a natural language prompt and optionally
 a schema; it searches, navigates, and extracts across multiple sites
 independently.

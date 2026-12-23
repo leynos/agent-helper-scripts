@@ -1,8 +1,8 @@
 ---
 name: firecrawl-mcp
 description: >-
-  Use connected Firecrawl MCP tools to scrape, crawl, map, search, extract,
-  research, or interact with web pages.
+  Use Firecrawl MCP for web scraping, crawling, search, academic papers,
+  the Developer Index, and Alexandria.
 ---
 
 # Firecrawl MCP — Agent Skill
@@ -12,23 +12,11 @@ assumes the MCP server is already connected and authenticated.
 
 ## Supported MCP surface
 
-The tool names and payloads in this skill are pinned to the **full profile of
-the Firecrawl hosted MCP endpoint**:
-
-```text
-https://mcp.firecrawl.dev/v2/mcp
-```
-
-An equivalent self-hosted `firecrawl-mcp` deployment at the same version serves
-the same contracts. Pin one of those two before relying on these examples: the
-exposed tool surface varies by deployment, and several profiles expose strict
-subsets or extra tools.
-
-| Profile                                               | Tool surface                                                                                        |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `https://mcp.firecrawl.dev/v2/mcp` (full)             | Every tool this skill documents, plus `firecrawl_parse`, developer search, research, and monitoring |
-| Same URL without a credential (keyless free tier)     | `firecrawl_scrape`, `firecrawl_search`, `firecrawl_parse` only                                      |
-| `https://mcp.firecrawl.dev/v2/mcp-search` (read-only) | `firecrawl_search`, `firecrawl_developer_search`, and the `firecrawl_research_*` tools              |
+Check the connected tool list and input schemas before choosing a workflow.
+These examples target Firecrawl MCP 3.46.0 with authenticated cloud access.
+Hosted, filtered, keyless, and self-hosted profiles can differ. A listed tool
+may still require team access or provider terms. When a tool is absent, use an
+available primary source and report any resulting coverage gap.
 
 `firecrawl_extract` is **not** part of the supported surface. The server keeps
 it only as a hidden deprecated entry point (`canList: false`) that is absent
@@ -50,7 +38,22 @@ multi-source research.
 
 ## Choosing the right tool
 
-Apply this decision tree top-to-bottom. Pick the **first** match.
+Choose a specialist tool first when the question calls for one.
+
+- **Academic evidence** — use `firecrawl_research_search_papers`, inspect
+  metadata, follow citations, and verify claims in full-text passages.
+- **Implementation history** — use `firecrawl_developer_search` to find
+  relevant projects and check their original records. For both indexes, read
+  [the research guide](references/research-options.md).
+- **Structured provider records** — discover tools with `firecrawl_search`,
+  inspect with `alexandria_library_search`, then execute with
+  `alexandria_library_read`. Read
+  [the Alexandria guide](references/alexandria-options.md) first. **Ask the
+  user before exceeding 10 credits per Alexandria search** or proceeding with
+  unknown cost. Count all related calls together, including batches and
+  follow-up calls. This rule does not set an account billing limit.
+
+For ordinary web tasks, pick the first match.
 
 1. **You have a single URL and need its content** → `firecrawl_scrape`
 2. **You need to find pages on the open web by query** → `firecrawl_search`
@@ -81,16 +84,19 @@ want everything under a domain up to a depth/limit.
 
 ## Credit costs — be frugal
 
-Every tool call consumes API credits. Minimize unnecessary calls.
+Paper searches, inspection, passage retrieval, and citation traversal are free
+within team quotas. Developer searches cost two credits per started group of
+ten results. Alexandria discovery is free. Check each provider's price before
+execution and apply the cumulative 10-credit approval rule.
 
-| Tool                 | Base cost                                                    |
-| -------------------- | ------------------------------------------------------------ |
-| `firecrawl_scrape`   | 1 credit per page                                            |
-| `firecrawl_search`   | 1 credit per result (+ scrape costs if `scrapeOptions` used) |
-| `firecrawl_map`      | 1 credit per call (regardless of URL count returned)         |
-| `firecrawl_crawl`    | 1 credit per page crawled                                    |
-| `firecrawl_agent`    | Varies by research scope                                     |
-| `firecrawl_interact` | 7 credits/minute with `prompt`; 2 credits/minute code-only   |
+| Tool                 | Base cost                                                             |
+| -------------------- | --------------------------------------------------------------------- |
+| `firecrawl_scrape`   | 1 credit per page                                                     |
+| `firecrawl_search`   | 2 credits per started group of 10 standard web results, plus scraping |
+| `firecrawl_map`      | 1 credit per call (regardless of URL count returned)                  |
+| `firecrawl_crawl`    | 1 credit per page crawled                                             |
+| `firecrawl_agent`    | Varies by research scope                                              |
+| `firecrawl_interact` | 7 credits/minute with `prompt`; 2 credits/minute code-only            |
 
 **Additional surcharges:** JSON mode adds 4 credits/page. Enhanced proxy adds 4
 credits/page. PDF parsing adds 1 credit per PDF page.
@@ -152,14 +158,12 @@ operation — but note this multiplies credit cost.
 **Time-based filtering** with `tbs`: `qdr:d` (past day), `qdr:w` (past week),
 `qdr:m` (past month). Essential for finding recent content.
 
-**Source types** via `sources`, as objects with a `type` field:
-`[{"type": "web"}]` (default), `[{"type": "news"}]`, `[{"type": "images"}]`, or
-combinations such as `[{"type": "web"}, {"type": "news"}]`. The `limit` applies
-per source type.
+**Source types** include `["web"]`, `["news"]`, `["images"]`, and
+`["alexandria"]`. Authenticated searches may return provider suggestions
+alongside pages. A suggestion does not execute the provider.
 
-**Category filtering** via `categories`: `["github"]`, `["research"]`,
-`["pdf"]`, `["developer"]`. Narrows results to specific domains (GitHub repos,
-academic sites, PDF documents, and a developer index respectively).
+**Category filters** include `research`, `pdf`, `developer`, and `gov`. Use the
+specialist tools above for paper records and developer passages.
 
 → For full search options, read `references/search-options.md`.
 
