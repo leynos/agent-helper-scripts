@@ -109,7 +109,11 @@ def _is_legacy_block(sections: cabc.Sequence[str]) -> bool:
     # user's inline comment, which removing the block would lose.
     if any("#" in line and not _is_comment(line) for line in block.splitlines()):
         return False
-    return _parses(block) and tomllib.loads(block) == _LEGACY_TABLES
+    if not _parses(block):
+        return False
+    # ``==`` takes 1 for true and 6.0 for 6, so an edited type would pass. The
+    # representation also holds types and key order.
+    return repr(tomllib.loads(block)) == repr(_LEGACY_TABLES)
 
 
 def _comments(sections: cabc.Sequence[str]) -> str:

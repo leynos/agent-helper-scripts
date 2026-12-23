@@ -65,8 +65,18 @@ def test_an_edited_old_block_that_breaks_the_file_is_not_removed(block: str) -> 
         ('  "Adso",\n', ""),
         ("max_depth = 1", "max_depth = 1  # my reason"),
         ('  "Cyvern",', '  "Cyvern",  # my favourite'),
+        ("memories = true", "memories = 1"),
+        ("max_threads = 6", "max_threads = 6.0"),
     ],
-    ids=["description", "added-nickname", "removed-nickname", "comment", "in-list"],
+    ids=[
+        "description",
+        "added-nickname",
+        "removed-nickname",
+        "comment",
+        "in-list",
+        "boolean-to-integer",
+        "integer-to-float",
+    ],
 )
 def test_an_old_block_holding_the_users_text_is_not_removed(
     written: str, edited: str
