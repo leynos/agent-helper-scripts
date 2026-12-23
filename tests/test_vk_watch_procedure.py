@@ -128,92 +128,119 @@ def _live(head: str = HEAD_SHA, base: str = BASE_SHA) -> _Step:
     return _Step(0, json.dumps({"headRefOid": head, "baseRefOid": base}))
 
 
-def _run_script(
-    script: str,
-    steps: list[_Step],
-    tmp_path: Path,
-    earlier: dict[str, str] | None = None,
-    *,
-    deadline: str | None = str(NOW + BUDGET),
-    clock: tuple[int, ...] = (NOW,),
-    base: str | None = BASE_SHA,
-    live: _Step | None = None,
-) -> _Result:
-    """Run ``script`` beside its library with a stub ``vk`` and clock."""
+def _executable(path: Path, text: str) -> Path:
+    """Write ``text`` to ``path`` and make it executable."""
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+@dataclass(frozen=True)
+class _Inputs:
+    """What one run is given besides the scripted ``vk`` calls."""
+
+    earlier: dict[str, str] = field(default_factory=dict)
+    deadline: str | None = str(NOW + BUDGET)
+    clock: tuple[int, ...] = (NOW,)
+    base: str | None = BASE_SHA
+    live: _Step = field(default_factory=lambda: _live())
+
+
+def _write_stubs(tmp_path: Path, steps: list[_Step], inputs: _Inputs) -> None:
+    """Write the stub ``vk``, ``gh`` and ``date`` with their scripted replies."""
     stub_dir = tmp_path / "stub"
-    bin_dir = tmp_path / "bin"
-    evidence = tmp_path / "evidence"
-    home = tmp_path / "home"
-    for directory in (stub_dir, bin_dir, evidence, home):
-        directory.mkdir()
-    for name, content in (earlier or {}).items():
-        (evidence / name).write_text(content, encoding="utf-8")
-    vk = bin_dir / "vk"
-    vk.write_text(STUB, encoding="utf-8")
-    vk.chmod(0o755)
-    gh = bin_dir / "gh"
-    gh.write_text(GH, encoding="utf-8")
-    gh.chmod(0o755)
-    reply = live or _live()
-    (stub_dir / "gh.rc").write_text(str(reply.rc), encoding="utf-8")
-    (stub_dir / "gh.out").write_text(reply.out, encoding="utf-8")
-    date = bin_dir / "date"
-    date.write_text(CLOCK, encoding="utf-8")
-    date.chmod(0o755)
+    _executable(tmp_path / "bin" / "vk", STUB)
+    _executable(tmp_path / "bin" / "gh", GH)
+    _executable(tmp_path / "bin" / "date", CLOCK)
+    (stub_dir / "gh.rc").write_text(str(inputs.live.rc), encoding="utf-8")
+    (stub_dir / "gh.out").write_text(inputs.live.out, encoding="utf-8")
     (stub_dir / "clock").write_text(
-        "".join(f"{reading}\n" for reading in clock), encoding="utf-8"
+        "".join(f"{reading}\n" for reading in inputs.clock), encoding="utf-8"
     )
     for number, step in enumerate(steps, start=1):
         (stub_dir / f"{number}.rc").write_text(str(step.rc), encoding="utf-8")
         (stub_dir / f"{number}.out").write_text(step.out, encoding="utf-8")
         (stub_dir / f"{number}.err").write_text(step.err, encoding="utf-8")
-    env = {
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "HOME": str(home),
-        "XDG_CONFIG_HOME": str(home / ".config"),
-        "VK_STUB_DIR": str(stub_dir),
-    }
-    installed = tmp_path / "scripts"
-    installed.mkdir()
-    shutil.copy(SCRIPTS / "scrutineer-common", installed)
-    copy = installed / SCRIPT.name
-    copy.write_text(script, encoding="utf-8")
-    copy.chmod(0o755)
-    arguments = [
+
+
+def _install_copy(directory: Path, script: str) -> Path:
+    """Install ``script`` beside its library and return its path."""
+    directory.mkdir()
+    shutil.copy(SCRIPTS / "scrutineer-common", directory)
+    return _executable(directory / SCRIPT.name, script)
+
+
+def _lines(path: Path) -> list[str]:
+    """Return the lines a stub recorded, or none when it was never called."""
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def _arguments(evidence: Path, inputs: _Inputs) -> list[str]:
+    """Return the script's options, leaving out each input that is ``None``."""
+    optional = {"--deadline": inputs.deadline, "--expected-base": inputs.base}
+    given_options = [
+        word
+        for option, value in optional.items()
+        if value is not None
+        for word in (option, value)
+    ]
+    return [
         "--pr-url", PR_URL,
         "--expected-head", HEAD_SHA,
         "--bundle-dir", str(evidence),
+        *given_options,
     ]
-    if deadline is not None:
-        arguments += ["--deadline", deadline]
-    if base is not None:
-        arguments += ["--expected-base", base]
+
+
+def _collect(tmp_path: Path, done: subprocess.CompletedProcess[str]) -> _Result:
+    """Read back what the run printed, called and wrote."""
+    last = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
+    return _Result(
+        stdout=done.stdout,
+        gh_calls=_lines(tmp_path / "stub" / "gh-calls"),
+        stderr=done.stderr,
+        returncode=done.returncode,
+        calls=_lines(tmp_path / "stub" / "calls"),
+        files={
+            path.name: path.read_text(encoding="utf-8")
+            for path in sorted((tmp_path / "evidence").iterdir())
+        },
+        home_files=[str(p) for p in (tmp_path / "home").rglob("*")],
+        outcome=dict(pair.split("=", 1) for pair in last.split() if "=" in pair),
+    )
+
+
+def _run_script(
+    script: str, steps: list[_Step], tmp_path: Path, **overrides: object
+) -> _Result:
+    """Run ``script`` beside its library with a stub ``vk`` and clock."""
+    inputs = _Inputs(**overrides)
+    stub_dir, bin_dir, evidence, home = (
+        tmp_path / name for name in ("stub", "bin", "evidence", "home")
+    )
+    for directory in (stub_dir, bin_dir, evidence, home):
+        directory.mkdir()
+    for name, content in inputs.earlier.items():
+        (evidence / name).write_text(content, encoding="utf-8")
+    _write_stubs(tmp_path, steps, inputs)
     done = subprocess.run(  # noqa: S603 - fixed test arguments.
-        [str(copy), *arguments],
-        env=env,
+        [
+            str(_install_copy(tmp_path / "scripts", script)),
+            *_arguments(evidence, inputs),
+        ],
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "VK_STUB_DIR": str(stub_dir),
+        },
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
         stdin=subprocess.DEVNULL,
     )
-    calls_file = stub_dir / "calls"
-    calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
-    last = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
-    gh_file = stub_dir / "gh-calls"
-    return _Result(
-        stdout=done.stdout,
-        gh_calls=gh_file.read_text(encoding="utf-8").splitlines() if gh_file.exists() else [],
-        stderr=done.stderr,
-        returncode=done.returncode,
-        calls=calls,
-        files={
-            path.name: path.read_text(encoding="utf-8")
-            for path in sorted(evidence.iterdir())
-        },
-        home_files=[str(p) for p in home.rglob("*")],
-        outcome=dict(pair.split("=", 1) for pair in last.split() if "=" in pair),
-    )
+    return _collect(tmp_path, done)
 
 
 CASES = {
@@ -378,7 +405,7 @@ def test_running_the_script_again_keeps_the_earlier_evidence(tmp_path: Path) -> 
     }
     steps = [_Step(0, _result_doc(evidence_complete=True))]
 
-    result = _run_script(_script_text(), steps, tmp_path, earlier)
+    result = _run_script(_script_text(), steps, tmp_path, earlier=earlier)
 
     kept = {name: result.files[name] for name in earlier}
     assert kept == earlier, "a restart must not overwrite the earlier evidence"
@@ -562,7 +589,7 @@ def test_a_new_run_never_overwrites_earlier_evidence(
 
     with tempfile.TemporaryDirectory() as directory:
         result = _run_script(
-            _script_text(), _passing(), Path(directory), earlier
+            _script_text(), _passing(), Path(directory), earlier=earlier
         )
 
     assert {name: result.files[name] for name in earlier} == earlier, (

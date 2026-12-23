@@ -1,9 +1,4 @@
-"""Shared harness for running Scrutineer's GitHub Actions scripts.
-
-The `scrutineer` entry in `agents/subagents.yml` tells the agent to run the
-`scrutineer-*` scripts under `agents/scripts`. These helpers run those same
-scripts against a cmd-mox `gh` double, so the shipped files stay the single
-authoritative copy of each procedure.
+"""An argument-validating `gh` double for the Scrutineer tests.
 
 The double is deliberately strict. It validates the repository, run ID, attempt,
 commit SHA, PR number, and the flags each subcommand must carry, and records a
@@ -11,312 +6,36 @@ violation for anything that does not match the assignment it was built for. A
 lenient double would let a procedure address the wrong run and still look green,
 which is the failure mode these tests exist to exclude. `expected_violations`
 inverts the check so the validator itself can be shown to bite.
-
-Three details of this boundary are easy to get wrong:
-
-- A cmd-mox shim reads its standard input, so the shell runs with
-  `stdin=DEVNULL`. Inheriting pytest's stdin wedges the shim and the shell
-  waiting on it.
-- cmd-mox rewrites `PATH` and `CMOX_IPC_SOCKET` in `os.environ` when replay
-  starts, so the child environment must be built *after* `mox.replay()`.
-- `BASH_ENV` makes a non-interactive `bash -c` source a startup file, and such a
-  file commonly prepends a directory to `PATH`. That silently shadows the shim
-  with the operator's real `gh`, which would turn these tests into live GitHub
-  calls. It is cleared, and `assert_gh_is_doubled` then refuses to run anything
-  unless `gh` still resolves inside the shim directory.
-
-Only `gh` is doubled. `bash`, `jq`, `date`, and `timeout` are the real programs,
-because the procedures' behaviour under them is part of what is being tested.
 """
 
 from __future__ import annotations
 
-import dataclasses as dc
 import json
-import os
-import re
-import shlex
-import shutil
-import subprocess
-import textwrap
 import threading
 import time
 import typing as typ
-from collections.abc import Sequence
 from pathlib import Path
 
 from cmd_mox.ipc import Invocation
 
-T = typ.TypeVar("T")
+from scrutineer_gh_fixtures import (
+    ACTIONS_RUN_IDS,
+    Assignment,
+    CHECK_SUITE_EVENT,
+    FAILED_STEP_LOG,
+    GhDoubleOptions,
+    LOG_RETRIEVAL_ERROR,
+    STREAM_EVENT,
+)
 
 if typ.TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-BASH = shutil.which("bash")
-TIMEOUT = shutil.which("timeout")
-JQ = shutil.which("jq")
-TEE = shutil.which("tee")
-MKFIFO = shutil.which("mkfifo")
-
-MISSING_PREREQUISITES = [
-    name
-    for name, path in (
-        ("bash", BASH),
-        ("timeout", TIMEOUT),
-        ("jq", JQ),
-        ("tee", TEE),
-        ("mkfifo", MKFIFO),
-    )
-    if path is None
-]
-
-# Real `gh pr checks` output is `name<TAB>status<TAB>elapsed<TAB>url<TAB>desc`.
-# Actions links carry `/actions/runs/<run>/job/<job>`; app checks carry a
-# foreign host, and some report no URL at all. Every column below is shaped
-# after genuine output from this repository's own pull request.
-PR_CHECKS_TSV = (
-    "Makefile gates\tpass\t1m11s\t"
-    "https://github.com/octo/example/actions/runs/34537499940/job/103072412483\t\n"
-    "Kody Code Review\tskipping\t1s\thttps://kodus.io\t\n"
-    "Sourcery review\tskipping\t0\thttps://sourcery.ai\t\n"
-    "automerge\tskipping\t0\t"
-    "https://github.com/octo/example/actions/runs/34537498828/job/103072409707\t\n"
-    "CodeRabbit\tpass\t0\t\tReview completed\n"
-)
-# The same run appears once per job; a second job of run 34537499940 proves the
-# deduplication requirement rather than assuming it.
-PR_CHECKS_TSV_DUPLICATED = PR_CHECKS_TSV + (
-    "Makefile gates (rerun)\tpass\t1m02s\t"
-    "https://github.com/octo/example/actions/runs/34537499940/job/103072412999\t\n"
-)
-
-ACTIONS_RUN_IDS = ("34537498828", "34537499940")
-NON_ACTIONS_CHECKS = ("Kody Code Review", "Sourcery review", "CodeRabbit")
-CHECK_SUITE_EVENT = "com.github.pull_request.check_suite.status.changed.v1"
-#: One CloudEvent line shaped after `gh event listen` stdout.
-STREAM_EVENT = (
-    '{"id":"evt-1","type":"com.github.pull_request.check_suite.status.changed.v1",'
-    '"data":{"conclusion":"success","api_url":"https://api.github.com/repos/'
-    'octo/example/check-suites/1"}}\n'
-)
-TERMINAL_ROLLUP: tuple[dict[str, object], ...] = (
-    {
-        "__typename": "CheckRun",
-        "name": "Makefile gates",
-        "status": "COMPLETED",
-        "conclusion": "SUCCESS",
-        "workflowName": "CI",
-    },
-)
-PENDING_ROLLUP: tuple[dict[str, object], ...] = (
-    {
-        "__typename": "CheckRun",
-        "name": "Makefile gates",
-        "status": "IN_PROGRESS",
-        "conclusion": "",
-        "workflowName": "CI",
-    },
-)
-
-
-@dc.dataclass(frozen=True)
-class StreamOptions:
-    """Canned Event Streams listener behaviour."""
-
-    event_exit: int = 0
-    event_delay: float = 0.0
-    handshake_after_pending: bool = False
-    event_notices: Sequence[str] | None = None
-    event_events: Sequence[str] | None = None
-    event_marker: str = "event-listener.marker"
-
-
-@dc.dataclass(frozen=True)
-class RateLimitOptions:
-    """Canned rate-limit responses."""
-
-    rate_limit_reset: int | None = None
-    pr_view_rate_limit_after: int | None = None
-    graphql_rate_limit_calls: tuple[int, ...] = ()
-    run_base_rate_limit: bool = False
-
-
-@dc.dataclass(frozen=True)
-class RunAttemptOptions:
-    """Canned run, attempt and watcher responses."""
-
-    run_list: Sequence[dict[str, object]] | None = None
-    candidate: dict[str, object] | None = None
-    latest_attempt: str | None = None
-    watch_exit: int = 0
-    watch_delay: float = 0.0
-    watch_stderr: str = ""
-    watcher_marker: str = "watcher-started.marker"
-    logs_exit: int = 0
-
-
-@dc.dataclass(frozen=True)
-class FallbackOptions:
-    """Canned PR-check and rollup responses for the fallback."""
-
-    pr_checks: str = PR_CHECKS_TSV
-    pr_checks_sequence: list[str] | None = None
-    pr_checks_delay: float = 0.0
-    pr_checks_exit: int = 8
-    pr_checks_stderr: str = ""
-    pr_checks_output: str | None = None
-    status_check_rollup: Sequence[dict[str, object]] = TERMINAL_ROLLUP
-    status_check_rollup_sequence: list[list[dict[str, object]]] | None = None
-    pr_view_head_sequence: list[str] | None = None
-    pr_view_exit: int = 0
-    pr_view_stderr: str = ""
-    pr_view_delay: float = 0.0
-    pr_view_base: str | None = None
-    pr_view_exit_sequence: list[int] | None = None
-    pr_view_omit_base_after: int | None = None
-    recheck_exit: int = 0
-    recheck_stderr: str = ""
-    graphql_rollup: Sequence[dict[str, object]] | None = None
-    run_base: str | None = None
-
-
-@dc.dataclass(frozen=True, init=False)
-class GhDoubleOptions:
-    """Grouped canned responses and failure settings for the doubled gh."""
-
-    stream: StreamOptions
-    rate_limit: RateLimitOptions
-    run_attempt: RunAttemptOptions
-    fallback: FallbackOptions
-
-    def __init__(self, **kwargs: object) -> None:
-        """Build the grouped options from flat keyword arguments."""
-        stream_fields = {field.name for field in dc.fields(StreamOptions)}
-        rate_fields = {field.name for field in dc.fields(RateLimitOptions)}
-        run_fields = {field.name for field in dc.fields(RunAttemptOptions)}
-        fallback_fields = {field.name for field in dc.fields(FallbackOptions)}
-        stream_values: dict[str, object] = {}
-        rate_values: dict[str, object] = {}
-        run_values: dict[str, object] = {}
-        fallback_values: dict[str, object] = {}
-        for key, value in kwargs.items():
-            if key in stream_fields:
-                stream_values[key] = value
-            elif key in rate_fields:
-                rate_values[key] = value
-            elif key in run_fields:
-                run_values[key] = value
-            elif key in fallback_fields:
-                fallback_values[key] = value
-            else:
-                raise TypeError(f"unknown GhDoubleOptions field: {key}")
-        object.__setattr__(self, "stream", StreamOptions(**stream_values))
-        object.__setattr__(
-            self, "rate_limit", RateLimitOptions(**rate_values)
-        )
-        object.__setattr__(
-            self, "run_attempt", RunAttemptOptions(**run_values)
-        )
-        object.__setattr__(self, "fallback", FallbackOptions(**fallback_values))
+T = typ.TypeVar("T")
 
 
 class GhContractViolation(RuntimeError):
     """Raised when the doubled `gh` is addressed with the wrong arguments."""
-
-
-@dc.dataclass(frozen=True)
-class Assignment:
-    """The candidate identity a procedure run is expected to address."""
-
-    repo: str = "octo/example"
-    pr_number: str = "124"
-    run_id: str = "34537499940"
-    attempt: str = "2"
-    expected_sha: str = "9769ee4b0f51ca8a96531357920cedff54dcc6ee"
-    base_ref: str = "main"
-    base_oid: str = "b47e6a1c9d2f3e4a5b6c7d8e9f0a1b2c3d4e5f60"
-
-
-SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "agents" / "scripts"
-
-# The harness binds the assignment as shell variables. Each option of a script
-# is bound to the variable of the same meaning; optional ones are passed only
-# when a test sets that variable.
-_STATE_DIR = '"${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}"'
-_REQUIRED = {
-    "repo": '"$repo"',
-    "pr": '"$pr_number"',
-    "run-id": '"$run_id"',
-    "attempt": '"$attempt"',
-    "expected-sha": '"$expected_sha"',
-    "expected-head": '"$expected_head"',
-    "expected-base": '"$expected_base"',
-    "bundle-dir": '"$bundle_dir"',
-    "state-dir": _STATE_DIR,
-    "deadline": '"$deadline_epoch"',
-}
-_OPTIONAL = {
-    "pr": "pr_number",
-    "expected-head": "expected_head",
-    "expected-base": "expected_base",
-    "deadline": "deadline_epoch",
-    "allowance": "execution_allowance_seconds",
-    "checkpoint": "status_checkpoint_seconds",
-    "reconcile-timeout": "reconcile_timeout_seconds",
-    "expected-checks": "expected_checks_file",
-}
-_WAIT_REQUIRED = (
-    "repo", "pr", "bundle-dir", "state-dir", "deadline",
-    "expected-head", "expected-base",
-)
-_WAIT_OPTIONAL = ("allowance", "checkpoint", "reconcile-timeout", "expected-checks")
-#: Script name to the options the harness passes: (required, optional).
-SCRIPT_OPTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "scrutineer-stream-wait": (_WAIT_REQUIRED, _WAIT_OPTIONAL),
-    "scrutineer-status-wait": (_WAIT_REQUIRED, _WAIT_OPTIONAL),
-    "scrutineer-resolve-pr-runs": (("repo", "pr", "bundle-dir", "state-dir"), ()),
-    "scrutineer-resolve-commit-runs": (
-        ("repo", "expected-sha", "bundle-dir", "state-dir"), (),
-    ),
-    "scrutineer-verify-run": (
-        ("repo", "run-id", "expected-sha", "bundle-dir", "state-dir"),
-        ("pr", "expected-base"),
-    ),
-    "scrutineer-watch-run": (
-        ("repo", "run-id", "bundle-dir", "state-dir", "deadline"),
-        ("pr", "allowance", "checkpoint", "reconcile-timeout"),
-    ),
-    "scrutineer-snapshot-attempt": (
-        ("repo", "run-id", "attempt", "bundle-dir", "state-dir"),
-        ("deadline", "reconcile-timeout"),
-    ),
-    "scrutineer-recheck-attempt": (
-        ("repo", "run-id", "attempt", "bundle-dir", "state-dir"),
-        ("pr", "expected-head", "expected-base", "deadline", "reconcile-timeout"),
-    ),
-    "scrutineer-failed-log": (
-        ("repo", "run-id", "attempt", "bundle-dir", "state-dir"), (),
-    ),
-}
-
-
-def script_step(name: str, *, scripts_dir: Path = SCRIPTS_DIR) -> str:
-    """Return the shell line that runs one scrutineer script for the assignment."""
-    required, optional = SCRIPT_OPTIONS[name]
-    words = [shlex.quote(str(scripts_dir / name))]
-    words += [f"--{option} {_REQUIRED[option]}" for option in required]
-    for option in optional:
-        variable = _OPTIONAL[option]
-        words.append(f'${{{variable}:+--{option} "${variable}"}}')
-    return " ".join(words) + "\n"
-
-
-def shared_libraries() -> str:
-    """Return the lines that load the shared rate-limit and check libraries."""
-    return "".join(
-        f". {shlex.quote(str(SCRIPTS_DIR / name))}\n"
-        for name in ("scrutineer-common", "scrutineer-checks")
-    )
 
 
 def _flag_value(args: Sequence[str], flag: str) -> str | None:
@@ -847,88 +566,3 @@ class GhDouble:
                 for args, when in self._records
                 if tuple(args[:width]) == prefix
             ]
-
-
-# Real `--log-failed` output is tab separated as `job\tstep\ttimestamp message`,
-# and GitHub frequently attributes lines to `UNKNOWN STEP` rather than a real
-# step. The instructions warn against trusting that attribution, so the double
-# reproduces it rather than an idealized log.
-FAILED_STEP_LOG = (
-    "Makefile gates\tUNKNOWN STEP\t2026-09-10T14:17:31.5101381Z "
-    "Current runner version: '2.337.0'\n"
-    "Makefile gates\tRun CI gate sequence\t2026-09-10T14:18:09.8112340Z "
-    "E   assert 1 == 2\n"
-)
-LOG_RETRIEVAL_ERROR = "failed to get run log: log expired for this attempt (HTTP 410)\n"
-
-
-def child_environment(bundle_dir: Path, **extra: str) -> dict[str, str]:
-    """Build the child environment cmd-mox's shim needs, and nothing else.
-
-    `BASH_ENV` is dropped deliberately: a startup file that edits `PATH` would
-    shadow the shim with a real `gh`.
-    """
-    base = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("BASH_FUNC_")
-    }
-    environment = base | {"BUNDLE_DIR": str(bundle_dir)} | extra
-    environment.pop("BASH_ENV", None)
-    return environment
-
-
-def assert_gh_is_doubled(environment: dict[str, str], shim_dir: Path) -> None:
-    """Fail loudly rather than let a procedure reach the real `gh`."""
-    resolved = subprocess.run(  # noqa: S603 - absolute path, fixed arguments.
-        [BASH, "-c", "command -v gh"],
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=30,
-        stdin=subprocess.DEVNULL,
-        env=environment,
-    ).stdout.strip()
-
-    if Path(resolved).parent != shim_dir:
-        message = (
-            f"`gh` must resolve to the cmd-mox shim in {shim_dir}, but the shell "
-            f"resolved it to {resolved!r}; refusing to run against a real `gh`"
-        )
-        raise GhContractViolation(message)
-
-
-def preamble(assignment: Assignment, *, deadline_offset: int = 300) -> str:
-    """Bind the assignment's variables that the script steps are given.
-
-    ``set -eu`` is deliberate: an unbound variable or a script that fails is a
-    defect, not something the harness should paper over.
-    """
-    return textwrap.dedent(
-        f"""\
-        set -eu
-        repo="{assignment.repo}"
-        pr_number="{assignment.pr_number}"
-        run_id="{assignment.run_id}"
-        attempt="{assignment.attempt}"
-        expected_sha="{assignment.expected_sha}"
-        expected_head="{assignment.expected_sha}"
-        expected_base="{assignment.base_oid}"
-        bundle_dir="$BUNDLE_DIR"
-        deadline_epoch=$(( $(date +%s) + ({deadline_offset}) ))
-        """
-    )
-
-
-def run_script(script: str, *, bundle_dir: Path, environment: dict[str, str]):
-    """Execute a composed procedure under Bash with output captured."""
-    return subprocess.run(  # noqa: S603 - absolute path, fixed arguments.
-        [BASH, "-c", script],
-        cwd=bundle_dir,
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=120,
-        stdin=subprocess.DEVNULL,
-        env=environment,
-    )

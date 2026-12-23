@@ -22,9 +22,11 @@ import time
 from pathlib import Path
 
 import pytest
-from scrutineer_actions_support import (
+from scrutineer_harness import (
     MISSING_PREREQUISITES,
     assert_gh_is_doubled,
+)
+from scrutineer_script_steps import (
     shared_libraries,
     script_step,
 )

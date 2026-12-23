@@ -22,7 +22,8 @@ from pathlib import Path
 
 import pytest
 import yaml
-from scrutineer_actions_support import MISSING_PREREQUISITES, SCRIPTS_DIR
+from scrutineer_harness import MISSING_PREREQUISITES
+from scrutineer_script_steps import SCRIPTS_DIR
 from subagent_manifest import load_subagent_entry
 
 pytestmark = pytest.mark.skipif(

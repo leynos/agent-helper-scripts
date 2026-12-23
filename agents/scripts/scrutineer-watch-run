@@ -225,7 +225,6 @@ if [ "$watch_status" -ne 0 ] \
   record_rate_limit "$watch_call/watch.log"
 fi
 now=$(now_epoch)
-now=$(now_epoch)
 last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
 if [ "$watch_status" -ne 124 ] \
   && [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then

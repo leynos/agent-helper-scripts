@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from scrutineer_actions_support import MISSING_PREREQUISITES
+from scrutineer_harness import MISSING_PREREQUISITES
 from test_scrutineer_stream_observer import ObserverOptions, _run_observer
 
 pytestmark = pytest.mark.skipif(

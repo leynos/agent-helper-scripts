@@ -1482,7 +1482,7 @@ Three test suites consume the helper:
 
 The Scrutineer procedure tests additionally require `bash`, `timeout`, `jq`,
 `tee`, and `mkfifo`, the tools named by `MISSING_PREREQUISITES` in
-`tests/scrutineer_actions_support.py`; the affected modules skip at collection
+`tests/scrutineer_harness.py`; the affected modules skip at collection
 when one is missing. The behavioural modules are
 `tests/test_scrutineer_stream_observer.py`,
 `tests/test_scrutineer_fallback_status.py`,
@@ -1493,12 +1493,20 @@ when one is missing. The behavioural modules are
 `skipif` mark, when `jq` or `timeout` is missing. It uses a stub `vk`, `gh` and
 `date`, so it needs no `vk` install, GitHub App or network.
 
-### Test helper: `tests/scrutineer_actions_support.py`
+### Scrutineer test helpers
 
-This module provides the strict `gh` double used by the Scrutineer procedure
-tests. It validates the repository, PR number, run ID, attempt, and commit
-before returning canned output, records every invocation, and appends a
-violation rather than silently answering a misaddressed call.
+Four modules under `tests/` support the Scrutineer procedure tests, one per
+concern:
+
+- `scrutineer_gh_fixtures.py`: canned `gh` output, `Assignment` and the option
+  groups.
+- `scrutineer_gh_double.py`: the strict `gh` double. It validates the
+  repository, PR number, run ID, attempt, and commit before returning canned
+  output, records every invocation, and appends a violation rather than silently
+  answering a misaddressed call.
+- `scrutineer_script_steps.py`: the lines that run the shipped scripts.
+- `scrutineer_harness.py`: prerequisites, the isolated child environment, the
+  guard against a real `gh`, `preamble()` and `run_script()`.
 
 - `Assignment` names the expected candidate. `base_oid` is the commit ID
   compared with the live base, distinct from the `base_ref` branch name.
@@ -1513,7 +1521,7 @@ violation rather than silently answering a misaddressed call.
 - `script_step(name)` returns the line that runs one script under
   `agents/scripts` with the options bound from shell variables, and
   `shared_libraries()` loads the two libraries so a test can call their
-  functions. `preamble()` binds the assignment's variables.
+  functions.
 
 `tests/fixtures/scrutineer_stream_fake_gh.sh` is the streaming fake used by
 `tests/test_scrutineer_stream_observer.py` and the property tests. It records
