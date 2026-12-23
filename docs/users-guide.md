@@ -1869,16 +1869,16 @@ In `~/.codex/config.toml` the installer keeps the `[agents.<slug>]` entry of
 each managed agent as the manifest describes it. It also adds
 `suppress_unstable_features_warning = true`, the `child_agents_md`, `sqlite`,
 `memories`, `js_repl` and `multi_agent` features, and `agents.max_threads` and
-`agents.max_depth`, but only where a key is missing: a value you have set wins,
-and is never changed. Everything else is preserved.
+`agents.max_depth`, but only where a key is missing: an existing user-set value
+wins, and is never changed. Everything else is preserved.
 
 Releases before this one appended a block of these settings to the file, which
 could leave it invalid. The installer removes a marked block whole. It removes
 the older unmarked block only when the file does not parse and the block's
 tables and values are as written, with no inline comment; comment lines are
-kept. If you edited the block, merge or delete it by hand. If the file is still
-not valid TOML, the installer stops without changing it or installing any
-agent; repair the reported line and run it again.
+kept. If the block contains local edits, merge or delete it by hand. If the
+file is still not valid TOML, the installer stops without changing it or
+installing any agent; repair the reported line and run it again.
 
 If a Factory Droid file such as `~/.factory/droids/<slug>.md` is a symlink, the
 installer stops before writing anything, because writing or removing the agent
@@ -1892,6 +1892,10 @@ path. Script sources are read from the `scripts` directory beside it.
 
 Before writing anything, the installer stops if:
 
+- the manifest writes a key twice in one mapping (overriding a merged `<<` value
+  is allowed);
+- a Codex agent's slug, or its name when it has no slug, is a setting of the
+  `[agents]` table, such as `max_threads` or `max_depth`;
 - a script's source, after following every link, is not a regular file inside
   the checkout (the directory holding `agents/`, or the manifest's own
   directory when the manifest is not in a directory named `agents`);

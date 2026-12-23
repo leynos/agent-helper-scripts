@@ -10,6 +10,7 @@ import tomllib
 import pytest
 
 from agent_install import install, manifest
+
 Playbook = cabc.Callable[[str, Path], subprocess.CompletedProcess[str]]
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _FIXTURE = Path(__file__).with_name("fixture.yml")
@@ -80,11 +81,17 @@ def test_installer_matches_the_playbook(
     _install(manifest_path, home)
 
     actual = _agent_files(home)
-    assert actual.keys() == expected.keys()
+    assert actual.keys() == expected.keys(), (
+        f"files differ: {sorted(actual.keys() ^ expected.keys())}"
+    )
     for name, text in expected.items():
         assert actual[name] == text, name
-    assert _registry(home) == expected_registry
-    assert "# the user's own" in (home / ".codex/config.toml").read_text()
+    assert _registry(home) == expected_registry, (
+        "the Codex registry differs from the playbook's"
+    )
+    assert "# the user's own" in (home / ".codex/config.toml").read_text(), (
+        "the user's comment was lost"
+    )
 
 
 def test_installer_leaves_a_playbook_host_alone(
@@ -100,7 +107,9 @@ def test_installer_leaves_a_playbook_host_alone(
 
     for path in changed:
         relative = path.relative_to(home.resolve())
-        assert relative.parts[0] == ".gemini" or str(relative) == ".codex/config.toml"
+        assert (
+            relative.parts[0] == ".gemini" or str(relative) == ".codex/config.toml"
+        ), f"an unexpected path differs: {relative}"
 
 
 _ENTRY = """\
@@ -137,7 +146,9 @@ def test_both_refuse_the_same_entries(
     home = tmp_path / "home"
     home.mkdir()
 
-    assert playbook(text, home).returncode != 0
+    result = playbook(text, home)
+
+    assert result.returncode != 0, f"the playbook accepted it: {result.stdout}"
     path = tmp_path / "subagents.yml"
     path.write_text(text, encoding="utf-8")
     with pytest.raises(manifest.ManifestError):

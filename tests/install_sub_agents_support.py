@@ -34,7 +34,19 @@ def _uv_setting(command: str, directory: str) -> str:
 
 
 def simulated_host(root: Path) -> dict[str, object]:
-    """Create the stubs and describe a host whose home is under ``root``."""
+    """Create the stubs and describe a host whose home is under ``root``.
+
+    Parameters
+    ----------
+    root : Path
+        An existing directory that does not yet hold ``stubs``.
+
+    Returns
+    -------
+    dict[str, object]
+        ``home`` and ``checkout``, as paths that are not yet created, and
+        ``env``, the environment for :func:`install_sub_agents`.
+    """
     stubs = root / "stubs"
     stubs.mkdir()
     for name, body in _STUBS.items():
@@ -57,7 +69,19 @@ def simulated_host(root: Path) -> dict[str, object]:
 
 
 def install_sub_agents(host: dict[str, object]) -> subprocess.CompletedProcess[str]:
-    """Run the entry point on ``host``, whose home must exist."""
+    """Run the entry point on ``host``.
+
+    Parameters
+    ----------
+    host : dict[str, object]
+        The value of :func:`simulated_host`; its ``home`` directory must
+        exist, and its ``env`` is the whole environment of the run.
+
+    Returns
+    -------
+    subprocess.CompletedProcess[str]
+        The finished run, successful or not, with its output captured.
+    """
     return subprocess.run(
         [str(REPO_ROOT / "install-sub-agents")],
         env=host["env"],  # type: ignore[arg-type]

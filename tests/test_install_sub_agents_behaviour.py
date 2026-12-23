@@ -34,6 +34,8 @@ _AGENT_FILES = (
     ".factory/droids/helper.md",
     ".gemini/config/agents/helper.md",
 )
+
+
 @pytest.fixture
 def host(tmp_path: Path) -> dict[str, object]:
     """Describe the simulated host."""
@@ -107,25 +109,29 @@ def four_clis(host: dict[str, object]) -> None:
     """Each CLI's definition exists."""
     home = _succeeded(host)
     missing = [name for name in _AGENT_FILES if not (home / name).is_file()]
-    assert not missing
+    assert not missing, f"files were not installed: {missing}"
 
 
 @then("the script is installed as an executable")
 def script_installed(host: dict[str, object]) -> None:
     """The declared script is runnable."""
-    assert os.access(_succeeded(host) / ".local/bin/helper-script", os.X_OK)
+    assert os.access(_succeeded(host) / ".local/bin/helper-script", os.X_OK), (
+        "the helper script should be executable"
+    )
 
 
 @then("context_pack is installed")
 def context_pack_installed(host: dict[str, object]) -> None:
     """The context_pack binary is in place."""
-    assert (_succeeded(host) / ".local/bin/mcp-context-pack").is_file()
+    assert (_succeeded(host) / ".local/bin/mcp-context-pack").is_file(), (
+        "mcp-context-pack was not installed"
+    )
 
 
 @then("no file changed in content or modification time")
 def nothing_changed(host: dict[str, object]) -> None:
     """A repeat run leaves the whole home as it was."""
-    assert _files(_succeeded(host)) == host["before"]
+    assert _files(_succeeded(host)) == host["before"], "a second run changed a file"
 
 
 @then("the user's files are unchanged")
@@ -133,21 +139,23 @@ def user_files_unchanged(host: dict[str, object]) -> None:
     """Unmanaged files keep their content and timestamps."""
     after = _files(_succeeded(host))
     before = host["before"]
-    assert {name: after.get(name) for name in before} == before  # type: ignore[attr-defined,union-attr]
+    assert {name: after.get(name) for name in before} == before, (
+        "a file of the user's own changed"
+    )  # type: ignore[attr-defined,union-attr]
 
 
 @then("it fails naming the script")
 def fails_naming_script(host: dict[str, object]) -> None:
     """The diagnostic identifies the missing script."""
     result = host["result"]
-    assert result.returncode != 0  # type: ignore[attr-defined]
-    assert "helper-script" in result.stderr  # type: ignore[attr-defined]
+    assert result.returncode != 0, "the run should fail"  # type: ignore[attr-defined]
+    assert "helper-script" in result.stderr, result.stderr  # type: ignore[attr-defined]
 
 
 @then("the home directory is still empty")
 def home_is_empty(host: dict[str, object]) -> None:
     """Validation failed before any write."""
-    assert not list(Path(str(host["home"])).iterdir())
+    assert not list(Path(str(host["home"])).iterdir()), "nothing should be written"
 
 
 @given("Codex settings the user has chosen")
@@ -170,14 +178,16 @@ def _config(host: dict[str, object]) -> dict[str, object]:
 def chosen_unchanged(host: dict[str, object]) -> None:
     """Neither run reversed a choice."""
     config = _config(host)
-    assert config["suppress_unstable_features_warning"] is False
-    assert config["features"]["memories"] is False  # type: ignore[index]
-    assert config["agents"]["max_threads"] == 12  # type: ignore[index]
+    assert config["suppress_unstable_features_warning"] is False, (
+        "the warning setting changed"
+    )
+    assert config["features"]["memories"] is False, "the memories setting changed"  # type: ignore[index]
+    assert config["agents"]["max_threads"] == 12, "the thread limit changed"  # type: ignore[index]
 
 
 @then("the missing settings are filled in")
 def missing_filled(host: dict[str, object]) -> None:
     """Keys the user had not set have the defaults."""
     config = _config(host)
-    assert config["features"]["sqlite"] is True  # type: ignore[index]
-    assert config["agents"]["max_depth"] == 1  # type: ignore[index]
+    assert config["features"]["sqlite"] is True, "a missing feature was not added"  # type: ignore[index]
+    assert config["agents"]["max_depth"] == 1, "a missing limit was not added"  # type: ignore[index]

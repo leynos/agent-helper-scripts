@@ -85,6 +85,74 @@ def test_a_toml_key_reads_back(key: str) -> None:
 
 
 #: Key names, none of which is also the name of a generated subtable.
+KEYS = st.one_of(TEXT, st.sampled_from(["true", "null", "1", "a: b", "- x", "?", ""]))
+
+
+def _containers(children: st.SearchStrategy) -> st.SearchStrategy:
+    """Return lists and mappings of ``children``."""
+    return st.one_of(
+        st.lists(children, max_size=3),
+        st.dictionaries(KEYS, children, max_size=3),
+    )
+
+
+YAML_SCALARS = st.one_of(TEXT, st.booleans(), st.none(), st.integers())
+
+
+def _mappings(children: st.SearchStrategy) -> st.SearchStrategy:
+    """Return mappings, and lists whose items the block writer can nest."""
+    keyed = st.dictionaries(KEYS, children, max_size=3)
+    items = st.one_of(YAML_SCALARS, keyed.filter(bool))
+    return st.one_of(keyed, st.lists(items, max_size=3))
+
+
+FRONT_MATTER = st.dictionaries(
+    KEYS, st.recursive(YAML_SCALARS, _mappings, max_leaves=8), max_size=4
+)
+
+
+@SETTINGS
+@given(mapping=FRONT_MATTER.filter(bool))
+def test_front_matter_reads_back(mapping: dict[str, object]) -> None:
+    """Keys and nested values survive the block writer."""
+    assert yaml.safe_load(render._yaml_dump(mapping)) == mapping, "changed"
+
+
+@SETTINGS
+@given(
+    document=st.dictionaries(
+        KEYS,
+        st.recursive(TOML_SCALARS, _containers, max_leaves=8),
+        max_size=4,
+    )
+)
+def test_a_toml_document_reads_back(document: dict[str, object]) -> None:
+    """Tables, arrays of tables and whatever nests in them survive the writer."""
+    assert tomllib.loads(render.dump_toml(document)) == document, "changed"
+
+
+@SETTINGS
+@given(
+    lines=st.lists(
+        st.sampled_from(
+            [
+                "### BEGIN agent-helper-scripts sub-agent config",
+                "### END agent-helper-scripts sub-agent config",
+                "# note",
+                "",
+            ]
+        ),
+        max_size=6,
+    ).filter(
+        lambda lines: sum("BEGIN" in x for x in lines) != sum("END" in x for x in lines)
+    )
+)
+def test_unbalanced_sentinels_are_refused(lines: list[str]) -> None:
+    """Without a matching pair there is no telling what to remove."""
+    with pytest.raises(codex_config.CodexConfigError, match="sentinels"):
+        codex_config.updated_config("\n".join(lines) + "\n", {})
+
+
 WORDS = st.sampled_from(["model", "note", "sqlite", "memories", "max_depth", "x-y"])
 VALUES = st.one_of(
     st.booleans(),

@@ -735,7 +735,7 @@ Run it again after updating. Before doing so, note that:
 - the block between the `agent-helper-scripts sub-agent config` sentinels in
   `~/.codex/config.toml` is removed, including anything added or edited inside
   it, and its default settings are added to the file's own tables;
-- Codex settings you have set outside that block are no longer overwritten,
+- user-set Codex settings outside that block are no longer overwritten,
   including `suppress_unstable_features_warning`, the feature flags and the
   `agents` limits; a default is added only where a key is missing. The
   `[agents.<slug>]` entries of managed agents are still enforced;

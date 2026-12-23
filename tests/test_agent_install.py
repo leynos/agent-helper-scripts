@@ -68,7 +68,9 @@ def test_every_cli_receives_each_entry(tmp_path: Path) -> None:
     ):
         assert (tmp_path / relative).is_file(), relative
     config = tomllib.loads((tmp_path / ".codex/config.toml").read_text())
-    assert config["agents"]["helper"]["config_file"] == "agents/helper.toml"
+    assert config["agents"]["helper"]["config_file"] == "agents/helper.toml", (
+        "wrong registry entry"
+    )
 
 
 def test_a_second_run_changes_nothing(tmp_path: Path) -> None:
@@ -84,8 +86,8 @@ def test_a_second_run_changes_nothing(tmp_path: Path) -> None:
     run(document, home, source)
     before = snapshot(home)
 
-    assert run(document, home, source) == []
-    assert snapshot(home) == before
+    assert run(document, home, source) == [], "a second run should plan nothing"
+    assert snapshot(home) == before, "a second run changed a file"
 
 
 def test_unmanaged_files_are_left_alone(tmp_path: Path) -> None:
@@ -99,9 +101,11 @@ def test_unmanaged_files_are_left_alone(tmp_path: Path) -> None:
 
     run({"agent_tools_subagents": [agent()]}, tmp_path)
 
-    assert mine.read_text() == "mine\n"
-    assert "# keep me" in config.read_text()
-    assert tomllib.loads(config.read_text())["agents"]["mine"] == {"config_file": "m"}
+    assert mine.read_text() == "mine\n", "another agent's file was touched"
+    assert "# keep me" in config.read_text(), "the comment was lost"
+    assert tomllib.loads(config.read_text())["agents"]["mine"] == {
+        "config_file": "m"
+    }, "another registry entry changed"
 
 
 def test_disabled_providers_are_skipped_but_droid_is_not(tmp_path: Path) -> None:
@@ -110,7 +114,9 @@ def test_disabled_providers_are_skipped_but_droid_is_not(tmp_path: Path) -> None
 
     run({"agent_tools_subagents": [entry]}, tmp_path)
 
-    assert (tmp_path / ".factory/droids/helper.md").is_file()
+    assert (tmp_path / ".factory/droids/helper.md").is_file(), (
+        "Droid receives every entry"
+    )
     for directory in (".claude", ".gemini", ".codex/agents"):
         assert not (tmp_path / directory).exists(), directory
 
@@ -121,9 +127,13 @@ def test_absent_entry_removes_its_files_and_registration(tmp_path: Path) -> None
 
     run({"agent_tools_subagents": [agent(state="absent")]}, tmp_path)
 
-    assert not [p for p in tmp_path.rglob("helper.*")]
+    assert not [p for p in tmp_path.rglob("helper.*")], (
+        "files of an absent agent remain"
+    )
     config = tomllib.loads((tmp_path / ".codex/config.toml").read_text())
-    assert "helper" not in config["agents"]
+    assert "helper" not in config["agents"], (
+        "the registry entry of an absent agent remains"
+    )
 
 
 @pytest.mark.parametrize("model", [None, "flash"])
@@ -143,7 +153,7 @@ def test_agy_definition_names_no_tools(tmp_path: Path, model: str | None) -> Non
         "mainAgent": False,
         "subagent": True,
         **agy,
-    }
+    }, "wrong Antigravity front matter"
 
 
 def test_scripts_are_installed_with_their_modes_and_retired(tmp_path: Path) -> None:
@@ -170,9 +180,13 @@ def test_scripts_are_installed_with_their_modes_and_retired(tmp_path: Path) -> N
         source,
     )
 
-    assert stat.S_IMODE((home / ".local/bin/run-me").stat().st_mode) == 0o755
-    assert stat.S_IMODE((home / ".local/bin/lib").stat().st_mode) == 0o644
-    assert not old.exists()
+    assert stat.S_IMODE((home / ".local/bin/run-me").stat().st_mode) == 0o755, (
+        "an executable should have mode 0755"
+    )
+    assert stat.S_IMODE((home / ".local/bin/lib").stat().st_mode) == 0o644, (
+        "a library should have mode 0644"
+    )
+    assert not old.exists(), "an absent script remains"
 
 
 def test_a_missing_script_source_stops_before_any_write(tmp_path: Path) -> None:
@@ -186,7 +200,7 @@ def test_a_missing_script_source_stops_before_any_write(tmp_path: Path) -> None:
     with pytest.raises(manifest.ManifestError, match=r"ghost.*checkout"):
         run(document, home, tmp_path / "checkout")
 
-    assert not home.exists()
+    assert not home.exists(), "nothing should be written"
 
 
 @pytest.mark.parametrize("declared", [{}, {"agent_tools_subagent_scripts": []}])
@@ -194,7 +208,7 @@ def test_a_manifest_need_not_declare_scripts(declared: dict[str, object]) -> Non
     """A missing or empty list means there is nothing to install."""
     document = {"agent_tools_subagents": [], **declared}
 
-    assert manifest.parse_manifest(document).scripts == ()
+    assert manifest.parse_manifest(document).scripts == (), "expected no scripts"
 
 
 def test_a_null_scripts_list_is_refused() -> None:
@@ -226,7 +240,7 @@ def test_a_directory_at_a_script_path_stops_before_any_write(
     ):
         run(document, home, source)
 
-    assert directory.is_dir()
+    assert directory.is_dir(), "the directory was removed"
     assert not (home / ".claude").exists(), "nothing may be written first"
 
 
@@ -320,9 +334,11 @@ def test_the_repository_manifest_installs_on_a_clean_host(tmp_path: Path) -> Non
     for entry in loaded.agents:
         for relative in (".claude/agents", ".codex/agents", ".factory/droids"):
             assert list((tmp_path / relative).glob(f"{entry.name}.*")), entry.name
-        assert (tmp_path / f".gemini/config/agents/{entry.name}.md").is_file()
+        assert (tmp_path / f".gemini/config/agents/{entry.name}.md").is_file(), (
+            f"no Antigravity file for {entry.name}"
+        )
     again = install.plan_installation(loaded, path.parent / "scripts", tmp_path)
-    assert install.apply_plan(again) == []
+    assert install.apply_plan(again) == [], "a second run should change nothing"
 
 
 def test_the_sparse_checkout_includes_every_installer_module() -> None:
@@ -337,7 +353,9 @@ def test_the_sparse_checkout_includes_every_installer_module() -> None:
         REPO_ROOT / "scripts/install_sub_agents_cli.py",
     ]
 
-    assert {str(path.relative_to(REPO_ROOT)) for path in modules} <= listed
+    assert {str(path.relative_to(REPO_ROOT)) for path in modules} <= listed, (
+        "a module is missing from the sparse checkout"
+    )
 
 
 @pytest.mark.parametrize("state", ["present", "absent"])
@@ -355,8 +373,8 @@ def test_a_droid_file_that_links_to_another_is_refused(
     ):
         run({"agent_tools_subagents": [agent(state=state)]}, tmp_path)
 
-    assert (droids / "mine.md").read_text() == "mine\n"
-    assert (droids / "helper.md").is_symlink()
+    assert (droids / "mine.md").read_text() == "mine\n", "another droid changed"
+    assert (droids / "helper.md").is_symlink(), "the symlink was replaced"
     assert not (tmp_path / ".claude").exists(), "nothing may be written first"
 
 
@@ -381,9 +399,9 @@ def test_other_clis_replace_the_link_and_spare_its_target(
 
     run({"agent_tools_subagents": [agent(state=state)]}, tmp_path)
 
-    assert target.read_text() == "mine\n"
-    assert not link.is_symlink()
-    assert link.exists() is (state == "present")
+    assert target.read_text() == "mine\n", "the link target changed"
+    assert not link.is_symlink(), "the link remains"
+    assert link.exists() is (state == "present"), "wrong presence for the state"
 
 
 def test_a_linked_script_is_replaced_without_changing_its_target(
@@ -410,8 +428,10 @@ def test_a_linked_script_is_replaced_without_changing_its_target(
         source,
     )
 
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
-    assert not link.is_symlink()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600, (
+        "the rewritten target should be private"
+    )
+    assert not link.is_symlink(), "the script path is still a link"
 
 
 def test_codex_server_paths_follow_the_target_home(
@@ -426,7 +446,9 @@ def test_codex_server_paths_follow_the_target_home(
 
     definition = tomllib.loads((home / ".codex/agents/helper.toml").read_text())
     root = definition["mcp_servers"]["context_pack"]["env"]["CONTEXT_PACK_ROOT"]
-    assert root == str(home / ".local/state/context-pack")
+    assert root == str(home / ".local/state/context-pack"), (
+        "the path should be under the target home"
+    )
 
 
 @pytest.mark.parametrize("state", ["present", "absent"])
@@ -453,8 +475,8 @@ def test_a_link_to_a_directory_at_a_script_path(tmp_path: Path, state: str) -> N
     else:
         run(document, home, source)
 
-    assert link.is_symlink() is (state == "present")
-    assert target.is_dir()
+    assert link.is_symlink() is (state == "present"), "wrong link for the state"
+    assert target.is_dir(), "the directory was removed"
 
 
 def _checkout(root: Path) -> Path:
@@ -500,7 +522,9 @@ def test_a_script_source_linked_within_a_linked_checkout_is_installed(
 
     run(_SCRIPT_ONLY, tmp_path / "home", tmp_path / "checkout/agents/scripts")
 
-    assert (tmp_path / "home/.local/bin/tool").read_text() == "new\n"
+    assert (tmp_path / "home/.local/bin/tool").read_text() == "new\n", (
+        "the script was not updated"
+    )
 
 
 def test_a_manifest_outside_agents_confines_scripts_to_its_directory(
@@ -537,12 +561,14 @@ def test_a_linked_agent_file_is_replaced_even_when_it_matches(
     link.symlink_to(target)
     before = (target.read_bytes(), target.stat().st_mtime_ns)
 
-    assert run(document, home) == [link]
+    assert run(document, home) == [link], "only the link should be replaced"
 
-    assert not link.is_symlink()
-    assert link.read_bytes() == before[0]
-    assert (target.read_bytes(), target.stat().st_mtime_ns) == before
-    assert run(document, home) == []
+    assert not link.is_symlink(), "the path is still a link"
+    assert link.read_bytes() == before[0], "the content changed"
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == before, (
+        "the link target was touched"
+    )
+    assert run(document, home) == [], "a second run should change nothing"
 
 
 def test_a_linked_codex_config_is_edited_through_the_link(tmp_path: Path) -> None:
@@ -556,11 +582,13 @@ def test_a_linked_codex_config_is_edited_through_the_link(tmp_path: Path) -> Non
 
     run({"agent_tools_subagents": [agent()]}, home)
 
-    assert link.is_symlink()
+    assert link.is_symlink(), "the config link was replaced"
     config = tomllib.loads(target.read_text())
-    assert config["model"] == "mine"
-    assert "helper" in config["agents"]
-    assert run({"agent_tools_subagents": [agent()]}, home) == []
+    assert config["model"] == "mine", "the user's setting changed"
+    assert "helper" in config["agents"], "the agent was not registered"
+    assert run({"agent_tools_subagents": [agent()]}, home) == [], (
+        "a second run should change nothing"
+    )
 
 
 @pytest.mark.parametrize(
@@ -575,5 +603,103 @@ def test_characters_that_json_leaves_raw_are_escaped(
     run({"agent_tools_subagents": [agent(description=text)]}, tmp_path)
 
     definition = tomllib.loads((tmp_path / ".codex/agents/helper.toml").read_text())
-    assert definition["description"] == text
-    assert front_matter(tmp_path / ".claude/agents/helper.md")["description"] == text
+    assert definition["description"] == text, "the Codex description changed"
+    assert front_matter(tmp_path / ".claude/agents/helper.md")["description"] == text, (
+        "the Claude description changed"
+    )
+
+
+@pytest.mark.parametrize("state", ["present", "absent"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "max_threads",
+        "max_depth",
+        "enabled",
+        "interrupt_message",
+        "job_max_runtime_seconds",
+        "max_concurrent_threads_per_session",
+        "default_subagent_model",
+        "default_subagent_reasoning_effort",
+    ],
+)
+def test_a_codex_agent_may_not_take_the_name_of_a_setting(
+    name: str, state: str
+) -> None:
+    """Its registry table would overwrite or delete the user's ``[agents]`` key."""
+    providers = {"codex": {"enabled": True}}
+    for fields in ({"name": name}, {"name": "ok", "slug": name}):
+        entry = agent(**fields, state=state, providers=providers)
+
+        with pytest.raises(manifest.ManifestError, match="Codex setting"):
+            manifest.parse_manifest({"agent_tools_subagents": [entry]})
+
+
+def test_a_setting_name_is_free_where_codex_is_not_used() -> None:
+    """Only Codex has the ``[agents]`` table."""
+    entry = agent("max_depth", providers={})
+
+    assert manifest.parse_manifest({"agent_tools_subagents": [entry]}).agents, (
+        "the entry should be accepted"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "agent_tools_subagents: []\nagent_tools_subagents: []\n",
+        "agent_tools_subagents:\n  - name: a\n    name: b\n",
+    ],
+    ids=["top-level", "nested"],
+)
+def test_a_repeated_key_is_refused(tmp_path: Path, text: str) -> None:
+    """YAML would silently keep the last one."""
+    path = tmp_path / "subagents.yml"
+    path.write_text(text)
+
+    with pytest.raises(manifest.ManifestError, match="repeated key"):
+        manifest.load_manifest(path)
+
+
+def test_a_merge_key_may_be_overridden(tmp_path: Path) -> None:
+    """Overriding what a merge brings in is ordinary YAML."""
+    path = tmp_path / "subagents.yml"
+    path.write_text(
+        "base: &base {name: base, description: d, instructions: i}\n"
+        "mid: &mid\n  <<: *base\n  name: mid\n"
+        "agent_tools_subagents:\n  - <<: *mid\n    name: top\n  - *mid\n"
+    )
+
+    names = [entry.name for entry in manifest.load_manifest(path).agents]
+
+    assert names == ["top", "mid"], "explicit keys override merged ones"
+
+
+def test_front_matter_keys_and_containers_read_back(tmp_path: Path) -> None:
+    """Keys are quoted only when needed, and containers keep their shape."""
+    extra = {
+        "custom: label": "kept",
+        "2024-13-45": "kept",
+        "nested": {"a #b": [1, {"- c": 1}], "d:": {}, "e: f": []},
+        "true": {"null": []},
+        "plain-key": 1,
+    }
+    providers = {"claude": {"enabled": True, "extra_frontmatter": extra}}
+
+    run({"agent_tools_subagents": [agent(providers=providers)]}, tmp_path)
+
+    path = tmp_path / ".claude/agents/helper.md"
+    front = front_matter(path)
+    assert {key: front[key] for key in extra} == extra, "values changed shape"
+    assert "\nplain-key: 1\n" in path.read_text(), "ordinary keys stay bare"
+
+
+def test_nested_mappings_in_rows_are_rendered(tmp_path: Path) -> None:
+    """A table inside an array of tables is valid TOML."""
+    rows = [{"name": "a", "settings": {"enabled": True, "more": [{"x": 1}]}}]
+    providers = {"codex": {"enabled": True, "extra": {"custom": rows}}}
+
+    run({"agent_tools_subagents": [agent(providers=providers)]}, tmp_path)
+
+    definition = tomllib.loads((tmp_path / ".codex/agents/helper.toml").read_text())
+    assert definition["custom"] == rows, "the rows should read back"

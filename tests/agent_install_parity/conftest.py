@@ -20,6 +20,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+# E402: the import can only follow the insertion of scripts/ into sys.path.
 import df12_ansible_checkout  # noqa: E402
 
 _ROLE = "ansible/ansible_collections/df12/workstation/roles/agent_tools/tasks"

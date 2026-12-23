@@ -25,6 +25,21 @@ _CODEX_MCP_SERVERS = ("context_pack",)
 _AGY_KEYS = frozenset({"enabled", "model"})
 _AGY_MODELS = ("inherit", "flash", "pro")
 _STATES = ("present", "absent")
+# Scalar settings Codex reads in ``[agents]``, current and earlier names. An
+# agent registered under one would overwrite or delete the user's setting.
+_CODEX_SETTINGS = frozenset(
+    {
+        "default_subagent_model",
+        "default_subagent_reasoning_effort",
+        "enabled",
+        "interrupt_message",
+        "job_max_runtime_seconds",
+        "max_concurrent_threads_per_session",
+        "max_depth",
+        "max_threads",
+    }
+)
+_MERGE_TAG = "tag:yaml.org,2002:merge"
 # Ansible's ``bool`` filter treats these as true and everything else as false.
 _TRUE_WORDS = frozenset({"y", "yes", "on", "1", "true", "t", "1.0"})
 
@@ -194,6 +209,10 @@ def _check_codex(agent: Agent, block: cabc.Mapping[str, object], subject: str) -
         "/" not in slug and slug not in (".", ".."),
         f"{subject}: slug must be a file name, got {slug!r}",
     )
+    _require(
+        slug not in _CODEX_SETTINGS,
+        f"{subject}: {slug!r} is a Codex setting in [agents]; choose another slug",
+    )
     _check_user_scope(block, subject)
     if agent.state != "present":
         return
@@ -335,6 +354,28 @@ def parse_manifest(document: object) -> Manifest:
     return Manifest(agents=agents, scripts=scripts)
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Refuse a mapping that writes one key twice.
+
+    The check runs as each mapping is composed, before merge keys are
+    expanded, so overriding a merged value stays ordinary YAML.
+    """
+
+    def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
+        """Compose a mapping and compare the keys written in it."""
+        node = super().compose_mapping_node(anchor)
+        seen: set[tuple[str, str]] = set()
+        for key, _ in node.value:
+            if not isinstance(key, yaml.ScalarNode) or key.tag == _MERGE_TAG:
+                continue
+            if (key.tag, key.value) in seen:
+                raise yaml.composer.ComposerError(
+                    None, None, f"repeated key {key.value!r}", key.start_mark
+                )
+            seen.add((key.tag, key.value))
+        return node
+
+
 def load_manifest(path: Path) -> Manifest:
     """Read and validate the manifest at ``path``.
 
@@ -344,7 +385,10 @@ def load_manifest(path: Path) -> Manifest:
         If the file cannot be read or parsed, or its content is invalid.
     """
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        # A SafeLoader subclass: it constructs no arbitrary objects.
+        document = yaml.load(  # noqa: S506
+            path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader
+        )
     except (OSError, yaml.YAMLError) as error:
         msg = f"cannot read the manifest {path}: {error}"
         raise ManifestError(msg) from error

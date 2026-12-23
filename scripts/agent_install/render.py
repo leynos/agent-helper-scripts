@@ -12,6 +12,8 @@ import json
 from pathlib import Path
 import re
 
+import yaml
+
 from .manifest import Agent
 
 _BARE_TOML_KEY = re.compile(r"[A-Za-z0-9_-]+")
@@ -61,11 +63,25 @@ def _yaml_scalar(value: object) -> str:
             return _quoted(str(value), _YAML_UNSAFE)
 
 
+def _yaml_key(key: object) -> str:
+    """Write a string key bare where YAML reads it back, else quoted."""
+    if not isinstance(key, str):
+        return str(key)
+    if not _YAML_UNSAFE.search(key):
+        try:
+            if yaml.safe_load(f"{key}: 0") == {key: 0}:
+                return key
+        except (yaml.YAMLError, ValueError):  # ValueError: impossible date
+            pass
+    return _quoted(key, _YAML_UNSAFE)
+
+
 def _yaml_dump(mapping: cabc.Mapping[str, object], indent: int = 0) -> str:
     """Render a block-style YAML mapping."""
     lines: list[str] = []
     pad = " " * indent
-    for key, value in mapping.items():
+    for raw, value in mapping.items():
+        key = _yaml_key(raw)
         match value:
             case dict() if not value:
                 lines.append(f"{pad}{key}: {{}}")
@@ -157,8 +173,11 @@ def _toml_key(key: str) -> str:
 
 
 def _toml_value(value: object) -> str:
-    """Render a TOML scalar or inline array."""
+    """Render a TOML scalar, inline array or inline table."""
     match value:
+        case dict():
+            pairs = ", ".join(_toml_pairs(value.items()))
+            return f"{{ {pairs} }}" if pairs else "{}"
         case bool():
             return "true" if value else "false"
         case int():

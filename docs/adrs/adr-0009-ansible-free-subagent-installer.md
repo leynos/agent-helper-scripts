@@ -50,10 +50,13 @@ subagent.
 - Like the playbook role, it refuses a script source that resolves outside its
   checkout, and a script path that a write would redirect. The pinned role
   predates the scripts step, so the parity gate does not compare the two yet.
-- The installer is stricter than the playbook in three ways: it rejects a value
+- The installer is stricter than the playbook in five ways: it rejects a value
   of the wrong type that Ansible would coerce, it validates the whole manifest
-  before writing anything, and it refuses a Factory Droid file that is a
-  symlink, where the playbook writes through the link.
+  before writing anything, it refuses a Factory Droid file that is a symlink,
+  where the playbook writes through the link, it refuses a key written twice in
+  one mapping, where Ansible warns and keeps the last, and it refuses a Codex
+  agent registered under the name of an `[agents]` setting, which the playbook
+  would write over that setting.
 - It refuses a Codex `config.toml` that is not valid TOML. Earlier releases
   could produce one, by appending a second `[features]` table; the installer
   removes that block before parsing, but only if the block is unedited.
