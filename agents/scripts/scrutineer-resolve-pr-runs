@@ -34,15 +34,18 @@ Required:
   --pr NUMBER                  pull request number
   --bundle-dir DIR             existing evidence directory to write into
   --state-dir DIR              assignment bundle root holding the shared status-check.* state
+Optional:
+  --reconcile-timeout SECONDS  bound on each read (default 30)
   --help                       show this help
 
 Writes:
   BUNDLE/pr.json, pr-view.stderr, pr-checks.tsv, pr-checks.stderr,
-  candidate-runs.txt, non-actions-checks.txt; or resolution.deferred while a
-  backoff or block is active; STATE/status-check.* on a rate limit
+  candidate-runs.txt, non-actions-checks.txt; resolution.failed, and no run
+  list, when a read times out; or resolution.deferred while a backoff or block
+  is active; STATE/status-check.* on a rate limit
 
 Prints:
-  resolution=deferred or resolution=done
+  resolution=done, deferred, or incomplete when a read timed out
 
 Exit status:
   0    the step ran and recorded its outcome; read stdout and the files
@@ -53,10 +56,10 @@ Exit status:
 USAGE
 }
 
-scrutineer_parse_options "repo pr bundle-dir state-dir" "$@"
+scrutineer_parse_options "repo pr bundle-dir state-dir reconcile-timeout" "$@"
 scrutineer_require_options --repo "$repo" --pr "$pr_number" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir"
-scrutineer_require_commands gh
+scrutineer_require_commands gh timeout
 scrutineer_trap_children
 
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
@@ -67,30 +70,41 @@ if status_gate_active; then
   printf 'resolution deferred: backoff or block\n' \
     > "$bundle_dir/resolution.deferred"
 else
-  pr_status=0
-  gh pr view "$pr_number" --repo "$repo" \
+  rm -f "$bundle_dir/resolution.failed"
+  read_seconds=${reconcile_timeout_seconds:-30}
+  read_status=0
+  scrutineer_bounded "$read_seconds" gh pr view "$pr_number" --repo "$repo" \
     --json number,headRefOid,baseRefName \
     > "$bundle_dir/pr.json" 2> "$bundle_dir/pr-view.stderr" \
-    || pr_status=$?
+    || read_status=$?
   if grep -qiE 'rate limit|HTTP 429' \
     "$bundle_dir/pr-view.stderr" 2>/dev/null; then
     record_rate_limit "$bundle_dir/pr-view.stderr" graphql
-    checks_status=125
     : > "$bundle_dir/pr-checks.tsv"
-  else
-    checks_status=0
-    gh pr checks "$pr_number" --repo "$repo" \
+  elif [ "$read_status" -ne 124 ]; then
+    read_status=0
+    scrutineer_bounded "$read_seconds" gh pr checks "$pr_number" \
+      --repo "$repo" \
       > "$bundle_dir/pr-checks.tsv" 2> "$bundle_dir/pr-checks.stderr" \
-      || checks_status=$?
+      || read_status=$?
     if grep -qiE 'rate limit|HTTP 429' \
       "$bundle_dir/pr-checks.stderr" 2>/dev/null; then
       record_rate_limit "$bundle_dir/pr-checks.stderr" graphql
     fi
   fi
-  grep -oE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
-    | grep -oE '[0-9]+$' | sort -un \
-    > "$bundle_dir/candidate-runs.txt" || true
-  grep -vE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
-    | cut -f1 > "$bundle_dir/non-actions-checks.txt" || true
+  if [ "$read_status" -eq 124 ]; then
+    # A read cut short says nothing about which runs exist.
+    resolution=incomplete
+    printf 'resolution read failed: exit=124\n' \
+      > "$bundle_dir/resolution.failed"
+    rm -f "$bundle_dir/candidate-runs.txt" \
+      "$bundle_dir/non-actions-checks.txt"
+  else
+    grep -oE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
+      | grep -oE '[0-9]+$' | sort -un \
+      > "$bundle_dir/candidate-runs.txt" || true
+    grep -vE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
+      | cut -f1 > "$bundle_dir/non-actions-checks.txt" || true
+  fi
 fi
 printf 'resolution=%s\n' "$resolution"

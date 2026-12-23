@@ -47,13 +47,15 @@ _WAIT_OPTIONAL = ("allowance", "checkpoint", "reconcile-timeout", "expected-chec
 SCRIPT_OPTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "scrutineer-stream-wait": (_WAIT_REQUIRED, _WAIT_OPTIONAL),
     "scrutineer-status-wait": (_WAIT_REQUIRED, _WAIT_OPTIONAL),
-    "scrutineer-resolve-pr-runs": (("repo", "pr", "bundle-dir", "state-dir"), ()),
+    "scrutineer-resolve-pr-runs": (
+        ("repo", "pr", "bundle-dir", "state-dir"), ("reconcile-timeout",),
+    ),
     "scrutineer-resolve-commit-runs": (
-        ("repo", "expected-sha", "bundle-dir", "state-dir"), (),
+        ("repo", "expected-sha", "bundle-dir", "state-dir"), ("reconcile-timeout",),
     ),
     "scrutineer-verify-run": (
         ("repo", "run-id", "expected-sha", "bundle-dir", "state-dir"),
-        ("pr", "expected-base"),
+        ("pr", "expected-base", "reconcile-timeout"),
     ),
     "scrutineer-watch-run": (
         ("repo", "run-id", "bundle-dir", "state-dir", "deadline"),

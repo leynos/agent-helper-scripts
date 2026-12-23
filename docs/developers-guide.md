@@ -1482,8 +1482,8 @@ Three test suites consume the helper:
 
 The Scrutineer procedure tests additionally require `bash`, `timeout`, `jq`,
 `tee`, and `mkfifo`, the tools named by `MISSING_PREREQUISITES` in
-`tests/scrutineer_harness.py`; the affected modules skip at collection
-when one is missing. The behavioural modules are
+`tests/scrutineer_harness.py`; the affected modules skip at collection when one
+is missing. The behavioural modules are
 `tests/test_scrutineer_stream_observer.py`,
 `tests/test_scrutineer_fallback_status.py`,
 `tests/test_scrutineer_actions_procedures.py`, and
@@ -1502,8 +1502,8 @@ concern:
   groups.
 - `scrutineer_gh_double.py`: the strict `gh` double. It validates the
   repository, PR number, run ID, attempt, and commit before returning canned
-  output, records every invocation, and appends a violation rather than silently
-  answering a misaddressed call.
+  output, records every invocation, and appends a violation rather than
+  silently answering a misaddressed call.
 - `scrutineer_script_steps.py`: the lines that run the shipped scripts.
 - `scrutineer_harness.py`: prerequisites, the isolated child environment, the
   guard against a real `gh`, `preamble()` and `run_script()`.
@@ -1570,6 +1570,10 @@ result. The procedures are Bash scripts under `agents/scripts`, declared under
 | `scrutineer-vk-watch`            | executable | Pull-request CI wait through `vk`               |
 
 Rules for changing them:
+
+- A `gh` call that can hang runs through `scrutineer_bounded`, which keeps the
+  script able to act on a signal. A timeout or a failed read is incomplete
+  evidence, never a verdict or an empty result.
 
 - A script finds its libraries beside itself through `BASH_SOURCE`, so it runs
   from the checkout and from `~/.local/bin` alike.
@@ -1701,9 +1705,9 @@ in
 the scrutineer definition, the `pr-babysitting` skill and the
 `comenq-coderabbit` skill refer to it, and `tests/test_vk_watch_ci_wait.py`
 pins that division. `vk watch` pins the head (`--expect-head`) but not the
-base, so after a pass the `scrutineer-vk-watch` script reads the live head and base once with
-`gh pr view` and reports `superseded` if either differs from the assignment,
-as the Event Streams path does; an unreadable identity reports
+base, so after a pass the `scrutineer-vk-watch` script reads the live head and
+base once with `gh pr view` and reports `superseded` if either differs from the
+assignment, as the Event Streams path does; an unreadable identity reports
 `pass-incomplete`. Exit 0 is a verdict unless `evidence_complete` is false or,
 when present, `requirements_complete` is false (it appears only with
 `--required`). On exit 5 with `no_required_checks`, the watch is rerun once
@@ -1923,7 +1927,8 @@ installed copies, signal handling, review-thread paging, and the agreement
 between the manifest, the instructions and the shipped files.
 `tests/test_vk_watch_procedure.py` runs `scrutineer-vk-watch` against a stub
 `vk`, `gh` and `date`, and covers every exit code, the rerun, the deadline
-arithmetic, the evidence numbering and the live head and base check. `tests/test_subagent_definitions.py` pins the Scrutineer models and
+arithmetic, the evidence numbering and the live head and base check.
+`tests/test_subagent_definitions.py` pins the Scrutineer models and
 load-bearing instruction requirements, including foreground-only monitoring and
 the PR review workflow; update those contract assertions when the authoritative
 manifest changes.

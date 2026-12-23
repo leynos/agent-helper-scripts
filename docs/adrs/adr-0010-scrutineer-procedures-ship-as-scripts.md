@@ -8,9 +8,9 @@ manifest and installed beside the agent. **Date:** 2026-12-23
 The `scrutineer` entry in `agents/subagents.yml` embedded its GitHub Actions
 monitoring as ten shell blocks, about 2,000 lines. A small model loaded all of
 it at every start, including starts that only ran local gates, and had to
-reproduce it by hand. A copying mistake could change the evidence. The `vk watch`
-wait was a further block of about 100 lines in the `pr-babysitting` operations
-reference, copied by hand in the same way.
+reproduce it by hand. A copying mistake could change the evidence. The
+`vk watch` wait was a further block of about 100 lines in the `pr-babysitting`
+operations reference, copied by hand in the same way.
 
 ## Decision
 

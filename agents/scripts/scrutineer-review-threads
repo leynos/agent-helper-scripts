@@ -203,7 +203,15 @@ unresolved="$call_dir/unresolved.jsonl"
 : > "$unresolved"
 index=0
 while IFS= read -r thread; do
-  [ "$(jq -r '.isResolved' <<<"$thread")" = false ] || continue
+  # Only a boolean says whether a thread is resolved.
+  resolved=$(jq -r \
+    '.isResolved | if type == "boolean" then tostring else "unknown" end' \
+    <<<"$thread" 2>/dev/null) || resolved=unknown
+  case $resolved in
+    true) continue ;;
+    false) ;;
+    *) finish 5 incomplete unknown ;;
+  esac
   thread_id=$(jq -r '.id' <<<"$thread")
   thread_file="$call_dir/thread-$index.jsonl"
   jq -c '.comments.nodes[]' <<<"$thread" > "$thread_file"

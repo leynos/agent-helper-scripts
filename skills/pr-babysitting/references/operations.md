@@ -85,9 +85,9 @@ reads the live head and base once after a pass and reports `superseded` if
 either differs from `head_sha` or `base_sha` (an unreadable identity reports
 `pass-incomplete`). It ends by printing `vk_outcome`, `vk_status` and `vk_run`,
 the number in the last invocation's file names (`vk_status` is `none` when no
-watch ran). Running it again continues the numbering after the highest number in
-any earlier file, so a restart keeps the earlier evidence. It needs `jq`, and
-it stops and joins `vk watch` when a signal stops it.
+watch ran). Running it again continues the numbering after the highest number
+in any earlier file, so a restart keeps the earlier evidence. It needs `jq`,
+and it stops and joins `vk watch` when a signal stops it.
 
 ```bash
 "$HOME/.local/bin/scrutineer-vk-watch" --pr-url "$pr_url" \
@@ -98,26 +98,26 @@ it stops and joins `vk watch` when a signal stops it.
 The script exits 0 whenever it reported an outcome, whatever that outcome is;
 read `vk_outcome`, not the exit status. It exits 2 on a usage error, which
 includes a missing or malformed `--deadline` or `--expected-base`: the message
-names the option, no watch ran, so correct it once. It exits 3 when a command it
-needs is missing; use the fallbacks and record the code.
+names the option, no watch ran, so correct it once. It exits 3 when a command
+it needs is missing; use the fallbacks and record the code.
 
 Act on `vk_outcome` as the exit-code list below states: `pass` is a verdict to
 accept; `pass-incomplete` means read the live check set; `failed` is a verdict
 whose failure logs are captured; `fallback` means use the Event Streams or
 bounded polling paths, which stay with the agent; `usage` means correct the
 invocation once; `superseded`, `timeout`, `interrupted` and `unexpected` are
-reported. `no-budget` means no time was left to start the watch or its rerun, so
-the CI evidence is incomplete: report it as such and start no watch. A
+reported. `no-budget` means no time was left to start the watch or its rerun,
+so the CI evidence is incomplete: report it as such and start no watch. A
 `superseded` that follows exit 0 (`vk_status=0`) is the live head or base
-check: the pass belongs to an earlier candidate, so reassess the new one. Only a
-timeout may be followed by a new watch, as described below.
+check: the pass belongs to an earlier candidate, so reassess the new one. Only
+a timeout may be followed by a new watch, as described below.
 
 Pass the deadline of the assignment's observation budget as `vk_deadline`: the
 script sets `--timeout` from the time left, never above 24 hours, so never wrap
 it in a shorter `timeout`. Run it as one foreground call that stays open until
 the command exits, or as a background task when the runtime reports the task's
-completion; an agent restricted to foreground work, such as the scrutineer, uses
-the first. A runtime that can do neither for that long passes an earlier
+completion; an agent restricted to foreground work, such as the scrutineer,
+uses the first. A runtime that can do neither for that long passes an earlier
 `vk_deadline` and runs the script again after exit 8 while budget remains; the
 new run takes the next evidence number. Stop a watch only through the task or
 process ID started for this wait; never kill by pattern.

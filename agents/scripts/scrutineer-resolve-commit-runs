@@ -31,6 +31,8 @@ Required:
   --expected-sha SHA           commit the assignment names
   --bundle-dir DIR             existing evidence directory to write into
   --state-dir DIR              assignment bundle root holding the shared status-check.* state
+Optional:
+  --reconcile-timeout SECONDS  bound on each read (default 30)
   --help                       show this help
 
 Writes:
@@ -39,7 +41,7 @@ Writes:
   resolution.deferred while a backoff or block is active
 
 Prints:
-  resolution=deferred or resolution=done
+  resolution=done, deferred, or incomplete when a read timed out
 
 Exit status:
   0    the step ran and recorded its outcome; read stdout and the files
@@ -50,10 +52,10 @@ Exit status:
 USAGE
 }
 
-scrutineer_parse_options "repo expected-sha bundle-dir state-dir" "$@"
+scrutineer_parse_options "repo expected-sha bundle-dir state-dir reconcile-timeout" "$@"
 scrutineer_require_options --repo "$repo" --expected-sha "$expected_sha" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir"
-scrutineer_require_commands gh jq
+scrutineer_require_commands gh jq timeout
 scrutineer_trap_children
 
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
@@ -65,13 +67,18 @@ if status_gate_active; then
     > "$bundle_dir/resolution.deferred"
 else
   list_status=0
-  gh run list --repo "$repo" --commit "$expected_sha" --limit 100 \
+  scrutineer_bounded "${reconcile_timeout_seconds:-30}" \
+    gh run list --repo "$repo" --commit "$expected_sha" --limit 100 \
     --json databaseId,workflowName,event,headSha,status,conclusion \
     > "$bundle_dir/run-list.json" 2> "$bundle_dir/run-list.stderr" \
     || list_status=$?
   if [ "$list_status" -ne 0 ]; then
     printf 'run list failed: exit=%s\n' "$list_status" \
       > "$bundle_dir/run-list.failed"
+    if [ "$list_status" -eq 124 ]; then
+      resolution=incomplete
+      rm -f "$bundle_dir/candidate-runs.txt"
+    fi
     if grep -qiE 'rate limit|HTTP 429' \
       "$bundle_dir/run-list.stderr" 2>/dev/null; then
       record_rate_limit "$bundle_dir/run-list.stderr"

@@ -1066,13 +1066,16 @@ agent_tools_subagents:
         runs for a pull request with
         `scrutineer-resolve-pr-runs --repo "$repo" --pr "$pr_number" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir"`.
         It writes run IDs to `candidate-runs.txt` and the other check names to
-        `non-actions-checks.txt`, and prints `resolution=done` or
-        `resolution=deferred`.
+        `non-actions-checks.txt`, and prints `resolution=done`,
+        `resolution=deferred` or `resolution=incomplete`. `incomplete` means a
+        read timed out: the runs and checks are unknown, so never read it as a
+        pull request without runs.
       - For an explicit commit, resolve by that commit instead, which stays
         authoritative for commit-scoped assignments:
         `scrutineer-resolve-commit-runs --repo "$repo" --expected-sha "$expected_sha" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir"`.
         It writes `candidate-runs.txt`; `candidates.missing` or `run-list.failed`
-        means the runs are unobserved. An empty run list is not success: report
+        means the runs are unobserved, and a timed-out listing also prints
+        `resolution=incomplete`. An empty run list is not success: report
         missing or not-yet-created runs at the deadline.
       - When a pull request has no candidate run, every check is a status: run
         `scrutineer-status-wait` with the same options as `scrutineer-stream-wait`.
@@ -1095,7 +1098,8 @@ agent_tools_subagents:
         into the base, so record the association rather than claiming the run
         built the head commit itself. Reject `sha-mismatch`, `base-mismatch` and
         `base-unverified` with the recorded reason; `deferred` is incomplete
-        evidence. Never substitute the latest run on a branch for the assigned
+        evidence, and so is `run-unread`: the run could not be read, so it is
+        neither verified nor rejected. Never substitute the latest run on a branch for the assigned
         candidate, and keep post-merge integration evidence separate from PR-head
         evidence. Take the attempt number from `candidate.json`.
       - Then, for each verified run, run these four scripts in this order, each with
@@ -1114,7 +1118,9 @@ agent_tools_subagents:
         4. `scrutineer-failed-log --attempt "$attempt"`, on every watcher outcome,
            success or not: the script itself decides from `run.json`. Never gate it
            on watcher success. It writes `failed.log`, `failed-log.omitted` or
-           `failed-log.deferred` and prints `logs_status`.
+           `failed-log.deferred` and prints `logs_status`. A download that
+           reaches `--log-timeout` (default 300) or the call deadline adds
+           `failed-log.incomplete`: the log is partial.
       - `timeout` exits `124` when it stops the watcher, which `watch_status`
         reports. Treat that as an observation outcome, not as a workflow failure.
         When `watch_seconds` was the remaining assignment budget,

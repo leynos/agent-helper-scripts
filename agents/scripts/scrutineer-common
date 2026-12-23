@@ -33,6 +33,7 @@ scrutineer_parse_options() {
   bundle_dir="" assignment_bundle_dir="" status_state_dir=""
   deadline_epoch="" execution_allowance_seconds=""
   status_checkpoint_seconds="" reconcile_timeout_seconds=""
+  log_timeout_seconds=""
   expected_checks_file="" watch_call="" call_deadline="" active_deadline=""
   while [ "$#" -gt 0 ]; do
     option=$1
@@ -99,6 +100,10 @@ scrutineer_set_option() {
     --reconcile-timeout)
       scrutineer_number "$option" "$value"
       reconcile_timeout_seconds=$value
+      ;;
+    --log-timeout)
+      scrutineer_number "$option" "$value"
+      log_timeout_seconds=$value
       ;;
     --expected-checks) expected_checks_file=$value ;;
     *) scrutineer_usage_error "unknown option: $option" ;;
@@ -186,6 +191,22 @@ scrutineer_trap_children() {
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+}
+
+# Run a command under `timeout`, in the background so that a signal is not held
+# until it ends. Status 124 means the bound was reached.
+# Usage: scrutineer_bounded SECONDS command...
+scrutineer_bounded() {
+  local seconds=$1 child status=0
+  shift
+  # `timeout 0` would remove the bound.
+  if [ "$seconds" -lt 1 ]; then seconds=1; fi
+  timeout "${seconds}s" "$@" &
+  child=$!
+  scrutineer_track "$child"
+  wait "$child" || status=$?
+  scrutineer_forget "$child"
+  return "$status"
 }
 
 # `sleep` that a signal can interrupt: bash defers a trap until a foreground

@@ -40,17 +40,19 @@ Required:
 Optional:
   --pr NUMBER                  pull request number
   --expected-base SHA          PR base commit the assignment names
+  --reconcile-timeout SECONDS  bound on each read (default 30)
   --help                       show this help
 
 Writes:
   BUNDLE/candidate.json, candidate.stderr, candidate-identity.txt;
-  verification.incomplete when the base cannot be established;
+  verification.incomplete when the run or its base cannot be read;
   attempt.superseded on a moved base; verification.deferred while a backoff
   or block is active; STATE/status-check.* on a rate limit
 
 Prints:
   candidate_state=verified, pr-head-synthetic-merge, sha-mismatch,
-  base-mismatch, base-unverified or deferred
+  base-mismatch, base-unverified, run-unread or deferred; run-unread means
+  the run could not be read, which is incomplete evidence, not a rejection
 
 Exit status:
   0    the step ran and recorded its outcome; read stdout and the files
@@ -61,7 +63,7 @@ Exit status:
 USAGE
 }
 
-scrutineer_parse_options "repo run-id expected-sha bundle-dir state-dir pr expected-base" "$@"
+scrutineer_parse_options "repo run-id expected-sha bundle-dir state-dir pr expected-base reconcile-timeout" "$@"
 scrutineer_require_options --repo "$repo" --run-id "$run_id" \
   --expected-sha "$expected_sha" --bundle-dir "$bundle_dir" \
   --state-dir "$status_state_dir"
@@ -79,7 +81,8 @@ if status_gate_active; then
     > "$bundle_dir/verification.deferred"
 else
   verify_status=0
-  gh run view "$run_id" --repo "$repo" \
+  scrutineer_bounded "${reconcile_timeout_seconds:-30}" \
+    gh run view "$run_id" --repo "$repo" \
     --json databaseId,workflowName,event,headSha,status,conclusion,attempt,url \
     > "$bundle_dir/candidate.json" 2> "$bundle_dir/candidate.stderr" \
     || verify_status=$?
@@ -92,7 +95,11 @@ else
     "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
   observed_event=$(jq -r '.event // ""' \
     "$bundle_dir/candidate.json" 2>/dev/null) || observed_event=""
-  if [ "$observed_sha" != "$expected_sha" ]; then
+  if [ "$verify_status" -ne 0 ] || [ -z "$observed_sha" ]; then
+    candidate_state=run-unread
+    printf 'candidate read failed: exit=%s\n' "$verify_status" \
+      > "$bundle_dir/verification.incomplete"
+  elif [ "$observed_sha" != "$expected_sha" ]; then
     candidate_state=sha-mismatch
   elif [ "$observed_event" = "pull_request" ]; then
     candidate_state=pr-head-synthetic-merge

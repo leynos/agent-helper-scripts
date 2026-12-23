@@ -37,6 +37,8 @@ Required:
 Optional:
   --call-deadline EPOCH        bound of this call (default: recorded in the watch call)
   --watch-call DIR             watch-call-* directory (default: named by BUNDLE/watch-latest)
+  --log-timeout SECONDS        bound on the log download (default 300), cut to
+                               the time left to the call deadline, if any
   --help                       show this help
 
 Writes:
@@ -55,14 +57,15 @@ Exit status:
 USAGE
 }
 
-scrutineer_parse_options "repo run-id attempt bundle-dir state-dir call-deadline watch-call" "$@"
+scrutineer_parse_options "repo run-id attempt bundle-dir state-dir call-deadline watch-call log-timeout" "$@"
 scrutineer_require_options --repo "$repo" --run-id "$run_id" \
   --attempt "$attempt" --bundle-dir "$bundle_dir" \
   --state-dir "$status_state_dir"
-scrutineer_require_commands gh jq
+scrutineer_require_commands gh jq timeout
 scrutineer_trap_children
 scrutineer_load_watch_call
 logs_status=0
+rm -f "$bundle_dir/failed-log.incomplete"
 deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
 state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
 live_backoff=$(cat "$state_dir/status-check.backoff" 2>/dev/null || echo 0)
@@ -94,13 +97,23 @@ elif [ "$snapshot_failed" -eq 1 ]; then
   :
 elif [ "$run_status" = "completed" ] \
   && [ "$run_conclusion" != "success" ]; then
-  gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
+  log_seconds=${log_timeout_seconds:-300}
+  if [ -n "$call_deadline" ] \
+    && [ $(( call_deadline - $(now_epoch) )) -lt "$log_seconds" ]; then
+    log_seconds=$(( call_deadline - $(now_epoch) ))
+  fi
+  scrutineer_bounded "$log_seconds" \
+    gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
     --log-failed > "$bundle_dir/failed.log" \
     2> "$bundle_dir/failed-log.stderr" || logs_status=$?
   if [ "$logs_status" -ne 0 ] \
     && grep -qiE 'rate limit|HTTP 429' \
       "$bundle_dir/failed-log.stderr" 2>/dev/null; then
     record_rate_limit "$bundle_dir/failed-log.stderr"
+  fi
+  if [ "$logs_status" -eq 124 ]; then
+    printf 'failed-step log incomplete: exit=124\n' \
+      > "$bundle_dir/failed-log.incomplete"
   fi
 else
   printf 'no failed-step log: status=%s conclusion=%s\n' \
