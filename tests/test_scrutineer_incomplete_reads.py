@@ -89,6 +89,20 @@ def test_a_hung_candidate_read_is_bounded(tmp_path: Path) -> None:
     assert "exit=124" in _read(tmp_path, "verification.incomplete")
 
 
+def _assert_runs_unknown(
+    tmp_path: Path, completed: subprocess.CompletedProcess[str], recorded: str
+) -> None:
+    """Require an incomplete resolution that leaves no answer behind."""
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "resolution=incomplete\n"
+    assert recorded in _read(tmp_path, "resolution.failed")
+    bundle = tmp_path / "bundle"
+    for answer in (
+        "candidate-runs.txt", "non-actions-checks.txt", "candidates.missing"
+    ):
+        assert not (bundle / answer).exists(), answer
+
+
 @pytest.mark.parametrize(
     "body",
     [_HANG, 'case "$1 $2" in "pr view") echo "{}" ;; *) ' + _HANG + " ;; esac\n"],
@@ -103,11 +117,7 @@ def test_a_hung_pr_resolution_is_not_an_empty_run_list(
         tmp_path, "scrutineer-resolve-pr-runs", body, "--reconcile-timeout", "1"
     )
 
-    assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == "resolution=incomplete\n"
-    assert "exit=124" in _read(tmp_path, "resolution.failed")
-    assert not (tmp_path / "bundle" / "candidate-runs.txt").exists()
-    assert not (tmp_path / "bundle" / "non-actions-checks.txt").exists()
+    _assert_runs_unknown(tmp_path, completed, "exit=124")
 
 
 def test_a_hung_commit_resolution_is_not_an_empty_run_list(tmp_path: Path) -> None:
@@ -120,10 +130,8 @@ def test_a_hung_commit_resolution_is_not_an_empty_run_list(tmp_path: Path) -> No
         "1",
     )
 
-    assert completed.stdout == "resolution=incomplete\n", completed.stderr
+    _assert_runs_unknown(tmp_path, completed, "exit=124")
     assert "exit=124" in _read(tmp_path, "run-list.failed")
-    assert not (tmp_path / "bundle" / "candidate-runs.txt").exists()
-    assert not (tmp_path / "bundle" / "candidates.missing").exists()
 
 
 @pytest.mark.parametrize(
@@ -192,3 +200,116 @@ def test_a_thread_with_no_resolution_field_is_incomplete(tmp_path: Path) -> None
     completed, _ = _review_threads(tmp_path, {"first": _threads_page(thread, "")})
 
     assert completed.returncode == 5, completed.stdout + completed.stderr
+
+
+def _pr_reads(view: str, checks: str) -> str:
+    """Return a fake ``gh`` answering ``pr view`` and ``pr checks``."""
+    return f'case "$1 $2" in\n"pr view") {view} ;;\n"pr checks") {checks} ;;\nesac\n'
+
+
+_ROW = "printf 'ci\\tfail\\t1m\\thttps://github.com/o/r/actions/runs/7/job/1\\t\\n'"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _pr_reads("echo 'HTTP 502' >&2; exit 1", _ROW),
+        _pr_reads("echo 'HTTP 429: rate limit' >&2; exit 1", _ROW),
+        _pr_reads("echo '{}'", "echo 'HTTP 401' >&2; exit 1"),
+        _pr_reads("echo '{}'", "echo 'connection reset' >&2; exit 8"),
+        _pr_reads("echo '{}'", "echo 'run gh auth login' >&2; exit 4"),
+        _pr_reads("echo '{}'", "echo 'HTTP 429: rate limit' >&2; exit 1"),
+        _pr_reads("echo '{}'", "exit 0"),
+    ],
+    ids=(
+        "view-5xx",
+        "view-rate-limit",
+        "checks-auth",
+        "checks-network",
+        "checks-status-4",
+        "checks-rate-limit",
+        "checks-silent",
+    ),
+)
+def test_a_failed_pr_resolution_is_not_an_empty_run_list(
+    tmp_path: Path, body: str
+) -> None:
+    """A read that failed leaves the candidates unknown."""
+    (_bundle(tmp_path) / "candidate-runs.txt").write_text("1\n")
+    completed = _step(tmp_path, "scrutineer-resolve-pr-runs", body)
+
+    _assert_runs_unknown(tmp_path, completed, "exit=")
+
+
+@pytest.mark.parametrize(
+    ("checks", "runs"),
+    [
+        (f"{_ROW}; exit 1", "7\n"),
+        (f"{_ROW}; exit 8", "7\n"),
+        ("echo \"no checks reported on the 'x' branch\" >&2; exit 1", ""),
+    ],
+    ids=("failing", "pending", "none-reported"),
+)
+def test_a_nonzero_check_listing_that_answers_is_resolved(
+    tmp_path: Path, checks: str, runs: str
+) -> None:
+    """Failing, pending and absent checks are answers, not failed reads."""
+    completed = _step(
+        tmp_path,
+        "scrutineer-resolve-pr-runs",
+        _pr_reads("echo '{}'", checks),
+    )
+
+    assert completed.stdout == "resolution=done\n", completed.stderr
+    assert _read(tmp_path, "candidate-runs.txt") == runs
+    assert not (tmp_path / "bundle" / "resolution.failed").exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "echo 'HTTP 502' >&2; exit 1\n",
+        "echo 'HTTP 429: rate limit' >&2; exit 1\n",
+        "exit 0\n",
+        "echo 'not json'\n",
+    ],
+    ids=("5xx", "rate-limit", "silent", "not-json"),
+)
+def test_a_failed_commit_resolution_is_not_an_empty_run_list(
+    tmp_path: Path, body: str
+) -> None:
+    """A listing that was not read neither names runs nor says there are none."""
+    (_bundle(tmp_path) / "candidate-runs.txt").write_text("1\n")
+    completed = _step(tmp_path, "scrutineer-resolve-commit-runs", body)
+
+    _assert_runs_unknown(tmp_path, completed, "exit=")
+    assert "exit=" in _read(tmp_path, "run-list.failed")
+
+
+def test_an_empty_listing_that_was_read_is_an_answer(tmp_path: Path) -> None:
+    """An empty array says the commit has no runs."""
+    completed = _step(tmp_path, "scrutineer-resolve-commit-runs", "echo '[]'\n")
+
+    assert completed.stdout == "resolution=done\n", completed.stderr
+    assert (tmp_path / "bundle" / "candidates.missing").exists()
+
+
+def test_a_recheck_without_an_attempt_is_incomplete(tmp_path: Path) -> None:
+    """A reply that names no attempt cannot say the evidence is current."""
+    completed = _step(tmp_path, "scrutineer-recheck-attempt", "echo '{}'\n")
+
+    assert completed.returncode == 0, completed.stderr
+    assert "exit=0" in _read(tmp_path, "verification.incomplete")
+
+
+def test_a_failed_log_download_is_marked_incomplete(tmp_path: Path) -> None:
+    """An empty log from a failed download is not a log without failures."""
+    (_bundle(tmp_path) / "run.json").write_text(
+        '{"status":"completed","conclusion":"failure"}\n'
+    )
+    completed = _step(
+        tmp_path, "scrutineer-failed-log", "echo 'HTTP 502' >&2; exit 1\n"
+    )
+
+    assert completed.stdout == "logs_status=1\n", completed.stderr
+    assert "exit=1" in _read(tmp_path, "failed-log.incomplete")

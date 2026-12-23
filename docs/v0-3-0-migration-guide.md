@@ -761,8 +761,10 @@ made:
 - `scrutineer-verify-run` reports `run-unread`, not `sha-mismatch`, when the run
   cannot be read.
 - The run resolvers, the first verification read and the failed-log download
-  are bounded. A timeout is reported as `resolution=incomplete`, `run-unread` or
-  `failed-log.incomplete`.
+  are bounded. A read that fails or times out is reported as
+  `resolution=incomplete`, `run-unread` or `failed-log.incomplete`, not as an
+  empty answer. A recheck reply without an attempt number writes
+  `verification.incomplete`.
 - `scrutineer-review-threads` reports an incomplete collection when a thread
   does not say whether it is resolved.
 

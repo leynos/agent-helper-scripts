@@ -37,11 +37,11 @@ Optional:
 
 Writes:
   BUNDLE/run-list.json, run-list.stderr, candidate-runs.txt;
-  run-list.failed on a failed read; candidates.missing when no run exists;
+  run-list.failed and resolution.failed on a failed read; candidates.missing when no run exists;
   resolution.deferred while a backoff or block is active
 
 Prints:
-  resolution=done, deferred, or incomplete when a read timed out
+  resolution=done, deferred, or incomplete when the read failed
 
 Exit status:
   0    the step ran and recorded its outcome; read stdout and the files
@@ -66,29 +66,32 @@ if status_gate_active; then
   printf 'resolution deferred: backoff or block\n' \
     > "$bundle_dir/resolution.deferred"
 else
+  rm -f "$bundle_dir/run-list.failed" "$bundle_dir/resolution.failed"
   list_status=0
   scrutineer_bounded "${reconcile_timeout_seconds:-30}" \
     gh run list --repo "$repo" --commit "$expected_sha" --limit 100 \
     --json databaseId,workflowName,event,headSha,status,conclusion \
     > "$bundle_dir/run-list.json" 2> "$bundle_dir/run-list.stderr" \
     || list_status=$?
-  if [ "$list_status" -ne 0 ]; then
-    printf 'run list failed: exit=%s\n' "$list_status" \
-      > "$bundle_dir/run-list.failed"
-    if [ "$list_status" -eq 124 ]; then
-      resolution=incomplete
-      rm -f "$bundle_dir/candidate-runs.txt"
-    fi
-    if grep -qiE 'rate limit|HTTP 429' \
-      "$bundle_dir/run-list.stderr" 2>/dev/null; then
-      record_rate_limit "$bundle_dir/run-list.stderr"
-    fi
-  else
+  # An array is the only answer; anything else says nothing about the commit.
+  if [ "$list_status" -eq 0 ] \
+    && jq -es 'length == 1 and (.[0] | type == "array")' \
+      "$bundle_dir/run-list.json" >/dev/null 2>&1; then
     jq -r '.[].databaseId' "$bundle_dir/run-list.json" 2>/dev/null \
       | sort -un > "$bundle_dir/candidate-runs.txt" || true
     if [ ! -s "$bundle_dir/candidate-runs.txt" ]; then
       printf 'no runs found for %s\n' "$expected_sha" \
         > "$bundle_dir/candidates.missing"
+    fi
+  else
+    resolution=incomplete
+    printf 'run list failed: exit=%s\n' "$list_status" \
+      > "$bundle_dir/run-list.failed"
+    cp "$bundle_dir/run-list.failed" "$bundle_dir/resolution.failed"
+    rm -f "$bundle_dir/candidate-runs.txt"
+    if grep -qiE 'rate limit|HTTP 429' \
+      "$bundle_dir/run-list.stderr" 2>/dev/null; then
+      record_rate_limit "$bundle_dir/run-list.stderr"
     fi
   fi
 fi

@@ -41,11 +41,11 @@ Optional:
 Writes:
   BUNDLE/pr.json, pr-view.stderr, pr-checks.tsv, pr-checks.stderr,
   candidate-runs.txt, non-actions-checks.txt; resolution.failed, and no run
-  list, when a read times out; or resolution.deferred while a backoff or block
+  list, when a read fails; or resolution.deferred while a backoff or block
   is active; STATE/status-check.* on a rate limit
 
 Prints:
-  resolution=done, deferred, or incomplete when a read timed out
+  resolution=done, deferred, or incomplete when a read failed
 
 Exit status:
   0    the step ran and recorded its outcome; read stdout and the files
@@ -73,6 +73,7 @@ else
   rm -f "$bundle_dir/resolution.failed"
   read_seconds=${reconcile_timeout_seconds:-30}
   read_status=0
+  read_failed=0
   scrutineer_bounded "$read_seconds" gh pr view "$pr_number" --repo "$repo" \
     --json number,headRefOid,baseRefName \
     > "$bundle_dir/pr.json" 2> "$bundle_dir/pr-view.stderr" \
@@ -81,21 +82,37 @@ else
     "$bundle_dir/pr-view.stderr" 2>/dev/null; then
     record_rate_limit "$bundle_dir/pr-view.stderr" graphql
     : > "$bundle_dir/pr-checks.tsv"
-  elif [ "$read_status" -ne 124 ]; then
-    read_status=0
+    read_failed=1
+  elif [ "$read_status" -ne 0 ]; then
+    read_failed=1
+  else
     scrutineer_bounded "$read_seconds" gh pr checks "$pr_number" \
       --repo "$repo" \
       > "$bundle_dir/pr-checks.tsv" 2> "$bundle_dir/pr-checks.stderr" \
       || read_status=$?
+    # `gh pr checks` also exits 1 or 8 for failing or pending checks, so the
+    # output says whether it answered: rows, or that there are none.
     if grep -qiE 'rate limit|HTTP 429' \
       "$bundle_dir/pr-checks.stderr" 2>/dev/null; then
       record_rate_limit "$bundle_dir/pr-checks.stderr" graphql
+      read_failed=1
+    elif [ "$read_status" -eq 1 ] \
+      && grep -qi 'no checks reported' \
+        "$bundle_dir/pr-checks.stderr" 2>/dev/null; then
+      : > "$bundle_dir/pr-checks.tsv"
+    elif [ ! -s "$bundle_dir/pr-checks.tsv" ]; then
+      read_failed=1
+    else
+      case $read_status in
+        0 | 1 | 8) ;;
+        *) read_failed=1 ;;
+      esac
     fi
   fi
-  if [ "$read_status" -eq 124 ]; then
-    # A read cut short says nothing about which runs exist.
+  if [ "$read_failed" -eq 1 ]; then
+    # A read that failed says nothing about which runs exist.
     resolution=incomplete
-    printf 'resolution read failed: exit=124\n' \
+    printf 'resolution read failed: exit=%s\n' "$read_status" \
       > "$bundle_dir/resolution.failed"
     rm -f "$bundle_dir/candidate-runs.txt" \
       "$bundle_dir/non-actions-checks.txt"

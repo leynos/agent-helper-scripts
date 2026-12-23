@@ -151,6 +151,10 @@ else
     latest_attempt=$(jq -r '.attempt // ""' \
       "$bundle_dir/recheck.json" 2>/dev/null) || latest_attempt=""
   fi
+  if [ "$recheck_status" -eq 0 ] && [ -z "$latest_attempt" ]; then
+    printf 'recheck read incomplete: exit=0\n' \
+      > "$bundle_dir/verification.incomplete"
+  fi
 fi
 if [ -n "$latest_attempt" ] && [ "$latest_attempt" != "$attempt" ]; then
   printf 'superseded: latest attempt %s, evidence is attempt %s\n' \

@@ -111,8 +111,8 @@ elif [ "$run_status" = "completed" ] \
       "$bundle_dir/failed-log.stderr" 2>/dev/null; then
     record_rate_limit "$bundle_dir/failed-log.stderr"
   fi
-  if [ "$logs_status" -eq 124 ]; then
-    printf 'failed-step log incomplete: exit=124\n' \
+  if [ "$logs_status" -ne 0 ]; then
+    printf 'failed-step log incomplete: exit=%s\n' "$logs_status" \
       > "$bundle_dir/failed-log.incomplete"
   fi
 else
