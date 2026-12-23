@@ -65,6 +65,13 @@ VALID_OPTIONS: dict[str, list[str]] = {
     "scrutineer-status-wait": _WAIT,
     "scrutineer-stream-wait": _WAIT,
     "scrutineer-verify-run": [*_STATE, "--run-id", "7", "--expected-sha", "head1"],
+    "scrutineer-vk-watch": [
+        "--pr-url", "https://github.com/octo/example/pull/124",
+        "--expected-head", "head1",
+        "--expected-base", "0" * 40,
+        "--bundle-dir", "BUNDLE",
+        "--deadline", "4102444800",
+    ],
     "scrutineer-watch-run": [*_STATE, "--run-id", "7", "--deadline", "4102444800"],
 }
 
@@ -395,6 +402,12 @@ def _alive(pid: int) -> bool:
     return state != "Z"
 
 
+_HANGING_VK = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$$" > "$FAKE_DIR/child.pid"
+exec sleep 40
+"""
+
 #: The long-running call records its own process ID and then stays there.
 _HANG = """\
 case "$1 $2" in
@@ -419,6 +432,8 @@ esac
         ("scrutineer-stream-wait", signal.SIGHUP, 129),
         ("scrutineer-watch-run", signal.SIGTERM, 143),
         ("scrutineer-watch-run", signal.SIGINT, 130),
+        ("scrutineer-vk-watch", signal.SIGTERM, 143),
+        ("scrutineer-vk-watch", signal.SIGINT, 130),
     ],
 )
 def test_a_signal_stops_and_joins_the_child(
@@ -430,6 +445,9 @@ def test_a_signal_stops_and_joins_the_child(
     """No listener or watcher survives a script that is told to stop."""
     bundle = _bundle(tmp_path)
     _fake_gh(tmp_path / "bin", _HANG)
+    vk = tmp_path / "bin" / "vk"
+    vk.write_text(_HANGING_VK, encoding="utf-8")
+    vk.chmod(0o755)
     with subprocess.Popen(  # noqa: S603 - fixed test arguments.
         [str(SCRIPTS_DIR / name), *_arguments(name, bundle)],
         env=_environment(tmp_path),

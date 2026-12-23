@@ -8,7 +8,9 @@ manifest and installed beside the agent. **Date:** 2026-12-23
 The `scrutineer` entry in `agents/subagents.yml` embedded its GitHub Actions
 monitoring as ten shell blocks, about 2,000 lines. A small model loaded all of
 it at every start, including starts that only ran local gates, and had to
-reproduce it by hand. A copying mistake could change the evidence.
+reproduce it by hand. A copying mistake could change the evidence. The `vk watch`
+wait was a further block of about 100 lines in the `pr-babysitting` operations
+reference, copied by hand in the same way.
 
 ## Decision
 
@@ -31,7 +33,10 @@ for the same reason.
 - Each step is a separate process, so shell variables no longer carry over.
   `scrutineer-watch-run` records its call deadline in the bundle for the steps
   that follow it.
-- Hosts need `bash`, `gh`, `jq` and `timeout` on `PATH`.
+- Hosts need `bash`, `gh`, `jq` and `timeout` on `PATH`; `scrutineer-vk-watch`
+  also needs `vk`, and is run only where `vk watch` is available.
+- The `pr-babysitting` operations reference publishes the invocation and
+  contract of `scrutineer-vk-watch` rather than its source.
 
 ## Alternatives considered
 

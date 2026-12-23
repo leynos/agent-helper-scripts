@@ -28,7 +28,7 @@ scrutineer_usage_error() {
 scrutineer_parse_options() {
   local accepted=" $1 " option value
   shift
-  repo="" pr_number="" run_id="" attempt=""
+  repo="" pr_number="" pr_url="" run_id="" attempt=""
   expected_sha="" expected_head="" expected_base=""
   bundle_dir="" assignment_bundle_dir="" status_state_dir=""
   deadline_epoch="" execution_allowance_seconds=""
@@ -71,6 +71,7 @@ scrutineer_set_option() {
       repo=$value
       ;;
     --pr) scrutineer_number "$option" "$value"; pr_number=$value ;;
+    --pr-url) scrutineer_word "$option" "$value"; pr_url=$value ;;
     --run-id) scrutineer_number "$option" "$value"; run_id=$value ;;
     --attempt) scrutineer_number "$option" "$value"; attempt=$value ;;
     --expected-sha) scrutineer_word "$option" "$value"; expected_sha=$value ;;

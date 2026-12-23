@@ -746,11 +746,14 @@ Run it again after updating. Before doing so, note that:
 ## The scrutineer runs installed scripts
 
 The `scrutineer` agent no longer carries its monitoring procedures as shell in
-its instructions. They are the `scrutineer-*` scripts under `agents/scripts`,
+its instructions, and the `vk watch` wait is no longer a block to copy from the
+`pr-babysitting` operations reference. They are the `scrutineer-*` scripts under `agents/scripts`,
 declared under `agent_tools_subagent_scripts` in `agents/subagents.yml`.
 Evidence file names and contents are unchanged, except that each `watch-call-*`
 directory also holds `call.deadline` and a review-thread collection writes its
-own `review-threads-*` directory.
+own `review-threads-*` directory. A missing or malformed base or deadline now
+makes `scrutineer-vk-watch` exit 2 naming the option, where the published block
+reported `vk_outcome=bad-input`.
 
 ### Migrating
 

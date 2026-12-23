@@ -1559,6 +1559,7 @@ result. The procedures are Bash scripts under `agents/scripts`, declared under
 | `scrutineer-recheck-attempt`     | executable | Latest-attempt recheck                          |
 | `scrutineer-failed-log`          | executable | Failed-step log capture                         |
 | `scrutineer-review-threads`      | executable | GraphQL review threads                          |
+| `scrutineer-vk-watch`            | executable | Pull-request CI wait through `vk`               |
 
 Rules for changing them:
 
@@ -1692,7 +1693,7 @@ in
 the scrutineer definition, the `pr-babysitting` skill and the
 `comenq-coderabbit` skill refer to it, and `tests/test_vk_watch_ci_wait.py`
 pins that division. `vk watch` pins the head (`--expect-head`) but not the
-base, so after a pass the published block reads the live head and base once with
+base, so after a pass the `scrutineer-vk-watch` script reads the live head and base once with
 `gh pr view` and reports `superseded` if either differs from the assignment,
 as the Event Streams path does; an unreadable identity reports
 `pass-incomplete`. Exit 0 is a verdict unless `evidence_complete` is false or,
@@ -1912,11 +1913,9 @@ resubscription notice, a status-only wake-up, and a transport error.
 `tests/test_scrutineer_scripts.py` covers option handling, exit statuses,
 installed copies, signal handling, review-thread paging, and the agreement
 between the manifest, the instructions and the shipped files.
-`tests/test_vk_watch_procedure.py` does the same for the `vk watch` block: it
-extracts the one `bash` block from `operations.md`, runs it under `bash -e`
-against a stub `vk`, `gh` and `date`, and covers every exit code, the rerun,
-the deadline arithmetic, the evidence numbering and the live head and base
-check. `tests/test_subagent_definitions.py` pins the Scrutineer models and
+`tests/test_vk_watch_procedure.py` runs `scrutineer-vk-watch` against a stub
+`vk`, `gh` and `date`, and covers every exit code, the rerun, the deadline
+arithmetic, the evidence numbering and the live head and base check. `tests/test_subagent_definitions.py` pins the Scrutineer models and
 load-bearing instruction requirements, including foreground-only monitoring and
 the PR review workflow; update those contract assertions when the authoritative
 manifest changes.
