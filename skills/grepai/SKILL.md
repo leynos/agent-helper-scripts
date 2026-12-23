@@ -13,9 +13,9 @@ a GrepAI workspace.
 - Use `grepai search` when the code's behaviour is known but its symbol names
   are not, for example "where authentication is enforced".
 - Use `--workspace <name>` with optional `--project <name>` to scope results.
-- For known symbol names, definitions, references, and call hierarchies, use
-  the `leta` skill. For exact literals, config keys, and imports, use
-  ripgrep-like tools.
+- For symbol navigation with known names, use the `leta` skill for definitions,
+  references, and call hierarchies. For an exact textual occurrence, such as a
+  literal, config key, import, or comment text, use ripgrep-like tools.
 
 Semantic intent examples:
 
@@ -23,9 +23,9 @@ Semantic intent examples:
 - "how retries are handled"
 - "where config is loaded and validated"
 
-Exact-text examples (do not use semantic search):
+Exact-text examples (use ripgrep-like tools, not semantic search):
 
-- exact function name
+- exact function name in a textual occurrence (symbol navigation uses `leta`)
 - exact env var key
 - exact import statement
 
@@ -107,7 +107,8 @@ Bad query examples:
 
 - `auth`
 - `function`
-- exact symbol names (use exact-text search for those)
+- exact symbol names for symbol lookup or navigation (use `leta`)
+- exact textual occurrences (use ripgrep-like search)
 
 Guidelines:
 

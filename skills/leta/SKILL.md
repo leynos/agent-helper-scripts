@@ -165,10 +165,10 @@ leta grep "^[A-Z]" '\.go$' -k function -C
 ### `leta files` - Project Overview
 
 Show source file tree with line counts. Good starting point for exploring a
-project. Prefer `leta files` over `list-directory`-like tools: it prints not
-just the filenames, but a full tree of files (excluding `.git`, `__pycache__`,
-etc.), and their sizes and line counts. When the output may exceed the token
-budget, pipe it through `| head -n1000` for example.
+project. When a project tree with line counts is needed, `leta files` prints
+not just the filenames, but a full tree of files (excluding `.git`,
+`__pycache__`, etc.), and their sizes and line counts. When the output may
+exceed the token budget, pipe it through `| head -n1000` for example.
 
 ```bash
 # Overview of entire project
@@ -202,9 +202,9 @@ leta refs UserRepository
 
 ### `leta calls` - Call Hierarchy
 
-Before reading a function's implementation, use `calls` to get the
-architectural overview. This shows what a function depends on or what depends
-on it, without reading code to reconstruct the call graph.
+When an architectural overview is needed before reading a function's
+implementation, `calls` shows what a function depends on or what depends on it,
+without reading code to reconstruct the call graph.
 
 ```bash
 # What does main() call? (understand dependencies before reading code)
@@ -345,7 +345,7 @@ If leta is unavailable or still returns unusable results after the checks below:
 
 ## Tips
 
-1. **Start with `leta files`** to understand project structure before diving in.
+1. **Use `leta files` when project structure is needed** before diving in.
 
 2. **Use `-d` flag** with grep to see documentation - helps understand what
    symbols do.
