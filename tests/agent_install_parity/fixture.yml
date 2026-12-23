@@ -1,0 +1,107 @@
+# Every field the playbook reads, in one manifest.
+agent_tools_subagents:
+  - name: full-house
+    slug: every-field
+    state: present
+    description: >-
+      Exercises "quotes", colons: and a second
+      folded line with non-ASCII text, café.
+    instructions: |
+      You are full-house.
+
+      - keep this list
+        - and this indent
+      Unicode: naïve, 雪. A "quoted" \backslash.
+
+
+    providers:
+      codex:
+        enabled: true
+        scope: user
+        model: gpt-example
+        reasoning_effort: high
+        sandbox_mode: workspace-write
+        nickname_candidates: [ace, 'Lemuel Gulliver']
+        mcp_servers: [context_pack]
+        extra:
+          zulu: 1
+          alpha: [one, two]
+          flag: false
+          ratio: 1.5
+          model: ignored-because-managed
+          table:
+            "needs quoting": yes
+            nested:
+              deep: x
+          rows:
+            - key: a
+            - key: b
+      claude:
+        enabled: true
+        scope: user
+        model: sonnet
+        tools: [Read, Grep, 'mcp__codegraph__*']
+        extra_frontmatter:
+          zeta: true
+          color: blue
+          empty_list: []
+          empty_map: {}
+          count: 3
+          nothing: null
+          mcpServers:
+            - codegraph
+            - context_pack
+            - inline:
+                command: run
+                args: [a, b]
+      goose:
+        enabled: true
+      agy:
+        model: pro
+  - name: inherits
+    description: Claude without tools, Codex with an empty server list.
+    instructions: Short.
+    providers:
+      claude:
+        enabled: 'yes'
+        extra_frontmatter:
+          mcpServers: [codegraph]
+      codex:
+        enabled: true
+        mcp_servers: []
+  - name: empty-tools
+    description: An explicit empty tool list still receives server grants.
+    instructions: "Windows\r\nline endings.\r\n"
+    providers:
+      claude:
+        enabled: true
+        tools: []
+        extra_frontmatter:
+          mcpServers: [codegraph]
+      codex:
+        enabled: false
+  - name: neutral
+    description: No providers at all.
+    instructions: Droid only, plus agy.
+  - name: Mixed Case.Name
+    description: A name that needs slugging.
+    instructions: Slug me.
+    providers:
+      codex:
+        enabled: true
+  - name: retired
+    state: absent
+    description: Removed everywhere it is enabled.
+    instructions: Gone.
+    providers:
+      claude:
+        enabled: true
+      codex:
+        enabled: true
+  - name: retired-while-disabled
+    state: absent
+    description: Disabled providers keep their old files.
+    instructions: Gone.
+    providers:
+      claude:
+        enabled: false

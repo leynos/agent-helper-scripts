@@ -16,70 +16,37 @@
 # name: test_install_sub_agents_preserves_user_config_before_legacy_block
   '''
   suppress_unstable_features_warning = true
+  # Sub-agent settings here are maintained by install-sub-agents.
   [features]
   user_feature = true
-  
-  [profiles.default]
-  model = "gpt-5.5"
-  
-  [agents.custom]
-  config_file = "agents/custom.toml"
-  
-  
-  [profiles.after]
-  approval_policy = "never"
-  ### BEGIN agent-helper-scripts sub-agent config
-  [features]
   child_agents_md = true
   sqlite = true
   memories = true
   js_repl = true
   multi_agent = true
   
+  [profiles.default]
+  model = "gpt-5.5"
+  
   [agents]
   max_threads = 6
   max_depth = 1
   
+  [agents.custom]
+  config_file = "agents/custom.toml"
+  
+  
   [agents.wyvern]
-  description = "Fast reconnaissance sub-agent for read-heavy exploration, file triage, and concise summaries. Use when speed matters more than deep reasoning or code edits."
+  description = "Wyvern fixture."
   config_file = "agents/wyvern.toml"
-  nickname_candidates = [
-    "Cyvern",
-    "Ashwing",
-    "Grothkelm",
-    "Vesperax",
-    "Cindermaw",
-    "Thalweg",
-    "Quartzskein",
-    "Brondwythe",
-    "Sablerift",
-    "Noctule",
-    "Harroway",
-    "Scoriath",
-  ]
+  nickname_candidates = ["wyvern", "ashwing"]
   
   [agents.scribe]
-  description = "Documentation-focused sub-agent for targeted changes to READMEs, ADRs, design docs, comments, and other prose-heavy project materials. Use when the task is primarily explanatory, editorial, or structural rather than behavioural."
+  description = "Scribe fixture."
   config_file = "agents/scribe.toml"
-  nickname_candidates = [
-    "KilgoreTrout",
-    "RichardCastle",
-    "JessicaFletcher",
-    "ElleryQueen",
-    "AlanWake",
-    "LemonySnicket",
-    "PaulSheldon",
-    "BeedleBard",
-    "Adso",
-    "JoMarch",
-    "VickyVale",
-    "CarrieBradshaw",
-    "FordPrefect",
-    "JohnWatson",
-    "SidneyPrescott",
-    "Lemuel Gulliver",
-  ]
-  ### END agent-helper-scripts sub-agent config
+  nickname_candidates = ["scribe", "Orwell"]
+  [profiles.after]
+  approval_policy = "never"
   
   '''
 # ---
@@ -93,7 +60,7 @@
   apt-get install -y -- ca-certificates curl git gnupg tar xz-utils unzip wget apt-utils
   clone-target-preexisting false
   git clone --branch main --single-branch --depth 1 --filter=blob:none --sparse https://github.com/leynos/agent-helper-scripts.git <temporary-helper-checkout>
-  git sparse-checkout set --skip-checks add-repositories adr-serial-sweep agents apt-update-if-stale bootstrap-adapters bootstrap-common get-ai-tooling get-github-tooling get-markdown-tooling get-python-tooling get-postgresql get-rust-tooling install-required-apt-packages install-hooks install-skills install-sub-agents markdownlint mdformat-all notdeadyet rust-entrypoint rust-entrypoint-home rust-entrypoint-system rust-setup scripts/adr_serial_sweep.py scripts/adr_serial_sweep_cli.py scripts/adr_serial_sweep_git.py scripts/adr_serial_sweep_model.py scripts/adr_serial_sweep_order.py scripts/adr_serial_sweep_parse.py scripts/adr_serial_sweep_report.py skills
+  git sparse-checkout set --skip-checks add-repositories adr-serial-sweep agents apt-update-if-stale bootstrap-adapters bootstrap-common get-ai-tooling get-github-tooling get-markdown-tooling get-python-tooling get-postgresql get-rust-tooling install-required-apt-packages install-hooks install-skills install-sub-agents markdownlint mdformat-all notdeadyet rust-entrypoint rust-entrypoint-home rust-entrypoint-system rust-setup scripts/adr_serial_sweep.py scripts/adr_serial_sweep_cli.py scripts/adr_serial_sweep_git.py scripts/adr_serial_sweep_model.py scripts/adr_serial_sweep_order.py scripts/adr_serial_sweep_parse.py scripts/adr_serial_sweep_report.py scripts/agent_install/__init__.py scripts/agent_install/codex_config.py scripts/agent_install/install.py scripts/agent_install/manifest.py scripts/agent_install/render.py scripts/install_sub_agents_cli.py skills
   add-repositories
   install-required get-rust-tooling get-markdown-tooling get-github-tooling get-python-tooling install-skills install-hooks install-sub-agents
   apt-update-if-stale

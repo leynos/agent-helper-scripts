@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import subprocess
 import tomllib
 from random import Random
 from pathlib import Path
@@ -128,6 +129,37 @@ def copy_entrypoint_files(target: Path, *names: str) -> None:
     for name in names:
         shutil.copy2(REPO_ROOT / name, target / name)
         (target / name).chmod(0o755)
+
+
+def copy_installer_files(target: Path) -> None:
+    """Copy ``install-sub-agents`` with the installer and manifest it reads."""
+    copy_entrypoint_files(target, "bootstrap-adapters", "bootstrap-common", "install-sub-agents")
+    ignore = shutil.ignore_patterns("__pycache__")
+    (target / "agents").mkdir()
+    shutil.copy2(
+        REPO_ROOT / "tests/fixtures/install_sub_agents.yml",
+        target / "agents/subagents.yml",
+    )
+    shutil.copytree(
+        REPO_ROOT / "scripts/agent_install",
+        target / "scripts/agent_install",
+        ignore=ignore,
+    )
+    shutil.copy2(REPO_ROOT / "scripts/install_sub_agents_cli.py", target / "scripts")
+
+
+def installer_env(home: Path) -> dict[str, str]:
+    """Return the installer's environment: a temporary HOME and uv's caches."""
+    settings = {
+        variable: subprocess.run(
+            ["uv", command, "dir"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        for variable, command in (
+            ("UV_CACHE_DIR", "cache"),
+            ("UV_PYTHON_INSTALL_DIR", "python"),
+        )
+    }
+    return {"HOME": home.as_posix(), **settings}
 
 
 def selected_helper_names(*, include_ai: bool = False) -> list[str]:
@@ -704,7 +736,7 @@ def test_install_sub_agents_preserves_user_config_before_legacy_block(
     snapshot,
 ) -> None:
     """install-sub-agents preserves user config and writes Codex profiles."""
-    copy_entrypoint_files(tmp_path, "bootstrap-adapters", "bootstrap-common", "install-sub-agents")
+    copy_installer_files(tmp_path)
     home = tmp_path / "home"
     codex_dir = home / ".codex"
     config_path = codex_dir / "config.toml"
@@ -756,7 +788,7 @@ approval_policy = "never"
         result = run_bash(
             str(tmp_path / "install-sub-agents"),
             cwd=tmp_path,
-            env={"HOME": home.as_posix()},
+            env=installer_env(home),
         )
 
     assert result.exit_code == 0, result.stderr
@@ -770,19 +802,21 @@ approval_policy = "never"
         "install-sub-agents should print a non-sensitive update message: "
         f"stdout was {result.stdout!r}"
     )
-    wyvern_config = tomllib.loads((codex_dir / "agents/wyvern.toml").read_text())
-    assert wyvern_config["model"] == "gpt-5.6-luna"
-    assert wyvern_config["model_reasoning_effort"] == "high"
-    scribe_config = tomllib.loads((codex_dir / "agents/scribe.toml").read_text())
-    assert scribe_config["model"] == "gpt-5.6-luna"
-    assert scribe_config["model_reasoning_effort"] == "high"
+    config = tomllib.loads(updated_config)
+    for name in ("wyvern", "scribe"):
+        definition = tomllib.loads((codex_dir / f"agents/{name}.toml").read_text())
+        assert definition["model"] == "fixture-model"
+        assert definition["model_reasoning_effort"] == "high"
+        assert config["agents"][name]["config_file"] == f"agents/{name}.toml"
+    assert config["features"]["user_feature"] is True
+    assert config["agents"]["custom"] == {"config_file": "agents/custom.toml"}
 
 
 def test_install_sub_agents_rejects_unclosed_legacy_config_block(
     tmp_path: Path,
 ) -> None:
     """install-sub-agents preserves config when legacy cleanup cannot close."""
-    copy_entrypoint_files(tmp_path, "bootstrap-adapters", "bootstrap-common", "install-sub-agents")
+    copy_installer_files(tmp_path)
     home = tmp_path / "home"
     codex_dir = home / ".codex"
     config_path = codex_dir / "config.toml"
@@ -820,7 +854,7 @@ nickname_candidates = [
         result = run_bash(
             str(tmp_path / "install-sub-agents"),
             cwd=tmp_path,
-            env={"HOME": home.as_posix()},
+            env=installer_env(home),
         )
 
     assert result.exit_code != 0, (
@@ -842,11 +876,11 @@ nickname_candidates = [
     )
 
 
-def test_install_sub_agents_preserves_randomized_nonlegacy_candidates(
+def test_install_sub_agents_leaves_randomized_nonlegacy_candidates_untouched(
     tmp_path: Path,
 ) -> None:
-    """Legacy cleanup ignores partial and interleaved candidate sections."""
-    copy_entrypoint_files(tmp_path, "bootstrap-adapters", "bootstrap-common", "install-sub-agents")
+    """Partial candidates are not cleaned up, and repeated tables are refused."""
+    copy_installer_files(tmp_path)
     home = tmp_path / "home"
     codex_dir = home / ".codex"
     config_path = codex_dir / "config.toml"
@@ -872,27 +906,23 @@ def test_install_sub_agents_preserves_randomized_nonlegacy_candidates(
         result = run_bash(
             str(tmp_path / "install-sub-agents"),
             cwd=tmp_path,
-            env={"HOME": home.as_posix()},
+            env=installer_env(home),
         )
 
-    assert result.exit_code == 0, result.stderr
-    updated_config = config_path.read_text()
-    for section in preserved_sections:
-        assert section.strip() in updated_config, (
-            "partial legacy-like candidate should be preserved: "
-            f"missing {section!r} from {updated_config!r}"
-        )
-    assert "gpt-5.5" not in result.stdout, (
-        "install-sub-agents should not print randomized user config values: "
-        f"stdout was {result.stdout!r}"
+    assert result.exit_code != 0, result.stdout
+    assert "not valid TOML" in result.stderr, result.stderr
+    assert config_path.read_text() == original_config, (
+        "an unusable config should be left exactly as it was"
     )
+    assert not (codex_dir / "agents").exists(), "nothing should be installed"
+    assert "gpt-5.5" not in result.stdout + result.stderr
 
 
-def test_install_sub_agents_handles_duplicate_features_sections(
+def test_install_sub_agents_refuses_duplicate_features_sections(
     tmp_path: Path,
 ) -> None:
-    """Legacy cleanup preserves duplicate non-legacy features sections."""
-    copy_entrypoint_files(tmp_path, "bootstrap-adapters", "bootstrap-common", "install-sub-agents")
+    """Duplicate non-legacy features sections are reported, not dropped."""
+    copy_installer_files(tmp_path)
     home = tmp_path / "home"
     codex_dir = home / ".codex"
     config_path = codex_dir / "config.toml"
@@ -924,37 +954,23 @@ model = "gpt-5.5"
         result = run_bash(
             str(tmp_path / "install-sub-agents"),
             cwd=tmp_path,
-            env={"HOME": home.as_posix()},
+            env=installer_env(home),
         )
 
-    updated_config = config_path.read_text()
-    assert result.exit_code == 0, (
-        "duplicate features sections without a full legacy block should succeed: "
-        f"exit code was {result.exit_code}; stderr was {result.stderr!r}"
+    assert result.exit_code != 0, result.stdout
+    assert "not valid TOML" in result.stderr, result.stderr
+    assert config_path.read_text() == original_config, (
+        "an unusable config should be left exactly as it was"
     )
-    assert complete_features.strip() in updated_config, (
-        "complete user features section should survive: "
-        f"config was {updated_config!r}"
-    )
-    assert partial_features.strip() in updated_config, (
-        "partial user features section should survive: "
-        f"config was {updated_config!r}"
-    )
-    user_config = updated_config.split(
-        "### BEGIN agent-helper-scripts sub-agent config",
-        maxsplit=1,
-    )[0]
-    assert user_config.count("[features]") == 2, (
-        "duplicate features sections should not be silently dropped: "
-        f"config was {updated_config!r}"
-    )
+    assert not (codex_dir / "agents").exists(), "nothing should be installed"
+    assert "gpt-5.5" not in result.stdout + result.stderr
 
 
 def test_install_sub_agents_handles_multiple_complete_legacy_blocks(
     tmp_path: Path,
 ) -> None:
     """Legacy cleanup fails safely when a later complete block is unclosed."""
-    copy_entrypoint_files(tmp_path, "bootstrap-adapters", "bootstrap-common", "install-sub-agents")
+    copy_installer_files(tmp_path)
     home = tmp_path / "home"
     codex_dir = home / ".codex"
     config_path = codex_dir / "config.toml"
@@ -1015,7 +1031,7 @@ nickname_candidates = [
         result = run_bash(
             str(tmp_path / "install-sub-agents"),
             cwd=tmp_path,
-            env={"HOME": home.as_posix()},
+            env=installer_env(home),
         )
 
     rewritten_config = config_path.read_text()
@@ -1037,7 +1053,7 @@ def test_install_sub_agents_rejects_unclosed_legacy_config_after_scribe_file(
     tmp_path: Path,
 ) -> None:
     """Legacy cleanup fails safely when EOF occurs after scribe config."""
-    copy_entrypoint_files(tmp_path, "bootstrap-adapters", "bootstrap-common", "install-sub-agents")
+    copy_installer_files(tmp_path)
     home = tmp_path / "home"
     codex_dir = home / ".codex"
     config_path = codex_dir / "config.toml"
@@ -1070,7 +1086,7 @@ config_file = "agents/scribe.toml"
         result = run_bash(
             str(tmp_path / "install-sub-agents"),
             cwd=tmp_path,
-            env={"HOME": home.as_posix()},
+            env=installer_env(home),
         )
 
     assert result.exit_code != 0, (

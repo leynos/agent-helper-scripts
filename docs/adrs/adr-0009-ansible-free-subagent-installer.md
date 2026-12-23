@@ -1,0 +1,46 @@
+# ADR 0009 — A second renderer of the subagent manifest, held to the first
+
+**Status:** Accepted **Date:** 2026-12-23
+
+## Context
+
+[ADR 0002](adr-0002-subagent-manifest-and-loader.md) made
+`agents/subagents.yml` the source of the managed subagents, rendered downstream
+by the `df12.agent_configs` Ansible modules. Hosts that Ansible does not manage
+had only `install-sub-agents`, which wrote two Codex agents from inline copies
+that had drifted from the manifest.
+
+Running the Ansible modules from the installer would require ansible-core and a
+collection checkout on every host.
+
+## Decision
+
+`install-sub-agents` renders the manifest itself, with a small Python package
+under `scripts/agent_install/`, for claude, codex, droid and agy. It needs only
+`uv`.
+
+Its writers reproduce the playbook's deterministic writers byte for byte.
+`make parity-check` holds them to that: it runs the subagent provisioning tasks
+taken from the `agent_tools` role, with the collection's real modules, at the
+df12-ansible commit in `tests/agent_install_parity/pin.toml`, and compares the
+resulting files with the installer's. Lifting the tasks from the role also
+covers the mapping from manifest fields to module parameters. The gate fetches
+nothing and fails, rather than skips, without the checkout.
+
+The playbook does not manage agy, so its format follows the
+[published documentation](https://antigravity.google/docs/subagents/). The
+installer writes no `tools` list, because an unknown tool name can hang an agy
+subagent.
+
+## Consequences
+
+- One command installs the agents and their scripts on an unmanaged host, and
+  running it on a playbook-managed host leaves the shared files unchanged.
+- The rendering exists twice. A change to the modules or the role reaches this
+  repository when the pin moves, not before.
+- The installer is stricter than the playbook in two ways: it rejects a value
+  of the wrong type that Ansible would coerce, and it validates the whole
+  manifest before writing anything.
+- It refuses a Codex `config.toml` that is not valid TOML. Earlier releases
+  could produce one, by appending a second `[features]` table; the installer
+  removes that block before parsing.

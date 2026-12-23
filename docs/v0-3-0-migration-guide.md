@@ -720,3 +720,21 @@ list and input schemas.
 - Check the live schema before passing `sources` as strings to an older server,
   which may require objects.
 - Replace the `github` category in saved prompts and scripts.
+
+## `install-sub-agents` installs every managed agent
+
+`install-sub-agents` now renders all of `agents/subagents.yml` for Claude Code,
+Codex CLI, Factory Droid and Antigravity, instead of writing `wyvern` and
+`scribe` for Codex from its own copies. See
+[Installing sub-agents without Ansible](users-guide.md#installing-sub-agents-without-ansible).
+
+Run it again after updating. Before doing so, note that:
+
+- files named after managed agents in the four destinations are overwritten, so
+  move any local edits to a differently named file;
+- the block between the `agent-helper-scripts sub-agent config` sentinels in
+  `~/.codex/config.toml` is removed, including anything added inside it, and
+  its settings are merged into the file's own tables;
+- a `config.toml` that is otherwise invalid TOML, for example with a repeated
+  table, now stops the installer, where it was previously appended to;
+- `uv` is required.

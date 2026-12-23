@@ -1387,6 +1387,30 @@ each declared `mcpServers` entry. Keep these lists synchronized: naming a
 server alone does not include its tools in an explicit tool allow-list. The
 definition tests pin both built-in tool grants and MCP tool patterns.
 
+### The Ansible-free installer
+
+`install-sub-agents` runs `scripts/install_sub_agents_cli.py`, which renders
+the manifest with the package in `scripts/agent_install/`: `manifest.py`
+validates, `render.py` writes each CLI's format, `codex_config.py` edits
+`config.toml`, and `install.py` plans every change before applying any. A new
+module must be added to `HELPER_TOOLS_SPARSE_PATHS` in `bootstrap-common`;
+`tests/test_agent_install.py` fails otherwise.
+
+`make parity-check`, part of `make ci`, compares the installer with the
+playbook. Run `make df12-ansible` once to fetch the commit in
+`tests/agent_install_parity/pin.toml` into `~/.cache/df12-ansible`
+(`DF12_ANSIBLE_HOME` relocates it). The gate then runs the role's provisioning
+tasks with its real modules and compares every file byte for byte. It never
+fetches, and fails when the checkout is absent or modified. It runs outside the
+project environment, on the Python and ansible-core versions that the
+`Makefile` pins.
+
+Move the pin when the role's subagent tasks or the collection's subagent
+modules change. A manifest field that the playbook starts to read must be added
+to `tests/agent_install_parity/fixture.yml`.
+[ADR 0009](adrs/adr-0009-ansible-free-subagent-installer.md) records why the
+rendering is duplicated.
+
 ### Test helper: `tests/subagent_manifest.py`
 
 `tests/subagent_manifest.py` loads the manifest with `yaml.safe_load` and

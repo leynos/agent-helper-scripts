@@ -2,7 +2,8 @@
 # Neutral subagent manifest.
 #
 # This file is the public source of truth for the managed subagent
-# definitions. Downstream provisioning (for example the dev-env-rocky
+# definitions. `install-sub-agents` installs them on hosts without Ansible.
+# Downstream provisioning (for example the dev-env-rocky
 # `agent_tools` Ansible role) loads this manifest from a checkout of this
 # repository and renders each entry into the native file format of every
 # provider whose `enabled` flag is true: Codex CLI TOML (via
@@ -47,6 +48,24 @@
 #         prompt: <str>                # optional
 #         settings: <dict>             # optional
 #         extra: <dict>                # optional, never overrides managed keys
+#       agy:                           # Google Antigravity CLI
+#         enabled: <bool>              # default true
+#         model: inherit | flash | pro # optional, omitted by default
+#
+# Factory Droid has no provider block: every entry is rendered from the
+# neutral fields.
+#
+# Optional top-level list of the scripts the subagents run:
+#
+#   agent_tools_subagent_scripts:
+#     - name: <str>                    # required, unique, ^[a-z][a-z0-9-]*$
+#       kind: executable | library     # optional, default 'executable'
+#       state: present | absent        # optional, default 'present'
+#
+# A present script is copied from agents/scripts/<name> to
+# ~/.local/bin/<name>, mode 0755 (executable) or 0644 (library). An absent one
+# is removed and needs no source file. Any other field, a bad value or a
+# repeated name is an error. A missing key or an empty list installs nothing.
 #
 # The Codex side maps `instructions` to `developer_instructions`; the Claude
 # side renders `instructions` as the Markdown body below the YAML front
@@ -106,6 +125,8 @@ agent_tools_subagents:
         extra_frontmatter:
           mcpServers:
             - codegraph
+      agy:
+        model: flash
       goose:
         enabled: true
 
@@ -420,6 +441,8 @@ agent_tools_subagents:
           mcpServers:
             - context_pack
             - codegraph
+      agy:
+        model: flash
       goose:
         enabled: true
 
@@ -486,6 +509,8 @@ agent_tools_subagents:
         extra_frontmatter:
           mcpServers:
             - codegraph
+      agy:
+        model: flash
       goose:
         enabled: true
 
@@ -3535,6 +3560,8 @@ agent_tools_subagents:
           mcpServers:
             - context_pack
             - codegraph
+      agy:
+        model: flash
       goose:
         enabled: true
 

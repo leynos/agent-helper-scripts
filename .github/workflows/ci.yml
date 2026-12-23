@@ -84,6 +84,13 @@ jobs:
       - name: Install the pinned VidaiMock release
         run: make vidaimock
 
+      # `make parity-check` compares `install-sub-agents` with the playbook's
+      # modules at the commit in tests/agent_install_parity/pin.toml. This is
+      # the only networked step of that gate; it fails, never skips, without
+      # the checkout.
+      - name: Fetch the pinned df12-ansible commit
+        run: make df12-ansible
+
       # Record the resolved toolchain so a failure can be attributed to the
       # version the gate actually used.
       - name: Record Rust toolchain
