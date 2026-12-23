@@ -30,7 +30,7 @@ from scrutineer_actions_support import (
     child_environment,
     preamble,
     run_script,
-    shared_rate_limit_snippet,
+    shared_libraries,
     snippet_containing,
 )
 
@@ -83,7 +83,7 @@ def _run_fallback(
         completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
-            + shared_rate_limit_snippet()
+            + shared_libraries()
             + "\n"
             + "\n".join(snippet_containing(name) for name in snippets),
             bundle_dir=bundle,
@@ -336,7 +336,7 @@ def test_status_only_refresh_reconciles_the_complete_rollup(
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -362,7 +362,7 @@ def test_status_only_refresh_requires_the_expected_check(
         },
         bundle=bundle,
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"
@@ -386,7 +386,7 @@ def test_status_only_refresh_records_supersession(tmp_path: Path) -> None:
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -405,7 +405,7 @@ def test_status_only_refresh_stops_on_a_block(tmp_path: Path) -> None:
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=30,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
     )
 
     assert len(double.calls("pr", "view")) == 1
@@ -430,7 +430,7 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
         tmp_path,
         options,
         budget=300,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="execution_allowance_seconds=2\nstatus_checkpoint_seconds=5\n",
     )
 
@@ -448,7 +448,7 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
         options,
         bundle=bundle,
         budget=300,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="execution_allowance_seconds=10\nstatus_checkpoint_seconds=5\n",
     )
     elapsed = time.monotonic() - started
@@ -475,7 +475,7 @@ def test_status_only_refresh_discovers_new_actions_runs(tmp_path: Path) -> None:
             "pr_checks": PR_CHECKS_TSV,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
     )
 
     assert len(double.calls("pr", "checks")) == 1
@@ -493,7 +493,7 @@ def test_status_only_refresh_records_a_bounded_call(tmp_path: Path) -> None:
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=300,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="execution_allowance_seconds=2\n",
     )
 
@@ -510,7 +510,7 @@ def test_status_only_link_refresh_failure_is_incomplete(tmp_path: Path) -> None:
             "pr_checks_exit": 2,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
     )
 
     assert (bundle / "status-only.stop").read_text().strip() == "observation-error"
@@ -528,7 +528,7 @@ def test_status_only_pending_row_keeps_the_wait_open(tmp_path: Path) -> None:
             ],
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -566,7 +566,7 @@ def test_status_only_revalidates_the_candidate_before_stopping(
             "pr_view_head_sequence": [Assignment().expected_sha, "head2"],
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
     )
 
     assert (bundle / "status-only.stop").read_text().strip() == "superseded"
@@ -585,7 +585,7 @@ def test_status_only_confirmation_rate_limit_is_recorded(
             "pr_view_rate_limit_after": 1,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -603,7 +603,7 @@ def test_status_only_confirmation_requires_both_ids(tmp_path: Path) -> None:
             "pr_view_omit_base_after": 1,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -628,7 +628,7 @@ def test_status_only_discovers_a_pending_new_run(tmp_path: Path) -> None:
             "pr_checks_exit": 8,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -670,7 +670,7 @@ def test_status_only_confirmation_discovers_a_new_run(tmp_path: Path) -> None:
             "pr_checks_exit": 8,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -711,7 +711,7 @@ def test_status_only_discovered_run_is_verified(
         tmp_path,
         options,
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -988,7 +988,7 @@ def test_status_only_provider_pending_run_keeps_the_wait_open(
         },
         bundle=bundle,
         budget=5,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"
@@ -1039,7 +1039,7 @@ def test_status_only_provider_rate_limit_holds(
         },
         bundle=bundle,
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"
@@ -1081,7 +1081,7 @@ def test_status_only_provider_present_run_matches(tmp_path: Path) -> None:
         },
         bundle=bundle,
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"
@@ -1130,7 +1130,7 @@ def _run_status_only_provider(
         options,
         bundle=bundle,
         budget=10,
-        snippets=("Status-only pull requests",),
+        snippets=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"

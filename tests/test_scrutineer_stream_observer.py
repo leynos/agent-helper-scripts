@@ -25,7 +25,7 @@ import pytest
 from scrutineer_actions_support import (
     MISSING_PREREQUISITES,
     assert_gh_is_doubled,
-    shared_rate_limit_snippet,
+    shared_libraries,
     snippet_containing,
 )
 
@@ -241,7 +241,7 @@ def _run_observer(
     """Run the published observer against the streaming fake `gh`."""
     return _run_composed(
         tmp_path,
-        ("gh event listen",),
+        ("scrutineer-stream-wait",),
         options or ObserverOptions(),
     )
 
@@ -267,9 +267,9 @@ def _run_composed(
             BASH,
             "-c",
             _preamble(options)
-            + shared_rate_limit_snippet()
+            + shared_libraries()
             + "\n"
-            + "\n".join(snippet_containing(needle) for needle in needles),
+            + "".join(snippet_containing(needle) for needle in needles),
         ],
         env=environment,
         text=True,
@@ -930,7 +930,7 @@ def test_preview_denial_falls_through_to_the_status_only_fallback(
     """A preview denial leaves the composed fallback runnable."""
     outcome = _run_composed(
         tmp_path,
-        ("gh event listen", "Status-only pull requests"),
+        ("scrutineer-stream-wait", "scrutineer-status-wait"),
         ObserverOptions(
             notice="Listening for events.",
             preview_denied=True,
@@ -948,8 +948,8 @@ def test_preview_denial_falls_through_to_the_status_only_fallback(
 @pytest.mark.parametrize(
     "needles",
     [
-        ("gh event listen", "Status-only pull requests"),
-        ("Status-only pull requests", "gh event listen"),
+        ("scrutineer-stream-wait", "scrutineer-status-wait"),
+        ("scrutineer-status-wait", "scrutineer-stream-wait"),
     ],
     ids=("stream-then-status-only", "status-only-then-stream"),
 )

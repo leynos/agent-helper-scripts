@@ -35,7 +35,7 @@ from scrutineer_actions_support import (
     preamble,
     run_script,
     scrutineer_snippets,
-    shared_rate_limit_snippet,
+    shared_libraries,
     snippet_containing,
 )
 
@@ -103,7 +103,7 @@ def _execute(context: dict[str, typ.Any], procedure: str) -> None:
         assert shim_dir is not None, "cmd-mox must expose its shim directory"
         assert_gh_is_doubled(environment, shim_dir)
         completed = run_script(
-            preamble(assignment) + shared_rate_limit_snippet() + "\n" + procedure,
+            preamble(assignment) + shared_libraries() + "\n" + procedure,
             bundle_dir=bundle_dir,
             environment=environment,
         )
@@ -564,7 +564,7 @@ def test_pure_matchers_and_decisions_leave_the_bundle_unchanged(
         encoding="utf-8",
     )
     quoted = shlex.quote(str(rollup))
-    script = shared_rate_limit_snippet() + f'''
+    script = shared_libraries() + f'''
 set -u
 bundle_dir={shlex.quote(str(tmp_path))}
 repo=octo/example

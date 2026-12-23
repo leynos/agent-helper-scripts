@@ -258,6 +258,8 @@ def snippet_containing(needle: str) -> str:
     procedure it exercises, so reordering the manifest cannot silently swap one
     procedure for another.
     """
+    if needle in SCRIPT_OPTIONS:
+        return script_step(needle)
     matches = [snippet for snippet in scrutineer_snippets() if needle in snippet]
     if len(matches) != 1:
         message = (
@@ -270,8 +272,56 @@ def snippet_containing(needle: str) -> str:
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "agents" / "scripts"
 
+# The harness binds the assignment as shell variables. Each option of a script
+# is bound to the variable of the same meaning; optional ones are passed only
+# when a test sets that variable.
+_STATE_DIR = '"${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}"'
+_REQUIRED = {
+    "repo": '"$repo"',
+    "pr": '"$pr_number"',
+    "run-id": '"$run_id"',
+    "attempt": '"$attempt"',
+    "expected-sha": '"$expected_sha"',
+    "expected-head": '"$expected_head"',
+    "expected-base": '"$expected_base"',
+    "bundle-dir": '"$bundle_dir"',
+    "state-dir": _STATE_DIR,
+    "deadline": '"$deadline_epoch"',
+}
+_OPTIONAL = {
+    "pr": "pr_number",
+    "expected-head": "expected_head",
+    "expected-base": "expected_base",
+    "deadline": "deadline_epoch",
+    "allowance": "execution_allowance_seconds",
+    "checkpoint": "status_checkpoint_seconds",
+    "reconcile-timeout": "reconcile_timeout_seconds",
+    "expected-checks": "expected_checks_file",
+}
+_WAIT_REQUIRED = (
+    "repo", "pr", "bundle-dir", "state-dir", "deadline",
+    "expected-head", "expected-base",
+)
+_WAIT_OPTIONAL = ("allowance", "checkpoint", "reconcile-timeout", "expected-checks")
+#: Script name to the options the harness passes: (required, optional).
+SCRIPT_OPTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "scrutineer-stream-wait": (_WAIT_REQUIRED, _WAIT_OPTIONAL),
+    "scrutineer-status-wait": (_WAIT_REQUIRED, _WAIT_OPTIONAL),
+}
 
-def shared_rate_limit_snippet() -> str:
+
+def script_step(name: str, *, scripts_dir: Path = SCRIPTS_DIR) -> str:
+    """Return the shell line that runs one scrutineer script for the assignment."""
+    required, optional = SCRIPT_OPTIONS[name]
+    words = [shlex.quote(str(scripts_dir / name))]
+    words += [f"--{option} {_REQUIRED[option]}" for option in required]
+    for option in optional:
+        variable = _OPTIONAL[option]
+        words.append(f'${{{variable}:+--{option} "${variable}"}}')
+    return " ".join(words) + "\n"
+
+
+def shared_libraries() -> str:
     """Return the lines that load the shared rate-limit and check libraries."""
     return "".join(
         f". {shlex.quote(str(SCRIPTS_DIR / name))}\n"

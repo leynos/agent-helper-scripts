@@ -31,7 +31,8 @@ from scrutineer_actions_support import (
     child_environment,
     preamble,
     run_script,
-    shared_rate_limit_snippet,
+    shared_libraries,
+    script_step,
     snippet_containing,
 )
 
@@ -47,7 +48,7 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
         allow_module_level=True,
     )
 
-STREAM = "gh event listen"
+STREAM = "scrutineer-stream-wait"
 WATCH = "gh run watch"
 SNAPSHOT = "--json status,conclusion"
 FAILURE_LOGS = "--log-failed"
@@ -59,7 +60,7 @@ scenarios("features/scrutineer_actions_capture.feature")
 
 def _capture_procedure() -> str:
     """Compose the shared block and capture procedures in order."""
-    return shared_rate_limit_snippet() + "\n" + "\n".join(
+    return shared_libraries() + "\n" + "\n".join(
         (
             snippet_containing(WATCH),
             snippet_containing(SNAPSHOT),
@@ -70,7 +71,7 @@ def _capture_procedure() -> str:
 
 def _stream_procedure() -> str:
     """Return the published Event Streams wait procedure."""
-    return shared_rate_limit_snippet() + "\n" + snippet_containing(STREAM)
+    return shared_libraries() + "\n" + script_step(STREAM)
 
 
 def _report() -> str:
