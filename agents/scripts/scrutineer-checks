@@ -1,0 +1,327 @@
+# shellcheck shell=bash
+# Shared check-set code for the scrutineer-* wait scripts: the provider rollup
+# read, the expected-check matchers, the live head and base read and the pure
+# checkpoint decisions.
+#
+# Source this file after scrutineer-common; it is not executable.
+#
+# `fetch_provider_rollup_to` follows `pageInfo.endCursor` through at most ten
+# pages. An absent connection, a missing or non-advancing cursor, an exceeded
+# bound or a failed page is incomplete evidence, never a missing check.
+# `expected_entry_present`, `provider_entry_present` and
+# `live_candidate_matches` are pure predicates; `decide_checkpoint` and
+# `decide_confirmation` are pure decisions over the `dc_*` variables.
+#
+# The variables these functions read are set by the calling script.
+# shellcheck disable=SC2016,SC2034,SC2154,SC2209
+
+fetch_provider_rollup_to() {
+  provider_repo=$1
+  provider_oid=$2
+  provider_deadline=$3
+  provider_state_dir=$4
+  provider_host=${GH_HOST:-github.com}
+  provider_repo_path=$provider_repo
+  case "$provider_repo" in
+    */*/*)
+      provider_host=${provider_repo%%/*}
+      provider_repo_path=${provider_repo#*/}
+      ;;
+  esac
+  provider_repo_owner=${provider_repo_path%%/*}
+  provider_repo_name=${provider_repo_path#*/}
+  provider_result=none
+  provider_cursor=""
+  provider_page=0
+  provider_pages_file="$provider_state_dir/provider-pages.jsonl"
+  : > "$provider_pages_file"
+  provider_query='query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion checkSuite{app{slug name}}} ... on StatusContext{context state creator{login} targetUrl}}}}}}}}'
+  while :; do
+    provider_previous_cursor=$provider_cursor
+    provider_seconds=$(( provider_deadline - $(now_epoch) ))
+    if [ "$provider_seconds" -gt "$reconcile_timeout_seconds" ]; then
+      provider_seconds=$reconcile_timeout_seconds
+    fi
+    if [ "$provider_seconds" -gt 10 ]; then provider_seconds=10; fi
+    if [ "$provider_seconds" -le 0 ]; then
+      provider_result=incomplete
+      return 1
+    fi
+    if [ -n "$provider_cursor" ]; then
+      provider_page_status=0
+      provider_page_raw=$(timeout "${provider_seconds}s" gh api graphql \
+        --include --hostname "$provider_host" \
+        -f query="$provider_query" \
+        -f owner="$provider_repo_owner" \
+        -f name="$provider_repo_name" \
+        -f oid="$provider_oid" \
+        -f after="$provider_cursor" \
+        2> "$provider_state_dir/provider-graphql.stderr") \
+        || provider_page_status=$?
+    else
+      provider_page_status=0
+      provider_page_raw=$(timeout "${provider_seconds}s" gh api graphql \
+        --include --hostname "$provider_host" \
+        -f query="$provider_query" \
+        -f owner="$provider_repo_owner" \
+        -f name="$provider_repo_name" \
+        -f oid="$provider_oid" \
+        2> "$provider_state_dir/provider-graphql.stderr") \
+        || provider_page_status=$?
+    fi
+    provider_headers_file="$provider_state_dir/provider-graphql.headers"
+    : > "$provider_headers_file"
+    provider_page_json=$provider_page_raw
+    provider_body=$(printf '%s\n' "$provider_page_raw" | \
+      awk 'body{print} /^\r?$/{body=1}')
+    if [ -n "$provider_body" ]; then
+      printf '%s\n' "$provider_page_raw" | \
+        awk '!body{print} /^\r?$/{body=1}' \
+        > "$provider_headers_file"
+      provider_page_json=$provider_body
+    fi
+    if [ "$provider_page_status" -ne 0 ] \
+      || [ -z "$provider_page_json" ]; then
+      provider_result=incomplete
+      provider_rate_stderr="$provider_state_dir/provider-graphql.stderr"
+      if [ -s "$provider_headers_file" ] \
+        && grep -qiE 'retry-after|x-ratelimit-reset' \
+          "$provider_headers_file" 2>/dev/null; then
+        provider_rate_stderr="$provider_headers_file"
+      fi
+      if grep -qiE 'rate limit|HTTP 429' \
+          "$provider_state_dir/provider-graphql.stderr" 2>/dev/null \
+        || grep -qiE 'retry-after|x-ratelimit-remaining: *0' \
+          "$provider_headers_file" 2>/dev/null; then
+        provider_result=rate-limited
+        return 2
+      fi
+      return 1
+    fi
+    printf '%s\n' "$provider_page_json" >> "$provider_pages_file"
+    provider_page=$(( provider_page + 1 ))
+    provider_has_next=$(printf '%s' "$provider_page_json" | jq -r \
+      '.data.repository.object.statusCheckRollup.contexts.pageInfo.hasNextPage' \
+      2>/dev/null) || provider_has_next=null
+    if [ "$provider_has_next" = false ]; then
+      break
+    fi
+    provider_cursor=$(printf '%s' "$provider_page_json" | jq -r \
+      '.data.repository.object.statusCheckRollup.contexts.pageInfo.endCursor // empty' \
+      2>/dev/null) || provider_cursor=""
+    if [ -z "$provider_cursor" ] \
+      || [ "$provider_cursor" = "$provider_previous_cursor" ] \
+      || [ "$provider_page" -ge 10 ]; then
+      provider_result=incomplete
+      return 1
+    fi
+  done
+  if ! jq -s \
+    '{nodes: [.[].data.repository.object.statusCheckRollup.contexts.nodes[]]}' \
+    "$provider_pages_file" > "$provider_state_dir/provider.json" \
+    2>/dev/null; then
+    provider_result=incomplete
+    return 1
+  fi
+  provider_result=complete
+  return 0
+}
+
+expected_entry_present() {
+  entry=$1
+  entry_json=$2
+  case "$entry" in
+    *::*)
+      entry_workflow=${entry%%::*}
+      entry_name=${entry#*::}
+      jq -e --arg w "$entry_workflow" --arg n "$entry_name" \
+        '.statusCheckRollup[] | select(
+          .workflowName == $w and .name == $n
+        )' "$entry_json" >/dev/null 2>&1 && return 0
+      return 3
+      ;;
+    *)
+      jq -e --arg name "$entry" \
+        '.statusCheckRollup[] | select(
+          .name == $name or .context == $name
+        )' "$entry_json" >/dev/null 2>&1
+      ;;
+  esac
+}
+
+provider_entry_present() {
+  entry=$1
+  provider_json=$2
+  case "$entry" in
+    *::*)
+      entry_workflow=${entry%%::*}
+      entry_name=${entry#*::}
+      jq -e --arg w "$entry_workflow" --arg n "$entry_name" '
+        [.nodes[]] as $nodes
+        | (
+            ([ $nodes[] | select(
+                .__typename == "CheckRun" and .name == $n
+                and (.checkSuite.app.slug == $w
+                  or .checkSuite.app.name == $w)
+                and .status == "COMPLETED") ] | length) > 0
+            or ([ $nodes[] | select(
+                .__typename == "StatusContext" and .context == $n
+                and .creator.login == $w
+                and (.state == "SUCCESS" or .state == "FAILURE"
+                  or .state == "ERROR")) ] | length) > 0
+          )
+        and (([ $nodes[] | select(
+                .__typename == "CheckRun" and .name == $n
+                and (.checkSuite.app.slug == $w
+                  or .checkSuite.app.name == $w)
+                and .status != "COMPLETED") ] | length) == 0)
+        and (([ $nodes[] | select(
+                (.__typename == "CheckRun" and .status != "COMPLETED")
+                or (.__typename == "StatusContext"
+                  and (.state == "PENDING" or .state == "EXPECTED"))
+              ) ] | length) == 0)
+        ' "$provider_json" >/dev/null 2>&1
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+fetch_live_candidate() {
+  # Command step: read the live PR head and base into a named file.
+  live_check_seconds=$1
+  live_output=$2
+  live_check_stderr=${3:-/dev/null}
+  if [ "$live_check_seconds" -le 0 ]; then
+    return 2
+  fi
+  live_status=0
+  timeout "${live_check_seconds}s" gh pr view "$pr_number" \
+    --repo "$repo" --json headRefOid,baseRefOid \
+    > "$live_output" 2> "$live_check_stderr" || live_status=$?
+  if [ "$live_status" -eq 0 ] && [ -s "$live_output" ]; then
+    return 0
+  fi
+  return 2
+}
+
+live_candidate_matches() {
+  # Pure predicate over a fetched live-identity file.
+  live_json=$1
+  live_expected_head=$2
+  live_expected_base=$3
+  live_head_check=$(jq -r '.headRefOid // ""' "$live_json" 2>/dev/null) \
+    || live_head_check=""
+  live_base_check=$(jq -r '.baseRefOid // ""' "$live_json" 2>/dev/null) \
+    || live_base_check=""
+  if [ -z "$live_head_check" ] || [ -z "$live_base_check" ]; then
+    return 2
+  fi
+  [ "$live_head_check" = "$live_expected_head" ] \
+    && [ "$live_base_check" = "$live_expected_base" ]
+}
+
+provider_snapshot() {
+  # Command step: read one complete provider rollup for this checkpoint.
+  if status_gate_active; then
+    provider_result=incomplete
+    return 1
+  fi
+  provider_snapshot_dir=$1
+  provider_snapshot_deadline=$2
+  provider_fetch_result=0
+  fetch_provider_rollup_to "$repo" "$expected_head" \
+    "$provider_snapshot_deadline" "$provider_snapshot_dir" \
+    || provider_fetch_result=$?
+  case "$provider_fetch_result" in
+    0)
+      if jq -e '
+        [.nodes[] | select(
+          (.__typename == "CheckRun" and .status != "COMPLETED")
+          or (.__typename == "StatusContext"
+            and (.state == "PENDING" or .state == "EXPECTED"))
+        )] | length > 0
+      ' "$provider_snapshot_dir/provider.json" >/dev/null 2>&1; then
+        provider_result=incomplete
+        return 1
+      fi
+      provider_result=complete
+      return 0
+      ;;
+    2)
+      provider_result=rate-limited
+      return 1
+      ;;
+    *)
+      provider_result=incomplete
+      return 1
+      ;;
+  esac
+}
+
+expected_checks_need_provider() {
+  expected_file=$1
+  [ -s "$expected_file" ] || return 1
+  grep -q '::' "$expected_file"
+}
+
+decide_checkpoint() {
+  # Pure decision over the named dc_* evidence set.
+  checkpoint_decision=continue
+  case "$dc_reconcile" in
+    rate-limited | failed)
+      checkpoint_decision=observation-error
+      return 0
+      ;;
+    deferred)
+      return 0
+      ;;
+  esac
+  if [ -z "$dc_live_head" ] || [ -z "$dc_live_base" ]; then
+    checkpoint_decision=observation-error
+    return 0
+  fi
+  if [ "$dc_live_head" != "$dc_expected_head" ] \
+    || [ "$dc_live_base" != "$dc_expected_base" ]; then
+    checkpoint_decision=superseded
+    return 0
+  fi
+  if [ "$dc_provider_result" = rate-limited ]; then
+    checkpoint_decision=observation-error
+    return 0
+  fi
+  if [ "$dc_provider_result" = incomplete ]; then
+    return 0
+  fi
+  if [ "${dc_terminal:-0}" -eq 1 ]; then
+    checkpoint_decision=confirm
+    return 0
+  fi
+  return 0
+}
+
+decide_confirmation() {
+  # Pure decision over the named dc_confirm_* evidence set.
+  checkpoint_decision=continue
+  if [ "$dc_provider_result" = rate-limited ] \
+    || [ "$dc_confirm_result" = rate-limited ]; then
+    checkpoint_decision=observation-error
+    return 0
+  fi
+  if [ "$dc_confirm_result" != ok ]; then
+    checkpoint_decision=observation-error
+    return 0
+  fi
+  if [ -z "$dc_confirm_head" ] || [ -z "$dc_confirm_base" ]; then
+    return 0
+  fi
+  if [ "$dc_confirm_head" != "$dc_expected_head" ] \
+    || [ "$dc_confirm_base" != "$dc_expected_base" ]; then
+    checkpoint_decision=superseded
+    return 0
+  fi
+  if [ "${dc_confirm_terminal:-0}" -ne 1 ]; then
+    return 0
+  fi
+  checkpoint_decision=terminal
+  return 0
+}

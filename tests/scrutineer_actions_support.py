@@ -37,6 +37,7 @@ import dataclasses as dc
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import textwrap
@@ -267,9 +268,15 @@ def snippet_containing(needle: str) -> str:
     return matches[0]
 
 
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "agents" / "scripts"
+
+
 def shared_rate_limit_snippet() -> str:
-    """Return the shared rate-limit recorder block."""
-    return snippet_containing("record_rate_limit() {")
+    """Return the lines that load the shared rate-limit and check libraries."""
+    return "".join(
+        f". {shlex.quote(str(SCRIPTS_DIR / name))}\n"
+        for name in ("scrutineer-common", "scrutineer-checks")
+    )
 
 
 def _flag_value(args: Sequence[str], flag: str) -> str | None:

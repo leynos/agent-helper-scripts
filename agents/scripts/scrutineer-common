@@ -1,0 +1,396 @@
+# shellcheck shell=bash
+# Shared code for the scrutineer-* scripts: clock, shared rate-limit state,
+# option parsing, prerequisite checks and child-process cleanup.
+#
+# Source this file; it is not executable. Sourcing it only defines functions
+# and the `scrutineer_children` array, and changes no shell options.
+#
+# Rate-limit state lives in `status_state_dir` as `status-check.backoff`,
+# `status-check.blocked`, `status-check.deferred` and
+# `status-check.recovery-due`. `record_rate_limit` and
+# `recover_rate_limit_if_due` are its only writers: a read function never
+# records, so callers record after a read returns rate-limit evidence.
+#
+# The variables these functions read are set by the calling script.
+# shellcheck disable=SC2034,SC2154
+
+# -- Options ----------------------------------------------------------------- #
+
+scrutineer_usage_error() {
+  printf '%s: %s\n' "$scrutineer_script" "$1" >&2
+  printf "Try '%s --help' for the options.\n" "$scrutineer_script" >&2
+  exit 2
+}
+
+# Set every input a procedure reads, so that nothing leaks in from the
+# environment, then parse the options the calling script accepts.
+# Usage: scrutineer_parse_options "<accepted> <names>" "$@"
+scrutineer_parse_options() {
+  local accepted=" $1 " option value
+  shift
+  repo="" pr_number="" run_id="" attempt=""
+  expected_sha="" expected_head="" expected_base=""
+  bundle_dir="" assignment_bundle_dir="" status_state_dir=""
+  deadline_epoch="" execution_allowance_seconds=""
+  status_checkpoint_seconds="" reconcile_timeout_seconds=""
+  expected_checks_file="" watch_call="" call_deadline="" active_deadline=""
+  while [ "$#" -gt 0 ]; do
+    option=$1
+    case "$option" in
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      --*=*)
+        value=${option#*=}
+        option=${option%%=*}
+        shift
+        ;;
+      --*)
+        [ "$#" -ge 2 ] || scrutineer_usage_error "$option needs a value"
+        value=$2
+        shift 2
+        ;;
+      *) scrutineer_usage_error "unexpected argument: $option" ;;
+    esac
+    case "$accepted" in
+      *" ${option#--} "*) ;;
+      *) scrutineer_usage_error "unknown option: $option" ;;
+    esac
+    [ -n "$value" ] || scrutineer_usage_error "$option needs a value"
+    scrutineer_set_option "$option" "$value"
+  done
+}
+
+scrutineer_set_option() {
+  local option=$1 value=$2
+  case "$option" in
+    --repo)
+      [[ $value =~ ^([^/[:space:]]+/){1,2}[^/[:space:]]+$ ]] \
+        || scrutineer_usage_error "--repo must be [HOST/]OWNER/REPO: $value"
+      repo=$value
+      ;;
+    --pr) scrutineer_number "$option" "$value"; pr_number=$value ;;
+    --run-id) scrutineer_number "$option" "$value"; run_id=$value ;;
+    --attempt) scrutineer_number "$option" "$value"; attempt=$value ;;
+    --expected-sha) scrutineer_word "$option" "$value"; expected_sha=$value ;;
+    --expected-head) scrutineer_word "$option" "$value"; expected_head=$value ;;
+    --expected-base) scrutineer_word "$option" "$value"; expected_base=$value ;;
+    --bundle-dir) scrutineer_directory "$option" "$value"; bundle_dir=$value ;;
+    --state-dir)
+      scrutineer_directory "$option" "$value"
+      status_state_dir=$value
+      ;;
+    --watch-call) scrutineer_directory "$option" "$value"; watch_call=$value ;;
+    --deadline) scrutineer_number "$option" "$value"; deadline_epoch=$value ;;
+    --call-deadline)
+      scrutineer_number "$option" "$value"
+      call_deadline=$value
+      ;;
+    --allowance)
+      scrutineer_number "$option" "$value"
+      execution_allowance_seconds=$value
+      ;;
+    --checkpoint)
+      scrutineer_number "$option" "$value"
+      status_checkpoint_seconds=$value
+      ;;
+    --reconcile-timeout)
+      scrutineer_number "$option" "$value"
+      reconcile_timeout_seconds=$value
+      ;;
+    --expected-checks) expected_checks_file=$value ;;
+    *) scrutineer_usage_error "unknown option: $option" ;;
+  esac
+}
+
+scrutineer_number() {
+  [[ $2 =~ ^[0-9]+$ ]] \
+    || scrutineer_usage_error "$1 must be a whole number: $2"
+}
+
+scrutineer_word() {
+  [[ $2 =~ ^[^[:space:]]+$ ]] \
+    || scrutineer_usage_error "$1 must not contain spaces: $2"
+}
+
+scrutineer_directory() {
+  [ -d "$2" ] || scrutineer_usage_error "$1 is not a directory: $2"
+}
+
+# Usage: scrutineer_require_options --repo "$repo" --pr "$pr_number" ...
+scrutineer_require_options() {
+  while [ "$#" -ge 2 ]; do
+    [ -n "$2" ] || scrutineer_usage_error "$1 is required"
+    shift 2
+  done
+}
+
+scrutineer_require_commands() {
+  local name
+  for name in "$@"; do
+    if ! command -v "$name" >/dev/null 2>&1; then
+      printf '%s: required command not found: %s\n' \
+        "$scrutineer_script" "$name" >&2
+      exit 3
+    fi
+  done
+}
+
+# A later step of the fallback reads the bound of the last bounded watcher
+# call from the bundle, unless an option names it.
+scrutineer_load_watch_call() {
+  if [ -z "$watch_call" ] && [ -f "$bundle_dir/watch-latest" ]; then
+    watch_call=$(cat "$bundle_dir/watch-latest" 2>/dev/null) || watch_call=""
+  fi
+  if [ -z "$call_deadline" ] && [ -n "$watch_call" ] \
+    && [ -f "$watch_call/call.deadline" ]; then
+    call_deadline=$(cat "$watch_call/call.deadline" 2>/dev/null) \
+      || call_deadline=""
+  fi
+  active_deadline=$call_deadline
+}
+
+# -- Child processes --------------------------------------------------------- #
+# Every script stops and joins any child it starts, on every exit path. A child
+# started with `&` is tracked here until it has been waited for.
+
+scrutineer_children=()
+
+scrutineer_track() {
+  scrutineer_children+=("$1")
+}
+
+scrutineer_forget() {
+  local pid kept=()
+  for pid in ${scrutineer_children[@]+"${scrutineer_children[@]}"}; do
+    [ "$pid" = "$1" ] || kept+=("$pid")
+  done
+  scrutineer_children=(${kept[@]+"${kept[@]}"})
+}
+
+scrutineer_cleanup() {
+  local pid
+  for pid in ${scrutineer_children[@]+"${scrutineer_children[@]}"}; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  scrutineer_children=()
+}
+
+# Install the exit and signal traps. A signal ends the script through `exit`,
+# so the EXIT trap stops and joins the tracked children.
+scrutineer_trap_children() {
+  trap scrutineer_cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+# `sleep` that a signal can interrupt: bash defers a trap until a foreground
+# command ends, but not while it is in `wait`.
+scrutineer_sleep() {
+  local sleeper
+  sleep "$1" &
+  sleeper=$!
+  scrutineer_track "$sleeper"
+  wait "$sleeper" || true
+  scrutineer_forget "$sleeper"
+}
+
+# -- Clock and shared rate-limit state --------------------------------------- #
+
+now_epoch() {
+  if [ -n "${SCRUTINEER_NOW:-}" ]; then
+    printf '%s\n' "$SCRUTINEER_NOW"
+  else
+    date +%s
+  fi
+}
+
+recover_rate_limit_if_due() {
+  recovery_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+  recovery_file="$recovery_dir/status-check.recovery-due"
+  [ -f "$recovery_file" ] || return 0
+  recovery_resource=$(sed -n '1p' "$recovery_file" 2>/dev/null \
+    || echo core)
+  recovery_not_before=$(sed -n '2p' "$recovery_file" 2>/dev/null \
+    || echo 0)
+  recovery_seconds=${1:-5}
+  if [ "$recovery_seconds" -gt 5 ]; then recovery_seconds=5; fi
+  if [ "$recovery_seconds" -le 0 ]; then return 1; fi
+  recovery_host=${GH_HOST:-github.com}
+  case "${repo:-}" in
+    */*/*) recovery_host=${repo%%/*} ;;
+  esac
+  recovery_reset=$(timeout "${recovery_seconds}s" gh api rate_limit \
+    --hostname "$recovery_host" \
+    --jq ".resources.${recovery_resource}.reset" 2>/dev/null) \
+    || recovery_reset=""
+  rm -f "$recovery_file"
+  existing_backoff=$(cat \
+    "$recovery_dir/status-check.backoff" 2>/dev/null || echo 0)
+  if [ -n "$recovery_reset" ] && [ "$recovery_reset" -gt 0 ]; then
+    if [ "${recovery_not_before:-0}" -gt "$recovery_reset" ]; then
+      recovery_reset=$recovery_not_before
+    fi
+    if [ "$existing_backoff" -gt "$recovery_reset" ]; then
+      recovery_reset=$existing_backoff
+    fi
+    printf '%s\n' "$recovery_reset" \
+      > "$recovery_dir/status-check.backoff"
+    printf 'backoff until %s\n' "$recovery_reset" \
+      > "$recovery_dir/status-check.deferred"
+    return 1
+  fi
+  : > "$recovery_dir/status-check.blocked"
+  printf 'blocked: no usable reset after recovery\n' \
+    > "$recovery_dir/status-check.deferred"
+  return 1
+}
+
+now_epoch_ns() {
+  if [ -n "${SCRUTINEER_NOW_NS:-}" ]; then
+    printf '%s\n' "$SCRUTINEER_NOW_NS"
+  elif [ -n "${SCRUTINEER_NOW:-}" ]; then
+    printf '%s000000000\n' "$SCRUTINEER_NOW"
+  else
+    date +%s%N
+  fi
+}
+
+status_gate_active() {
+  status_gate_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+  if [ -f "$status_gate_dir/status-check.blocked" ] \
+    || [ -f "$status_gate_dir/status-check.recovery-due" ]; then
+    return 0
+  fi
+  status_gate_backoff=$(cat \
+    "$status_gate_dir/status-check.backoff" 2>/dev/null || echo 0)
+  [ "$(now_epoch)" -lt "$status_gate_backoff" ]
+}
+
+parse_rate_limit() {
+  # Pure parser: read retry/reset evidence from a stderr file.
+  rate_stderr=$1
+  parsed_retry_after=$(sed -n \
+    's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
+    "$rate_stderr" 2>/dev/null | head -n 1)
+  parsed_reset_at=$(sed -n \
+    's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
+    "$rate_stderr" 2>/dev/null | head -n 1)
+}
+
+rate_limit_policy() {
+  # Pure policy: choose the backoff from headers, quota and prior state.
+  policy_now=$1
+  policy_retry=$2
+  policy_reset=$3
+  policy_api_state=$4
+  policy_existing=$5
+  policy_backoff=0
+  policy_had_reset=0
+  if [ -n "$policy_reset" ] && [ "$policy_reset" -gt "$policy_now" ]; then
+    policy_backoff=$policy_reset
+    policy_had_reset=1
+  fi
+  if [ -n "$policy_retry" ]; then
+    policy_retry_until=$(( policy_now + policy_retry ))
+    if [ "$policy_retry_until" -gt "$policy_backoff" ]; then
+      policy_backoff=$policy_retry_until
+    fi
+  fi
+  if [ -n "$policy_api_state" ]; then
+    policy_remaining=${policy_api_state%% *}
+    policy_reset_at=${policy_api_state##* }
+    if [ "$policy_remaining" -eq 0 ] 2>/dev/null \
+      && [ "$policy_reset_at" -gt 0 ]; then
+      policy_backoff=$policy_reset_at
+      policy_had_reset=1
+      policy_floor=$(( policy_now + 60 ))
+      if [ "$policy_floor" -gt "$policy_backoff" ]; then
+        policy_backoff=$policy_floor
+      fi
+    elif [ "$policy_remaining" -gt 0 ] 2>/dev/null; then
+      policy_backoff=$(( policy_now + 60 ))
+    fi
+  fi
+  if [ -z "$policy_retry" ] && [ "$policy_had_reset" -eq 1 ]; then
+    policy_floor=$(( policy_now + 60 ))
+    if [ "$policy_floor" -gt "$policy_backoff" ]; then
+      policy_backoff=$policy_floor
+    fi
+  fi
+  if [ "$policy_existing" -gt "$policy_backoff" ]; then
+    policy_backoff=$policy_existing
+  fi
+}
+
+probe_rate_limit() {
+  # Read-only quota probe. Sets probe_state and probe_recovery_due.
+  probe_resource=$1
+  probe_deadline=$2
+  probe_now=$3
+  probe_state=""
+  probe_recovery_due=0
+  probe_timeout=5
+  if [ "$probe_deadline" -gt 0 ]; then
+    probe_remaining=$(( probe_deadline - probe_now ))
+    if [ "$probe_remaining" -le 0 ]; then
+      probe_recovery_due=1
+      return 0
+    fi
+    if [ "$probe_remaining" -lt "$probe_timeout" ]; then
+      probe_timeout=$probe_remaining
+    fi
+  fi
+  probe_host=${GH_HOST:-github.com}
+  case "${repo:-}" in
+    */*/*) probe_host=${repo%%/*} ;;
+  esac
+  probe_state=$(timeout "${probe_timeout}s" \
+    gh api rate_limit --hostname "$probe_host" \
+    --jq ".resources.${probe_resource} | \"\(.remaining) \(.reset)\"" \
+    2>/dev/null) || probe_state=""
+}
+
+record_rate_limit() {
+  # The only writer of status-check rate-limit state.
+  rate_stderr=$1
+  rate_resource=${2:-core}
+  status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+  parse_rate_limit "$rate_stderr"
+  now=$(now_epoch)
+  existing_backoff=$(cat \
+    "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
+  rate_api_state=""
+  rate_deadline=${3:-${active_deadline:-0}}
+  if [ -z "$parsed_retry_after" ] \
+    && [ "$existing_backoff" -le "$now" ]; then
+    probe_rate_limit "$rate_resource" "$rate_deadline" "$now"
+    rate_api_state=$probe_state
+    if [ "$probe_recovery_due" -eq 1 ]; then
+      {
+        printf '%s\n' "$rate_resource"
+        printf '%s\n' "$(( now + 60 ))"
+      } > "$status_state_dir/status-check.recovery-due"
+      printf 'recovery due in a new call\n' \
+        > "$status_state_dir/status-check.deferred"
+      return 0
+    fi
+  fi
+  rate_limit_policy "$now" "$parsed_retry_after" "$parsed_reset_at" \
+    "$rate_api_state" "$existing_backoff"
+  rate_backoff=$policy_backoff
+  if [ "$rate_backoff" -gt "$now" ]; then
+    printf '%s\n' "$rate_backoff" \
+      > "$status_state_dir/status-check.backoff"
+    printf 'backoff until %s\n' "$rate_backoff" \
+      > "$status_state_dir/status-check.deferred"
+  else
+    : > "$status_state_dir/status-check.blocked"
+    printf 'blocked: status read needs a reset\n' \
+      > "$status_state_dir/status-check.deferred"
+  fi
+}
+
