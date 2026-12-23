@@ -742,3 +742,20 @@ Run it again after updating. Before doing so, note that:
 - a `config.toml` that is otherwise invalid TOML, for example with a repeated
   table, now stops the installer, where it was previously appended to;
 - `uv` is required.
+
+## The scrutineer runs installed scripts
+
+The `scrutineer` agent no longer carries its monitoring procedures as shell in
+its instructions. They are the `scrutineer-*` scripts under `agents/scripts`,
+declared under `agent_tools_subagent_scripts` in `agents/subagents.yml`.
+Evidence file names and contents are unchanged, except that each `watch-call-*`
+directory also holds `call.deadline` and a review-thread collection writes its
+own `review-threads-*` directory.
+
+### Migrating
+
+Install the scripts together with the agent definition, with
+`install-sub-agents` or through the provisioning role that reads the manifest.
+A definition installed without them reports `infrastructure-error` for every
+monitoring assignment. The decision is recorded in
+[ADR 0010](adrs/adr-0010-scrutineer-procedures-ship-as-scripts.md).

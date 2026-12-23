@@ -908,6 +908,9 @@ recorded drift form now carries one canonical replacement for every consumer.
     after whitespace normalization, every shipped description is a complete
     sentence no longer than 120 characters. Keep detailed routing cases and
     procedures in the loaded skill body rather than extending the description.
+- `make agent-script-lint`
+  - Runs `shellcheck` over every file under `agents/scripts`, and fails when
+    there is none or `shellcheck` is not installed; wired into `make lint`.
 - `make shell-syntax-check`
   - Runs `bash -n` over every shell script listed in `SHELL_SCRIPTS` to catch
     syntax errors without executing any code. `SHELL_SCRIPTS` includes the
@@ -1507,8 +1510,10 @@ violation rather than silently answering a misaddressed call.
 - `GhDouble(assignment, options, *, bundle_dir)` answers `gh`. Its
   `invocations` property returns recorded argument lists, and
   `call_times(*prefix)` returns wall-clock start times for matching calls.
-- `shared_rate_limit_snippet()` and `snippet_containing(name)` extract the
-  published Bash blocks verbatim; `preamble()` binds the documented inputs.
+- `script_step(name)` returns the line that runs one script under
+  `agents/scripts` with the options bound from shell variables, and
+  `shared_libraries()` loads the two libraries so a test can call their
+  functions. `preamble()` binds the assignment's variables.
 
 `tests/fixtures/scrutineer_stream_fake_gh.sh` is the streaming fake used by
 `tests/test_scrutineer_stream_observer.py` and the property tests. It records
@@ -1531,6 +1536,49 @@ is declared as `tomlkit>=0.13,<1` in three places, which change together: the
 `PARITY_PYTEST` in the `Makefile`, for `make parity-check`; and the inline
 metadata of `scripts/install_sub_agents_cli.py`, through which `uv` provides it
 when `install-sub-agents` runs.
+
+### Scrutineer scripts
+
+The `scrutineer` instructions say when to run each script and how to report its
+result. The procedures are Bash scripts under `agents/scripts`, declared under
+`agent_tools_subagent_scripts` in `agents/subagents.yml` and installed to
+`~/.local/bin`: `executable` files with mode `0755`, `library` files with mode
+`0644`. A renamed or retired script stays in the list with `state: absent`.
+
+| Script                           | Kind       | Procedure                                       |
+| -------------------------------- | ---------- | ----------------------------------------------- |
+| `scrutineer-common`              | library    | Options, clock, rate-limit state, child cleanup |
+| `scrutineer-checks`              | library    | Provider rollup, expected checks, decisions     |
+| `scrutineer-stream-wait`         | executable | Event Streams wait                              |
+| `scrutineer-status-wait`         | executable | Status-only wait                                |
+| `scrutineer-resolve-pr-runs`     | executable | Runs behind a PR's checks                       |
+| `scrutineer-resolve-commit-runs` | executable | Runs of one commit                              |
+| `scrutineer-verify-run`          | executable | Run identity verification                       |
+| `scrutineer-watch-run`           | executable | Bounded `gh run watch`                          |
+| `scrutineer-snapshot-attempt`    | executable | Final attempt snapshot                          |
+| `scrutineer-recheck-attempt`     | executable | Latest-attempt recheck                          |
+| `scrutineer-failed-log`          | executable | Failed-step log capture                         |
+| `scrutineer-review-threads`      | executable | GraphQL review threads                          |
+
+Rules for changing them:
+
+- A script finds its libraries beside itself through `BASH_SOURCE`, so it runs
+  from the checkout and from `~/.local/bin` alike.
+- Inputs are options only. `scrutineer_parse_options` clears every input
+  variable first, so nothing leaks in from the caller's environment.
+- Each process is separate. State passes between steps through files in the
+  evidence bundle: `scrutineer-watch-run` records `call.deadline` in its
+  `watch-call-*` directory, and the snapshot, recheck and failed-log steps read
+  it through `watch-latest`.
+- Exit `0` means the step recorded its outcome, not that CI passed. `2` is a
+  usage error and `3` a missing library or command. `scrutineer-review-threads`
+  adds `4` (rate limited) and `5` (incomplete).
+- A child started with `&` is tracked with `scrutineer_track`, so the exit and
+  signal traps stop and join it. Bash defers a trap until a foreground command
+  ends, so long sleeps use `scrutineer_sleep` and every other foreground read
+  stays bounded.
+- `make lint` runs `agent-script-lint`, which needs `shellcheck` and checks
+  every file under `agents/scripts`.
 
 ### Scrutineer operating contract
 
@@ -1684,7 +1732,7 @@ duplicate names from different providers are kept distinct. The reader follows
 `pageInfo.endCursor` through at most ten pages and accepts a complete result
 within that bound. An absent connection, a missing or non-advancing cursor, an
 exceeded bound, or a failed page is incomplete evidence for that checkpoint,
-not a missing check. The shared block defines `fetch_provider_rollup_to`,
+not a missing check. The scripts define `fetch_provider_rollup_to`,
 `fetch_live_candidate`, `gather_reconcile_evidence`, and `confirm_read` as
 command steps; `expected_entry_present`, `provider_entry_present`, and
 `live_candidate_matches` as pure predicates; and `decide_checkpoint` and
@@ -1693,7 +1741,7 @@ command steps; `expected_entry_present`, `provider_entry_present`, and
 otherwise calls `date +%s`, and `status_gate_active`, which both procedures use
 instead of repeating the backoff and block file checks. `record_rate_limit` and
 its bounded recovery step are the only writers of `status-check.backoff` and
-`status-check.blocked`; the other snippets record only scheduling and evidence
+`status-check.blocked`; the other steps record only scheduling and evidence
 files such as `status-check.due`, `status.refresh`, `run-list.failed`, and
 `verification.incomplete`. A failed PR read is `observation-error`; an
 incomplete provider page holds the checkpoint open rather than becoming a
@@ -1852,16 +1900,18 @@ on watcher success with `&&`, and retrieval exit codes are recorded separately
 from the observed Actions conclusion. Logs stay private, and secrets are
 redacted from any excerpts.
 
-`agents/subagents.yml` is the single authoritative copy of these procedures.
+The scripts under `agents/scripts` are the single authoritative copy of these
+procedures; see [Scrutineer scripts](#scrutineer-scripts).
 `tests/test_scrutineer_actions_discovery.py` and
-`tests/test_scrutineer_actions_procedures.py` extract the `bash` snippets from
-the manifest's `instructions` body and execute them against a `gh` double that
-validates repository, run ID, attempt, commit SHA, and required flags, so the
-tests cannot drift from the published Actions contract. The stream and fallback
-suites execute the published snippets directly:
-`tests/test_scrutineer_stream_observer.py` runs the observer loop against a
+`tests/test_scrutineer_actions_procedures.py` run them against a `gh` double
+that validates repository, run ID, attempt, commit SHA, and required flags. The
+stream and fallback suites run them too:
+`tests/test_scrutineer_stream_observer.py` runs the observer against a
 streaming fake `gh`, covering reconciliation before listener exit, the
 resubscription notice, a status-only wake-up, and a transport error.
+`tests/test_scrutineer_scripts.py` covers option handling, exit statuses,
+installed copies, signal handling, review-thread paging, and the agreement
+between the manifest, the instructions and the shipped files.
 `tests/test_vk_watch_procedure.py` does the same for the `vk watch` block: it
 extracts the one `bash` block from `operations.md`, runs it under `bash -e`
 against a stub `vk`, `gh` and `date`, and covers every exit code, the rerun,

@@ -266,50 +266,50 @@ Record the live PR URL, base, head, and the complete applicable check set
 before listening. The set includes non-required, skipped, and non-Actions
 checks; do not reduce it to `gh pr checks --required`.
 
-The executable observer, including its bounded preflight, shared-backoff gate,
-listener lifecycle, reconciliation, rate-limit persistence, and per-call
-evidence, is published once in
-[`agents/subagents.yml`](https://github.com/leynos/agent-helper-scripts/blob/main/agents/subagents.yml)
-under the scrutineer instructions. This section defines the contract it must
-satisfy rather than restating the script.
+The observer, including its bounded preflight, shared-backoff gate, listener
+lifecycle, reconciliation, rate-limit persistence, and per-call evidence, is the
+`scrutineer-stream-wait` script, published once under
+[`agents/scripts`](https://github.com/leynos/agent-helper-scripts/tree/main/agents/scripts)
+and installed to `~/.local/bin`. Run it, with `--help` for its options and
+exit statuses; do not retype it. This section defines the contract it satisfies.
 
-Record `execution_allowance_seconds` from the runtime's foreground limit
-(default 1800), `status_checkpoint_seconds` from the assignment (default 60),
-and `reconcile_timeout_seconds` (default 30). Record the expected check names
-for this candidate in `$bundle_dir/expected-checks.txt`, one per line, and
-capture the expected head and base. A plain entry matches a check name or
-commit-status context, not a workflow name. Check the shared
-`status-check.backoff` and `status-check.blocked` state before resolving the
-URL; while it is active, record `stop_reason=backoff` and start no listener. A
-rate-limited URL read records the shared state too. A failed copy of a
-non-empty expected-checks input is an observation error, not an empty list. Run
-the listener as a joined background child of one foreground observer call; the
-call does not return until that child is joined. The observer reads the child's
-local logs, reconciles after every attach or reconnect notice and every event,
-and performs an independent status checkpoint at each interval. Each call
-writes to its own `stream-call-*` directory. The listener's own timeout leaves
-a five-second cleanup margin inside the selected bound. Each reconciliation
-reads the complete `statusCheckRollup` from `gh pr view`, not the deduplicated
-`gh pr checks` view, so duplicate names from different providers and optional
-failures remain visible. If `$bundle_dir/expected-checks.txt` is non-empty,
-every named check or context must appear before the set can be terminal. A
-`workflow::name` entry additionally requires a check-suite app slug/name or a
-status creator login from one bounded GraphQL query over the commit's
-`statusCheckRollup.contexts` when the rollup row omits provider identity. That
-query must be complete: an absent connection, a missing cursor, a cursor that
-does not advance, or more than ten pages is incomplete evidence, not a missing
-check, and is left for the next checkpoint. Each read is bounded by
-`reconcile_timeout_seconds` and the remaining call deadline. A failed or
-timed-out `gh pr view` records `observation-error`, as does a `gh pr checks`
-exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
-standard error. A `124` is the bounded read itself, not a transport failure. A
-rate-limited `gh pr view` skips the `gh pr checks` request for that checkpoint
-and records the shared backoff or block; a rate-limited `gh pr checks` records
-the same. A `gh pr checks` exit `8` or `124`, or an empty table, keeps the wait
-open until the next complete read, because a rerun can start between the two
-reads. Before a terminal stop, one bounded `gh pr view` read revalidates the
-live head and base; a change records `superseded`. A changed head or base
-records `superseded`, never `terminal`.
+Pass `--allowance` from the runtime's foreground limit (default 1800),
+`--checkpoint` from the assignment (default 60), and `--reconcile-timeout`
+(default 30), all in seconds. Record the expected check names for this
+candidate in `$bundle_dir/expected-checks.txt`, one per line, and capture the
+expected head and base. A plain entry matches a check name or commit-status
+context, not a workflow name. Check the shared `status-check.backoff` and
+`status-check.blocked` state before resolving the URL; while it is active,
+record `stop_reason=backoff` and start no listener. A rate-limited URL read
+records the shared state too. A failed copy of a non-empty expected-checks
+input is an observation error, not an empty list. Run the listener as a joined
+background child of one foreground observer call; the call does not return
+until that child is joined. The observer reads the child's local logs,
+reconciles after every attach or reconnect notice and every event, and performs
+an independent status checkpoint at each interval. Each call writes to its own
+`stream-call-*` directory. The listener's own timeout leaves a five-second
+cleanup margin inside the selected bound. Each reconciliation reads the complete
+`statusCheckRollup` from `gh pr view`, not the deduplicated `gh pr checks`
+view, so duplicate names from different providers and optional failures remain
+visible. If `$bundle_dir/expected-checks.txt` is non-empty, every named check
+or context must appear before the set can be terminal. A `workflow::name` entry
+additionally requires a check-suite app slug/name or a status creator login
+from one bounded GraphQL query over the commit's `statusCheckRollup.contexts`
+when the rollup row omits provider identity. That query must be complete: an
+absent connection, a missing cursor, a cursor that does not advance, or more
+than ten pages is incomplete evidence, not a missing check, and is left for the
+next checkpoint. Each read is bounded by `reconcile_timeout_seconds` and the
+remaining call deadline. A failed or timed-out `gh pr view` records
+`observation-error`, as does a `gh pr checks` exit other than `0`, `1`, `8`, or
+`124` or a rate-limit response named on its standard error. A `124` is the
+bounded read itself, not a transport failure. A rate-limited `gh pr view` skips
+the `gh pr checks` request for that checkpoint and records the shared backoff
+or block; a rate-limited `gh pr checks` records the same. A `gh pr checks` exit
+`8` or `124`, or an empty table, keeps the wait open until the next complete
+read, because a rerun can start between the two reads. Before a terminal stop,
+one bounded `gh pr view` read revalidates the live head and base; a change
+records `superseded`. A changed head or base records `superseded`, never
+`terminal`.
 
 The observer polls only local log files between GitHub reads; the independent
 status checkpoint is the only periodic API read. Each call writes its own
@@ -362,22 +362,26 @@ event does not mean every check completed.
 
 ### Bounded CI polling fallback
 
-Use the scrutineer's published Actions monitoring procedure in
-[`agents/subagents.yml`](https://github.com/leynos/agent-helper-scripts/blob/main/agents/subagents.yml)
+Use the scrutineer's scripts, published under
+[`agents/scripts`](https://github.com/leynos/agent-helper-scripts/tree/main/agents/scripts),
 when the stream does not apply, and to capture run and attempt evidence after
-a stream event. That procedure resolves candidates, verifies every run
-identity, watches with `gh run watch --exit-status`, snapshots the observed
-attempt, and captures private failure logs. When a pull request has no
-candidate Actions run, it reads the complete `statusCheckRollup` directly on
-the same bounded schedule, without a watcher, revalidates the live head and
-base, requires every expected check, and stops on a terminal observation,
-supersession, a block, or the call bound. It preserves `status-check.last`
-across calls so the next read is due no more often than every 60 seconds,
-refreshes the Actions run links before a terminal stop so a newly started run
-is verified and watched as `new-runs`, and revalidates the live head and base
-after that refresh before accepting a terminal observation. A `bounded-call`
-stop means the foreground allowance expired first, while `deadline` means no
-assignment budget remains.
+a stream event: `scrutineer-resolve-pr-runs` or
+`scrutineer-resolve-commit-runs`, then for each run `scrutineer-verify-run`,
+`scrutineer-watch-run`, `scrutineer-snapshot-attempt`,
+`scrutineer-recheck-attempt` and `scrutineer-failed-log`;
+`scrutineer-status-wait` covers a pull request with no Actions run. They
+resolve candidates, verify every run identity, watches with
+`gh run watch --exit-status`, snapshots the observed attempt, and captures
+private failure logs. When a pull request has no candidate Actions run, it
+reads the complete `statusCheckRollup` directly on the same bounded schedule,
+without a watcher, revalidates the live head and base, requires every expected
+check, and stops on a terminal observation, supersession, a block, or the call
+bound. It preserves `status-check.last` across calls so the next read is due no
+more often than every 60 seconds, refreshes the Actions run links before a
+terminal stop so a newly started run is verified and watched as `new-runs`, and
+revalidates the live head and base after that refresh before accepting a
+terminal observation. A `bounded-call` stop means the foreground allowance
+expired first, while `deadline` means no assignment budget remains.
 
 Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment
@@ -438,17 +442,15 @@ watcher/API failures separately from actual CI failures. Preserve the evidence
 bundle and identify the next observation or supervisor decision needed.
 ```
 
-Fallback watcher operations:
+Fallback watcher operations, each a foreground command that takes `--help`:
 
 ```bash
-# watch_seconds is a positive remaining bound from the scrutineer procedure.
-if [ "${watch_seconds:-0}" -gt 0 ]; then
-  timeout "${watch_seconds}s" gh run watch RUN_ID --repo OWNER/REPO \
-    --exit-status --interval 30
-fi
-# Retrieve failed-step logs only through the scrutineer's gated step: it
-# requires no active shared backoff and a current completed non-success
-# attempt snapshot.
+scrutineer-watch-run --repo OWNER/REPO --run-id RUN_ID --pr PR_NUMBER \
+  --bundle-dir BUNDLE --state-dir ASSIGNMENT_BUNDLE --deadline EPOCH
+# Failed-step logs come only through the gated step: it requires no active
+# shared backoff and a current completed non-success attempt snapshot.
+scrutineer-failed-log --repo OWNER/REPO --run-id RUN_ID --attempt ATTEMPT \
+  --bundle-dir BUNDLE --state-dir ASSIGNMENT_BUNDLE
 ```
 
 If failed-step logs are unavailable, preserve that error and obtain the

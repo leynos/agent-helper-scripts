@@ -1995,6 +1995,13 @@ stateDiagram-v2
 that follows. A verdict describes one hypothesis; a status describes the whole
 report.*
 
+`scrutineer` monitors GitHub through the `scrutineer-*` scripts in
+`agents/scripts`, which the manifest declares and provisioning installs to
+`~/.local/bin`. They need `bash`, `gh`, `jq` and `timeout`, and each takes
+`--help`. If one is missing, the agent reports `infrastructure-error` naming
+the script and the install command `install-sub-agents`; it does not improvise
+the procedure.
+
 `scrutineer` runs a summoned assignment in up to three modes: the deterministic
 local commit gates, an optional `coderabbit review --agent` pass run only when
 explicitly requested, and GitHub Actions monitoring. A monitoring-only
