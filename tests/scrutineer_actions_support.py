@@ -1,11 +1,9 @@
-"""Shared harness for executing Scrutineer's published Actions procedures.
+"""Shared harness for running Scrutineer's GitHub Actions scripts.
 
-The `scrutineer` entry in `agents/subagents.yml` publishes its GitHub Actions
-workflow as fenced `bash` snippets. These helpers extract those snippets and run
-them verbatim against a cmd-mox `gh` double, so the manifest stays the single
-authoritative copy of the procedure. Nothing here restates a procedure: a test
-that pasted its own copy would keep passing once the manifest drifted, which is
-the regression most worth catching.
+The `scrutineer` entry in `agents/subagents.yml` tells the agent to run the
+`scrutineer-*` scripts under `agents/scripts`. These helpers run those same
+scripts against a cmd-mox `gh` double, so the shipped files stay the single
+authoritative copy of each procedure.
 
 The double is deliberately strict. It validates the repository, run ID, attempt,
 commit SHA, PR number, and the flags each subcommand must carry, and records a
@@ -48,7 +46,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from cmd_mox.ipc import Invocation
-from subagent_manifest import load_subagent_entry
 
 T = typ.TypeVar("T")
 
@@ -72,8 +69,6 @@ MISSING_PREREQUISITES = [
     )
     if path is None
 ]
-
-BASH_FENCE_RE = re.compile(r"```bash\n(?P<body>.*?)```", re.DOTALL)
 
 # Real `gh pr checks` output is `name<TAB>status<TAB>elapsed<TAB>url<TAB>desc`.
 # Actions links carry `/actions/runs/<run>/job/<job>`; app checks carry a
@@ -242,34 +237,6 @@ class Assignment:
     base_oid: str = "b47e6a1c9d2f3e4a5b6c7d8e9f0a1b2c3d4e5f60"
 
 
-def scrutineer_snippets() -> list[str]:
-    """Return every fenced bash snippet from Scrutineer's instructions."""
-    instructions = typ.cast("str", load_subagent_entry("scrutineer")["instructions"])
-    return [
-        textwrap.dedent(match.group("body"))
-        for match in BASH_FENCE_RE.finditer(instructions)
-    ]
-
-
-def snippet_containing(needle: str) -> str:
-    """Return the single published snippet containing ``needle``.
-
-    Selecting by content rather than by position keeps each test bound to the
-    procedure it exercises, so reordering the manifest cannot silently swap one
-    procedure for another.
-    """
-    if needle in SCRIPT_OPTIONS:
-        return script_step(needle)
-    matches = [snippet for snippet in scrutineer_snippets() if needle in snippet]
-    if len(matches) != 1:
-        message = (
-            f"expected exactly one published snippet containing {needle!r}, "
-            f"found {len(matches)}"
-        )
-        raise AssertionError(message)
-    return matches[0]
-
-
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "agents" / "scripts"
 
 # The harness binds the assignment as shell variables. Each option of a script
@@ -307,6 +274,29 @@ _WAIT_OPTIONAL = ("allowance", "checkpoint", "reconcile-timeout", "expected-chec
 SCRIPT_OPTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "scrutineer-stream-wait": (_WAIT_REQUIRED, _WAIT_OPTIONAL),
     "scrutineer-status-wait": (_WAIT_REQUIRED, _WAIT_OPTIONAL),
+    "scrutineer-resolve-pr-runs": (("repo", "pr", "bundle-dir", "state-dir"), ()),
+    "scrutineer-resolve-commit-runs": (
+        ("repo", "expected-sha", "bundle-dir", "state-dir"), (),
+    ),
+    "scrutineer-verify-run": (
+        ("repo", "run-id", "expected-sha", "bundle-dir", "state-dir"),
+        ("pr", "expected-base"),
+    ),
+    "scrutineer-watch-run": (
+        ("repo", "run-id", "bundle-dir", "state-dir", "deadline"),
+        ("pr", "allowance", "checkpoint", "reconcile-timeout"),
+    ),
+    "scrutineer-snapshot-attempt": (
+        ("repo", "run-id", "attempt", "bundle-dir", "state-dir"),
+        ("deadline", "reconcile-timeout"),
+    ),
+    "scrutineer-recheck-attempt": (
+        ("repo", "run-id", "attempt", "bundle-dir", "state-dir"),
+        ("pr", "expected-head", "expected-base", "deadline", "reconcile-timeout"),
+    ),
+    "scrutineer-failed-log": (
+        ("repo", "run-id", "attempt", "bundle-dir", "state-dir"), (),
+    ),
 }
 
 
@@ -909,14 +899,14 @@ def assert_gh_is_doubled(environment: dict[str, str], shim_dir: Path) -> None:
 
 
 def preamble(assignment: Assignment, *, deadline_offset: int = 300) -> str:
-    """Bind the variables the published snippets assume are already set.
+    """Bind the assignment's variables that the script steps are given.
 
-    ``set -u`` is deliberate: an unbound variable in a published snippet is a
-    defect in the manifest, not something the harness should paper over.
+    ``set -eu`` is deliberate: an unbound variable or a script that fails is a
+    defect, not something the harness should paper over.
     """
     return textwrap.dedent(
         f"""\
-        set -u
+        set -eu
         repo="{assignment.repo}"
         pr_number="{assignment.pr_number}"
         run_id="{assignment.run_id}"

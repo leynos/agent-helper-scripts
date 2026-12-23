@@ -272,13 +272,15 @@ status_gate_active() {
 
 parse_rate_limit() {
   # Pure parser: read retry/reset evidence from a stderr file.
+  # `head` may close the pipe before `sed` has finished, which under pipefail
+  # fails the pipeline although the first value was read.
   rate_stderr=$1
   parsed_retry_after=$(sed -n \
     's/.*[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' \
-    "$rate_stderr" 2>/dev/null | head -n 1)
+    "$rate_stderr" 2>/dev/null | head -n 1) || :
   parsed_reset_at=$(sed -n \
     's/.*[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *\([0-9][0-9]*\).*/\1/p' \
-    "$rate_stderr" 2>/dev/null | head -n 1)
+    "$rate_stderr" 2>/dev/null | head -n 1) || :
 }
 
 rate_limit_policy() {

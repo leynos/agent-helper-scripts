@@ -80,6 +80,14 @@ agent_tools_subagent_scripts:
     kind: library
   - name: scrutineer-stream-wait
   - name: scrutineer-status-wait
+  - name: scrutineer-resolve-pr-runs
+  - name: scrutineer-resolve-commit-runs
+  - name: scrutineer-verify-run
+  - name: scrutineer-watch-run
+  - name: scrutineer-snapshot-attempt
+  - name: scrutineer-recheck-attempt
+  - name: scrutineer-failed-log
+  - name: scrutineer-review-threads
 
 agent_tools_subagents:
   - name: wyvern
@@ -805,12 +813,11 @@ agent_tools_subagents:
         every character outside the set `[A-Za-z0-9._-]` with `-`, so
         slashes, spaces, and shell metacharacters (`;`, `$`, backticks,
         `|`) can neither break the log path nor inject into the command.
-      - Run each gate with the log path held in a quoted variable, e.g.
-        `log_file="/tmp/<action>-<project>-<branch>.out"; set -o pipefail;
-        make <target> 2>&1 | tee "$log_file"`, so the path stays quoted
-        and a gate failure is not masked by tee's exit status. The
-        redirected file is the canonical evidence; quote excerpts from it
-        in the report rather than re-running the gate.
+      - Run each gate with the log path held in a quoted variable, so the path
+        stays quoted and a gate failure is not masked by tee's exit status, e.g.
+        `log_file="/tmp/<action>-<project>-<branch>.out"; set -o pipefail; make <target> 2>&1 | tee "$log_file"`.
+        The redirected file is the canonical evidence; quote excerpts from it in the
+        report rather than re-running the gate.
       - If two gates would collide on the same log file (for example,
         two consecutive `test` runs in one session), append a numeric
         suffix `-2`, `-3`, etc., so prior evidence is not overwritten.
@@ -870,84 +877,15 @@ agent_tools_subagents:
         each response, stderr, and exit status. Do not rely only on
         `gh pr checks`, a review summary, or the newest comment.
 
-      - Use GraphQL `PullRequest.reviewThreads` and each thread's
-        `isResolved` value to filter inline review threads. Drop resolved
-        threads. For every unresolved thread, retain its comment IDs, authors,
-        bodies, paths, current and original line numbers, and commit SHAs. Page
-        through `reviewThreads` with its own `$threadCursor`: after each page,
-        pass that response's `reviewThreads.pageInfo.endCursor` as
-        `$threadCursor` for the next outer page, repeating until
-        `reviewThreads.pageInfo.hasNextPage` is false. The initial query also
-        fetches each thread's first 100 comments. If a thread's nested comments
-        connection reports `hasNextPage: true`, make a separate node lookup for
-        that thread using its ID, passing the initial thread result's
-        `comments.pageInfo.endCursor` as `$commentsCursor` to start the next
-        page. For each follow-up query, pass that same thread's returned
-        `comments.pageInfo.endCursor` as `$commentsCursor` in the next node
-        lookup for that thread, repeating until `comments.pageInfo.hasNextPage`
-        is false. Keep the thread ID with
-        every fetched comment page and retain all the comment fields shown
-        below. This extra query is required because the outer `reviewThreads`
-        cursor advances only the thread connection; it cannot advance a nested
-        comments connection.
-
-        ```graphql
-        query($owner: String!, $name: String!, $number: Int!, $threadCursor: String) {
-          repository(owner: $owner, name: $name) {
-            pullRequest(number: $number) {
-              reviewThreads(first: 100, after: $threadCursor) {
-                nodes {
-                  id
-                  isResolved
-                  path
-                  line
-                  originalLine
-                  comments(first: 100) {
-                    nodes {
-                      databaseId
-                      author { login }
-                      body
-                      commit { oid }
-                      originalCommit { oid }
-                      path
-                      line
-                      originalLine
-                      url
-                    }
-                    pageInfo { hasNextPage endCursor }
-                  }
-                }
-                pageInfo { hasNextPage endCursor }
-              }
-            }
-          }
-        }
-        ```
-
-        ```graphql
-        query($threadId: ID!, $commentsCursor: String) {
-          node(id: $threadId) {
-            ... on PullRequestReviewThread {
-              id
-              comments(first: 100, after: $commentsCursor) {
-                nodes {
-                  databaseId
-                  author { login }
-                  body
-                  commit { oid }
-                  originalCommit { oid }
-                  path
-                  line
-                  originalLine
-                  url
-                }
-                pageInfo { hasNextPage endCursor }
-              }
-            }
-          }
-        }
-        ```
-
+      - Collect inline review threads with the installed script, which pages the
+        thread connection and each thread's comments connection to the end:
+        `scrutineer-review-threads --repo "$repo" --pr "$pr_number" --bundle-dir "$bundle_dir"`.
+        Read `unresolved-threads.json` in the `call_dir` it prints: it holds every
+        unresolved thread with its comment IDs, authors, bodies, paths, current and
+        original line numbers and commit SHAs, and resolved threads are already
+        dropped. Exit `0` is a complete collection. Exit `4` is a rate limit: apply
+        the rate-limit rule below and rerun at most once. Exit `5`, or any other
+        failure, is incomplete evidence: report it as a gap, never as no findings.
       - Keep a PR review as current only when its `commit_id` equals the
         refreshed head SHA. Mark reviews on older commits `stale`, preserve
         their IDs, and do not count them as a review of the current head. A
@@ -1070,759 +1008,123 @@ agent_tools_subagents:
         terminal. On a changed head or base, retain the earlier evidence as
         superseded and reassess the new candidate. An event is a prompt to
         refresh, never a verdict.
-      - Run the monitoring snippets below in one shell. The shared
-        `record_rate_limit` command step, built from the pure
-        `parse_rate_limit` and `rate_limit_policy` helpers and the read-only
-        `probe_rate_limit` quota read, is the only writer of
-        `status-check.*` rate-limit state. `checkpoint_cycle`, the
-        status-only loop, and the pre- and post-watch refresh steps call it
-        after a read returns rate-limit evidence. A read function itself
-        never calls the recorder.
+      - The monitoring procedures are installed scripts. Run each as one foreground
+        command; never retype, edit or imitate what a script does. Each takes
+        `--help`. If a script is not found, or exits `3` naming a missing library,
+        classify the assignment `infrastructure-error`, name the missing script and
+        the install command `install-sub-agents`, and stop: do not improvise the
+        procedure.
+      - Every script takes `--repo "$repo"`, `--bundle-dir "$bundle_dir"` and,
+        except `scrutineer-review-threads`, `--state-dir "$assignment_bundle_dir"`.
+        Always pass the assignment bundle root as `--state-dir`: it holds the shared
+        `status-check.*` rate-limit backoff and block state. While that state is
+        active a script makes no request and records `<step>.deferred`; report
+        incomplete evidence, and never switch scripts to get round a backoff.
+      - Exit statuses are the same for the monitoring scripts below: `0`, the step
+        ran and recorded its outcome, which is not a verdict, so read the printed
+        lines and the files; `2`, a usage error, so correct the options once; `3`, a
+        missing library or command; `129`, `130` or `143`, stopped by a signal; any
+        other status, report `infrastructure-error` with the message.
+      - The runtime's foreground limit must cover a whole call. Pass it, or less, as
+        `--allowance SECONDS` (default 1800) and give the command at least that
+        timeout. Pass `--deadline EPOCH`, the end of the observation budget in Unix
+        seconds.
+      - Wait scripts also take `--pr`, `--expected-head` and `--expected-base`, and
+        accept `--checkpoint` (default 60), `--reconcile-timeout` (default 30) and
+        `--expected-checks FILE`. Before the first wait, write the expected check
+        names to `$bundle_dir/expected-checks.txt`, one per line. A plain name
+        matches a check name or commit-status context, not a workflow name; a
+        `provider::name` entry also requires the app slug or name, or the status
+        creator, that owns the check.
+      - `scrutineer-stream-wait`: the Event Streams wait, when the path above is
+        eligible.
 
-        ```bash
-        . "$HOME/.local/bin/scrutineer-common"
-        . "$HOME/.local/bin/scrutineer-checks"
-        ```
+        `scrutineer-stream-wait --repo "$repo" --pr "$pr_number" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir" --deadline "$deadline_epoch" --expected-head "$head_sha" --expected-base "$base_sha"`
 
-      - Resolve the PR URL and run the listener as a joined background child
-        of one foreground observer call. Set `execution_allowance_seconds`
-        (default 1800), `status_checkpoint_seconds` (default 60), and
-        `reconcile_timeout_seconds` (default 30). Record the expected check
-        names in `$bundle_dir/expected-checks.txt` and capture the expected
-        head and base. A plain name matches a check name or commit-status
-        context, not a workflow name; a `provider::name` entry additionally
-        requires the app slug or name, or the status creator, that owns the
-        check. Check the shared `status-check.backoff` and
-        `status-check.blocked` state before resolving the URL; while it is
-        active, record `stop_reason=backoff` and start no listener. A
-        rate-limited URL read records the shared state too. A failed copy of a
-        non-empty expected-checks input is an observation error, not an empty
-        list. Bound the call by the lesser of 30 minutes,
-        that allowance, and the remaining observation budget; reconcile after
-        each attach or reconnect notice and each event, and at every status
-        checkpoint. Each call writes its own `stream-call-*` directory and
-        points `stream-latest` at it:
-
-        ```bash
-        scrutineer-stream-wait --repo "$repo" --pr "$pr_number" --bundle-dir "$bundle_dir" \
-          --state-dir "$assignment_bundle_dir" --deadline "$deadline_epoch" \
-          --expected-head "$expected_head" --expected-base "$expected_base"
-        ```
-      - The listener prints `Listening for events.` when it attaches and
-        `Listening for events on a new subscription.` when it recreates an
-        expired or missing subscription. Treat both as attachment notices.
-        GitHub does not replay events. The reconciliation reads the complete
-        `statusCheckRollup` from `gh pr view`, not the deduplicated
-        `gh pr checks` view; when `expected-checks.txt` is non-empty, every
-        named check or context must appear before the set is terminal. A
-        failed or timed-out PR read records `observation-error`; so does a
-        `gh pr checks` exit other than `0`, `1`, `8`, or `124`, or a rate-limit
-        response named on its standard error. A `124` is the bounded read
-        itself, not a transport failure. A rate-limited `gh pr view` skips the
-        `gh pr checks` request for that checkpoint and records the shared
-        backoff or block before any further read; a rate-limited `gh pr checks`
-        records the same. A `gh pr checks` exit `8` or `124`, or an empty
-        table, prevents `terminal` at that checkpoint until the next complete
-        read, because a rerun can start between the two reads. Before a terminal stop, revalidate the
-        live head and base with one bounded `gh pr view` read; a change records
-        `superseded`. A changed head or base records `superseded`; neither is a
-        terminal stop. Each read is
-        bounded by `reconcile_timeout_seconds` and the remaining call
-        deadline, and `wait "$listen_pid" || stream_status=$?` preserves the
-        listener status under `set -e`. The snippet reconciles after every
-        notice and event and at each `status_checkpoint_seconds`, which is the
-        bounded wake-up for commit statuses that produce no suite event. A
-        terminal stop kills the listener deliberately and records
-        `stop_reason=terminal`. Treat exit status `8` as an observation
-        checkpoint: refresh and start another bounded call while
-        work remains pending and budget remains. An outer `timeout` status
-        `124` is the assignment deadline when the chosen bound was the
-        remaining assignment budget; when the execution allowance or the
-        30-minute cap expired first, treat it as another bounded-call
-        checkpoint and continue while assignment budget remains.
-        `event-stream.exit` records the stop reason, listener status, and
-        observation timestamp, one record per call. Treat any other listener or
-        API error as a transport failure, not a check verdict. A `403` naming
-        Event Streams enablement means preview access is unavailable: record
-        it and use the fallback; do not retry it. The listener's own timeout
-        leaves a five-second cleanup margin inside the selected bound. Do not
-        replace the listener's own reconnects and `Retry-After` backoff with a
-        tight retry loop. Do not delete subscriptions or mutate the PR.
-      - Stream observations are transport evidence, not run identity. A
-        PR-level suite event does not identify a workflow run or attempt.
-        After an event, re-resolve and verify candidates with the fallback
-        procedures below before recording a conclusion. Capture failure logs
-        from the observed completed non-success outcome and the recorded
-        attempt regardless of the listener's exit, and retain the final
-        latest-attempt recheck. Do not attribute an event to a run or attempt.
-
-      Bounded CI polling fallback:
-      - Use the resolution, verification, watch, snapshot, and log steps below
-        when the stream is not eligible, and for standalone Actions runs,
-        exact-commit or post-merge jobs, and commit statuses the stream does
-        not carry. Keep each Actions refresh interval at about 30 seconds and
-        read uncovered commit statuses no more often than every 60 seconds
-        while pending, within the same observation budget. Respect
-        `Retry-After` and rate-limit reset; do not switch transports to bypass
-        backoff. If the wait extends past the observation budget, record
-        incomplete evidence rather than a pass.
-      - Before resolution, verification, or any evidence read, check the shared
-        `status-check.backoff` and `status-check.blocked` state. While a
-        backoff is active or a block is unresolved, write `<step>.deferred` in
-        the bundle and make no request; report incomplete evidence. A limit
-        observed for one run therefore gates resolution and verification for
-        every later run in the same assignment.
-      - For a PR, read `gh pr view` and `gh pr checks` to identify its current
-        head, base, and check links. `gh pr checks` reports check links, not
-        run identities, and exits nonzero whenever a check is failing or
-        pending, so never gate the parse on its exit status. Parse each Actions
-        link (`/actions/runs/<id>`) for its run ID and deduplicate, because
-        every job of one run repeats that run's ID. Classify links that are not
-        Actions runs — external statuses, deployments, CodeRabbit and similar
-        apps, including checks that report no URL at all — as non-Actions
-        checks, and exclude them from run monitoring rather than treating them
-        as runs:
-
-        ```bash
-        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        recover_rate_limit_if_due 5 || :
-        if status_gate_active; then
-          printf 'resolution deferred: backoff or block\n' \
-            > "$bundle_dir/resolution.deferred"
-        else
-          pr_status=0
-          gh pr view "$pr_number" --repo "$repo" \
-            --json number,headRefOid,baseRefName \
-            > "$bundle_dir/pr.json" 2> "$bundle_dir/pr-view.stderr" \
-            || pr_status=$?
-          if grep -qiE 'rate limit|HTTP 429' \
-            "$bundle_dir/pr-view.stderr" 2>/dev/null; then
-            record_rate_limit "$bundle_dir/pr-view.stderr" graphql
-            checks_status=125
-            : > "$bundle_dir/pr-checks.tsv"
-          else
-            checks_status=0
-            gh pr checks "$pr_number" --repo "$repo" \
-              > "$bundle_dir/pr-checks.tsv" 2> "$bundle_dir/pr-checks.stderr" \
-              || checks_status=$?
-            if grep -qiE 'rate limit|HTTP 429' \
-              "$bundle_dir/pr-checks.stderr" 2>/dev/null; then
-              record_rate_limit "$bundle_dir/pr-checks.stderr" graphql
-            fi
-          fi
-          grep -oE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
-            | grep -oE '[0-9]+$' | sort -un \
-            > "$bundle_dir/candidate-runs.txt" || true
-          grep -vE '/actions/runs/[0-9]+' "$bundle_dir/pr-checks.tsv" \
-            | cut -f1 > "$bundle_dir/non-actions-checks.txt" || true
-        fi
-        ```
-
-      - A pull request whose checks are all non-Actions has no candidate run
-        to watch. Observe its uncovered commit statuses directly on the same
-        bounded schedule, without a watcher, and stop at the assignment
-        deadline. Apply the same due, backoff, block, and evidence rules:
-
-        ```bash
-        scrutineer-status-wait --repo "$repo" --pr "$pr_number" --bundle-dir "$bundle_dir" \
-          --state-dir "$assignment_bundle_dir" --deadline "$deadline_epoch" \
-          --expected-head "$expected_head" --expected-base "$expected_base"
-        ```
-
-        Each checkpoint reads the complete `statusCheckRollup` from
-        `gh pr view`, compares the live head and base with the assigned
-        candidate, and requires every name in `expected-checks.txt` before it
-        can stop. A plain name matches a check name or commit-status context,
-        not a workflow name; a `provider::name` entry additionally requires
-        the app or status creator that owns the check. A terminal checkpoint
-        re-reads the live head and base after the provider snapshot, so a
-        movement between those reads stops as `superseded` rather than
-        `terminal`. A changed head or base writes `attempt.superseded`; a read
-        failure, unresolved block, terminal observation, or the call bound
-        writes its reason to `status-only.stop`. Each checkpoint is due no more
-        often than `status_checkpoint_seconds` across calls: the loop reads
-        `status-check.last` and waits for the next interval unless
-        `status-check.due` asks for an immediate refresh. Before a terminal stop it
-        refreshes the Actions run links from `gh pr checks`; when a new run
-        appears, it appends the ID to `candidate-runs.txt` and stops as
-        `new-runs` so that run is verified and watched before the wait
-        concludes. Discovered run IDs are held in `status-only.new-runs` until the
-        confirmation succeeds, so a failed confirmation cannot turn them into
-        an accepted terminal stop. A failed or timed-out link refresh records
-        `observation-error`; a rate-limited one records the shared backoff or
-        block; a later table with a pending row continues the wait instead of
-        stopping. A `bounded-call` stop means the foreground allowance or
-        30-minute cap expired first; continue within the assignment budget.
-        Only `deadline` means no observation budget remains. Never reduce the
-        set to the deduplicated `gh pr checks` table, and never request during
-        an active backoff or block. An empty candidate run list is not
-        success.
-
-      - For an explicit commit, resolve candidates by exact commit instead.
-        This resolution stays authoritative for commit-scoped assignments.
-        Request enough results to cover every requested workflow; the default
-        result limit is not proof of completeness. An empty run list is not
-        success: record missing or not-yet-created runs and report them at the
-        deadline:
-
-        ```bash
-        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        recover_rate_limit_if_due 5 || :
-        if status_gate_active; then
-          printf 'resolution deferred: backoff or block\n' \
-            > "$bundle_dir/resolution.deferred"
-        else
-          list_status=0
-          gh run list --repo "$repo" --commit "$expected_sha" --limit 100 \
-            --json databaseId,workflowName,event,headSha,status,conclusion \
-            > "$bundle_dir/run-list.json" 2> "$bundle_dir/run-list.stderr" \
-            || list_status=$?
-          if [ "$list_status" -ne 0 ]; then
-            printf 'run list failed: exit=%s\n' "$list_status" \
-              > "$bundle_dir/run-list.failed"
-            if grep -qiE 'rate limit|HTTP 429' \
-              "$bundle_dir/run-list.stderr" 2>/dev/null; then
-              record_rate_limit "$bundle_dir/run-list.stderr"
-            fi
-          else
-            jq -r '.[].databaseId' "$bundle_dir/run-list.json" 2>/dev/null \
-              | sort -un > "$bundle_dir/candidate-runs.txt" || true
-            if [ ! -s "$bundle_dir/candidate-runs.txt" ]; then
-              printf 'no runs found for %s\n' "$expected_sha" \
-                > "$bundle_dir/candidates.missing"
-            fi
-          fi
-        fi
-        ```
-
+        It prints `stop_reason`, `stream_status` and `call_dir`, and writes
+        `event-stream.exit` and the `reconcile-<n>` files into that `stream-call-*`
+        directory. `stop_reason=terminal`: every applicable check finished on the
+        recorded candidate. `superseded`: keep the evidence as stale and reassess the
+        new head and base. `observation-error`, `pr-url-unavailable`: a read failed,
+        so it is not a verdict. `backoff`: wait for the backoff and report the gap.
+        `deadline`, or `none` with `stream_status` `8` or `124`: a bounded call
+        ended; start another while work remains pending and budget remains. A
+        listener `403` naming Event Streams enablement means preview access is
+        unavailable: record it, use the fallback and do not retry. Treat any other
+        listener error as a transport failure, not a check verdict.
+      - An event or a terminal stop does not identify a workflow run or attempt.
+        Resolve and verify the runs with the steps below before recording a run
+        conclusion, and capture failure logs whatever the listener's exit was.
+      - Use the polling fallback when the stream is not eligible, and for standalone
+        Actions runs, exact-commit or post-merge jobs, and commit statuses the stream
+        does not carry. For a PR with Actions checks and an uncovered required
+        status, keep the stream for the Actions checks and poll only that status.
+        Read uncovered statuses no more often than every 60 seconds. If the wait extends past
+        the observation budget, record incomplete evidence rather than a pass.
+      - `gh pr checks` reports check links, not run identities. Resolve candidate
+        runs for a pull request with
+        `scrutineer-resolve-pr-runs --repo "$repo" --pr "$pr_number" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir"`.
+        It writes run IDs to `candidate-runs.txt` and the other check names to
+        `non-actions-checks.txt`, and prints `resolution=done` or
+        `resolution=deferred`.
+      - For an explicit commit, resolve by that commit instead, which stays
+        authoritative for commit-scoped assignments:
+        `scrutineer-resolve-commit-runs --repo "$repo" --expected-sha "$expected_sha" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir"`.
+        It writes `candidate-runs.txt`; `candidates.missing` or `run-list.failed`
+        means the runs are unobserved. An empty run list is not success: report
+        missing or not-yet-created runs at the deadline.
+      - When a pull request has no candidate run, every check is a status: run
+        `scrutineer-status-wait` with the same options as `scrutineer-stream-wait`.
+        It prints `status_only_stop` and writes it to `status-only.stop`: `terminal`;
+        `new-runs`, so verify and watch the IDs added to `candidate-runs.txt`;
+        `superseded`; `blocked` or `observation-error`, which are incomplete
+        evidence; `bounded-call`, so run it again; `deadline`, no budget remains. An
+        empty candidate run list is not success.
+      - Create a separate `run-<id>-attempt-<n>` subdirectory of the assignment
+        bundle for each run ID and attempt, and pass it as `--bundle-dir` from here on.
+        Never overwrite an earlier attempt or another observer's evidence.
       - Confirm every candidate with `gh run view` before it enters the watch
-        or evidence steps below; only verified run identities may proceed.
-        Record the workflow name, event, headSha, URL, run ID and attempt, and
-        verify the expected commit SHA. Never substitute the latest run on a
-        branch for the assigned candidate. A PR-scoped run must expose the
-        association for the assigned PR and its base SHA; when that association
-        is absent, the run is `base-unverified` and is rejected with the reason
-        recorded, so a fork run without a run-bound base is not watched. A `pull_request` run reports the PR
-        head as its `headSha` while GitHub actually builds a synthetic merge of
-        that head into the base, so record the association rather than claiming
-        the run built the head commit itself. A rate limit or block recorded
-        by the PR base read leaves the candidate `base-unverified` and skips
-        the run-bound base read; check the shared gate again before that
-        request and never issue it during backoff. Keep post-merge integration
-        evidence separate from PR-head evidence:
-
-        ```bash
-        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        recover_rate_limit_if_due 5 || :
-        if status_gate_active; then
-          printf 'verification deferred: backoff or block\n' \
-            > "$bundle_dir/verification.deferred"
-        else
-          verify_status=0
-          gh run view "$run_id" --repo "$repo" \
-            --json databaseId,workflowName,event,headSha,status,conclusion,attempt,url \
-            > "$bundle_dir/candidate.json" 2> "$bundle_dir/candidate.stderr" \
-            || verify_status=$?
-          if [ "$verify_status" -ne 0 ] \
-            && grep -qiE 'rate limit|HTTP 429' \
-              "$bundle_dir/candidate.stderr" 2>/dev/null; then
-            record_rate_limit "$bundle_dir/candidate.stderr"
-          fi
-          observed_sha=$(jq -r '.headSha // ""' \
-            "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
-          observed_event=$(jq -r '.event // ""' \
-            "$bundle_dir/candidate.json" 2>/dev/null) || observed_event=""
-          if [ "$observed_sha" != "$expected_sha" ]; then
-            candidate_state=sha-mismatch
-          elif [ "$observed_event" = "pull_request" ]; then
-            candidate_state=pr-head-synthetic-merge
-          else
-            candidate_state=verified
-          fi
-          if { [ "$candidate_state" = verified ] \
-            || [ "$candidate_state" = pr-head-synthetic-merge ]; } \
-            && [ -n "${pr_number:-}" ]; then
-            base_status=0
-            base_json=$(timeout 10s gh pr view "$pr_number" --repo "$repo" \
-              --json baseRefOid 2> "$bundle_dir/verification-base.stderr") \
-              || base_status=$?
-            if [ "$base_status" -ne 0 ] \
-              && grep -qiE 'rate limit|HTTP 429' \
-                "$bundle_dir/verification-base.stderr" 2>/dev/null; then
-              record_rate_limit "$bundle_dir/verification-base.stderr" graphql
-            fi
-            base_oid=$(printf '%s' "$base_json" \
-              | jq -r '.baseRefOid // ""' 2>/dev/null) || base_oid=""
-            if [ "$base_status" -ne 0 ] || [ -z "$base_oid" ]; then
-              candidate_state=base-unverified
-              printf 'base read incomplete: exit=%s\n' "$base_status" \
-                > "$bundle_dir/verification.incomplete"
-            elif [ "$base_oid" != "$expected_base" ]; then
-              candidate_state=base-mismatch
-              printf 'superseded: base %s, expected %s\n' \
-                "$base_oid" "$expected_base" \
-                > "$bundle_dir/attempt.superseded"
-            fi
-          fi
-          run_base_deferred=0
-          if [ -n "${pr_number:-}" ] && status_gate_active \
-            && { [ "$candidate_state" = verified ] \
-              || [ "$candidate_state" = pr-head-synthetic-merge ]; }; then
-            run_base_deferred=1
-            candidate_state=base-unverified
-            printf 'run base read deferred: backoff or block\n' \
-              > "$bundle_dir/verification.incomplete"
-          fi
-          if [ -n "${pr_number:-}" ] && [ "$run_base_deferred" -eq 0 ] \
-            && { [ "$candidate_state" = verified ] \
-              || [ "$candidate_state" = pr-head-synthetic-merge ]; }; then
-            run_base_host=${GH_HOST:-github.com}
-            run_base_repo=$repo
-            case "$repo" in
-              */*/*)
-                run_base_host=${repo%%/*}
-                run_base_repo=${repo#*/}
-                ;;
-            esac
-            run_base_status=0
-            run_base_json=$(timeout 10s gh api \
-              "repos/$run_base_repo/actions/runs/$run_id" \
-              --hostname "$run_base_host" \
-              2> "$bundle_dir/run-base.stderr") || run_base_status=$?
-            run_base=$(printf '%s' "$run_base_json" \
-              | jq -r --arg pr "$pr_number" '
-                  .pull_requests[]?
-                  | select((.number | tostring) == $pr)
-                  | .base.sha // empty
-                ' 2>/dev/null | head -n 1) || run_base=""
-            if [ "$run_base_status" -ne 0 ] \
-              && grep -qiE 'rate limit|HTTP 429' \
-                "$bundle_dir/run-base.stderr" 2>/dev/null; then
-              record_rate_limit "$bundle_dir/run-base.stderr"
-            fi
-            if [ "$run_base_status" -ne 0 ]; then
-              candidate_state=base-unverified
-              printf 'run base read failed: exit=%s\n' \
-                "$run_base_status" \
-                > "$bundle_dir/verification.incomplete"
-            elif [ -z "$run_base" ]; then
-              candidate_state=base-unverified
-              printf 'no run-bound base for the assigned PR; rejecting\n' \
-                > "$bundle_dir/verification.incomplete"
-            elif [ "$run_base" != "$expected_base" ]; then
-              candidate_state=base-mismatch
-              printf 'superseded: run base %s, expected %s\n' \
-                "$run_base" "$expected_base" \
-                > "$bundle_dir/attempt.superseded"
-            fi
-          fi
-          printf 'state=%s event=%s observed=%s expected=%s\n' \
-            "$candidate_state" "$observed_event" "$observed_sha" \
-            "$expected_sha" > "$bundle_dir/candidate-identity.txt"
-        fi
-        ```
-      - Within the evidence bundle established before monitoring dispatch,
-        create a separate `run-<id>-attempt-<n>` subdirectory for each run
-        and attempt. Set `bundle_dir` to that subdirectory while collecting
-        that run's evidence, and keep `status_state_dir` pointed at
-        `assignment_bundle_dir` for scheduling and backoff. Never overwrite an
-        earlier attempt or another observer's evidence.
-      - In the polling fallback, watch each selected run with `gh run watch`,
-        using a modest refresh interval and the assignment's time budget.
-        `gh run watch` blocks until
-        the run completes; neither `--exit-status` nor `--interval` bounds it,
-        so a queued or long-running run would otherwise hold the assignment
-        past its deadline. Set `execution_allowance_seconds` from the runtime's
-        foreground limit (default 1800), derive a fallback call deadline from
-        the smaller of that allowance and the remaining assignment budget, and
-        cap the watcher at the smaller of the call deadline and
-        `status_checkpoint_seconds` (default 60). After each bounded call,
-        refresh `gh pr checks` within the remaining call deadline to capture
-        commit statuses not represented in the stream. Capture both output
-        streams and preserve the exit status even under shell errexit:
-
-        ```bash
-        fallback_start=$(now_epoch)
-        remaining_assignment=$(( deadline_epoch - fallback_start ))
-        execution_allowance_seconds=${execution_allowance_seconds:-1800}
-        status_checkpoint_seconds=${status_checkpoint_seconds:-60}
-        reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
-        call_seconds=$execution_allowance_seconds
-        if [ "$remaining_assignment" -le 0 ]; then
-          call_seconds=0
-        elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
-          call_seconds=$remaining_assignment
-        fi
-        call_deadline=$(( fallback_start + call_seconds ))
-        active_deadline=$call_deadline
-        recover_rate_limit_if_due \
-          "$(( call_deadline - $(now_epoch) ))" || :
-        watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
-        call_tag=$(basename "$watch_call")
-        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        status_last_file="$status_state_dir/status-check.last"
-        status_due_file="$status_state_dir/status-check.due"
-        status_backoff_file="$status_state_dir/status-check.backoff"
-        status_blocked_file="$status_state_dir/status-check.blocked"
-        status_deferred_file="$status_state_dir/status-check.deferred"
-        refresh_status() {
-          [ -n "${pr_number:-}" ] || return 0
-          if status_gate_active; then
-            return 1
-          fi
-          now=$(now_epoch)
-          refresh_seconds=$(( call_deadline - now ))
-          if [ "$refresh_seconds" -gt "$reconcile_timeout_seconds" ]; then
-            refresh_seconds=$reconcile_timeout_seconds
-          fi
-          if [ "$refresh_seconds" -le 0 ]; then
-            return 1
-          fi
-          status_tsv="$bundle_dir/status-check-$call_tag-$(date +%s%N).tsv"
-          status_stderr="$bundle_dir/status-check-$call_tag-$(date +%s%N).stderr"
-          status_error="$bundle_dir/status-check-$call_tag-$(date +%s%N).error"
-          refresh_status_code=0
-          printf '%s\n' "$refresh_seconds" \
-            > "$bundle_dir/status.refresh-seconds"
-          timeout "${refresh_seconds}s" \
-            gh pr checks "$pr_number" --repo "$repo" \
-            > "$status_tsv" 2> "$status_stderr" || refresh_status_code=$?
-          if [ "$refresh_status_code" -eq 124 ] \
-            || [ ! -s "$status_tsv" ] \
-            || { [ "$refresh_status_code" -ne 0 ] \
-              && [ "$refresh_status_code" -ne 1 ] \
-              && [ "$refresh_status_code" -ne 8 ]; }; then
-            {
-              printf 'status read incomplete: exit=%s\n' "$refresh_status_code"
-              cat "$status_stderr" 2>/dev/null || true
-            } > "$status_error"
-            refresh_rate_limited=0
-            refresh_status_stderr=$status_stderr
-            if grep -qiE 'rate limit|HTTP 429' \
-              "$status_stderr" 2>/dev/null; then
-              refresh_rate_limited=1
-            fi
-            return 2
-          fi
-          return 0
-        }
-        now=$(now_epoch)
-        last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
-        if [ -f "$status_due_file" ] \
-          || [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
-          refresh_status_result=0
-          refresh_status || refresh_status_result=$?
-          case "$refresh_status_result" in
-            2)
-              : > "$status_due_file"
-              printf 'failed\n' > "$watch_call/status.refresh"
-              if [ "${refresh_rate_limited:-0}" -eq 1 ]; then
-                record_rate_limit "$refresh_status_stderr" graphql \
-                  "${call_deadline:-0}"
-                if [ -f "$status_blocked_file" ]; then
-                  printf '\nrate limited without a usable reset\n' \
-                    >> "$status_error"
-                fi
-              fi
-              ;;
-            1)
-              : > "$status_due_file"
-              printf 'deferred\n' > "$watch_call/status.refresh"
-              ;;
-            *)
-              rm -f "$status_due_file"
-              printf 'ok\n' > "$watch_call/status.refresh"
-              now_epoch > "$status_last_file"
-              last_status=$(cat "$status_last_file" 2>/dev/null \
-                || echo "$last_status")
-              ;;
-          esac
-        fi
-        write_deferral() {
-          if status_gate_active; then
-            if [ -f "$status_blocked_file" ]; then
-              printf 'blocked: status read needs a reset\n' \
-                > "$status_deferred_file"
-            else
-              backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
-              printf 'backoff until %s\n' "$backoff_until" \
-                > "$status_deferred_file"
-            fi
-          else
-            rm -f "$status_deferred_file"
-          fi
-        }
-        write_deferral
-        watch_seconds=0
-        watch_status=0
-        if [ "$remaining_assignment" -le 0 ] \
-          || [ "$call_deadline" -le "$(now_epoch)" ]; then
-          watch_status=124
-        elif status_gate_active; then
-          watch_status=124
-          if [ -f "$status_blocked_file" ]; then
-            printf 'blocked: status read needs a reset\n' \
-              > "$watch_call/blocked"
-          else
-            backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
-            printf 'backoff until %s\n' "$backoff_until" \
-              > "$watch_call/backoff"
-          fi
-        else
-          watch_seconds=$(( call_deadline - $(now_epoch) ))
-          next_due=$(( last_status + status_checkpoint_seconds - $(now_epoch) ))
-          if [ "$next_due" -gt 0 ] && [ "$next_due" -lt "$watch_seconds" ]; then
-            watch_seconds=$next_due
-          fi
-          if [ "$watch_seconds" -gt "$status_checkpoint_seconds" ]; then
-            watch_seconds=$status_checkpoint_seconds
-          fi
-          if [ "$watch_seconds" -lt 1 ]; then watch_seconds=1; fi
-          timeout "${watch_seconds}s" \
-            gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 \
-            > "$watch_call/watch.log" 2>&1 || watch_status=$?
-        fi
-        if [ "$watch_status" -ne 0 ] \
-          && grep -qiE 'HTTP 429|rate limit' \
-            "$watch_call/watch.log" 2>/dev/null; then
-          record_rate_limit "$watch_call/watch.log"
-        fi
-        now=$(now_epoch)
-        now=$(now_epoch)
-        last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
-        if [ "$watch_status" -ne 124 ] \
-          && [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
-          refresh_status_result=0
-          refresh_status || refresh_status_result=$?
-          case "$refresh_status_result" in
-            2)
-              : > "$status_due_file"
-              printf 'failed\n' > "$watch_call/status.refresh"
-              if [ "${refresh_rate_limited:-0}" -eq 1 ]; then
-                record_rate_limit "$refresh_status_stderr" graphql \
-                  "${call_deadline:-0}"
-                if [ -f "$status_blocked_file" ]; then
-                  printf '\nrate limited without a usable reset\n' \
-                    >> "$status_error"
-                fi
-              fi
-              ;;
-            1)
-              : > "$status_due_file"
-              printf 'deferred\n' > "$watch_call/status.refresh"
-              ;;
-            *)
-              rm -f "$status_due_file"
-              printf 'ok\n' > "$watch_call/status.refresh"
-              now_epoch > "$status_last_file"
-              last_status=$(cat "$status_last_file" 2>/dev/null \
-                || echo "$last_status")
-              ;;
-          esac
-        fi
-        write_deferral
-        printf '%s %s\n' "$watch_status" "$watch_seconds" \
-          > "$watch_call/watch.bound"
-        printf '%s\n' "$watch_call" > "$bundle_dir/watch-latest"
-        ```
-
-      - `timeout` exits `124` when it stops the watcher. When `watch_seconds`
-        was the remaining assignment budget, record a distinct
-        `deadline-reached` outcome. When the status checkpoint, execution
-        allowance, or 30-minute cap expired first, record a bounded-call
-        checkpoint, re-read the run state and the refreshed commit statuses,
-        and continue while assignment budget remains. The status refresh after
-        each call is the bounded wake-up for a commit status that completes
-        while the run remains pending. A due refresh runs before the watcher,
-        within the remaining call deadline. If it cannot fit, a
-        `status-check.due` marker defers it to the start of the next call,
-        before the next watcher. A rate-limit response written by the watcher
-        also records the shared backoff or block before the snapshot, recheck,
-        or next run. Only exit `0`, `1`, or `8` with a non-empty
-        `gh pr checks` table counts as a completed read; exit `1` is a failed
-        check, not a read error. Any other failure preserves a
-        `status-check-<call>-*.error`, leaves `status-check.due` set, and
-        records `status-check.backoff` from the later of `x-ratelimit-reset`
-        and `Retry-After`; when a rate-limit response names neither,
-        `status-check.blocked` stops further API calls and the evidence is
-        incomplete. A call under an active backoff or block skips the watcher
-        and records the bounded-call checkpoint; it also writes
-        `status-check.deferred`, which defers the attempt snapshot, latest-
-        attempt recheck, and failure-log read so no further GitHub request is
-        made until the backoff expires or a reset is available. Those deferred
-        reads record `view.deferred`, `recheck.deferred`, or
-        `failed-log.deferred` and leave the evidence incomplete. A
-        post-watcher refresh runs
-        only when the watcher did not time out and the status checkpoint has
-        elapsed again. Each call writes its own `watch-call-*` directory
-        and points `watch-latest` at it, so a later checkpoint cannot overwrite
-        an earlier watcher log or bound. Treat a
-        `timeout` stop as an observation outcome, not as a workflow failure.
-        Leave the run's own status as observed. Reaching a bound stops only the
-        local watcher; never cancel the hosted run.
-      - Record the watch command, exit code, and observation timestamps.
-        A watcher exit code alone is not a workflow verdict: authentication,
-        network, or API errors can also stop the watcher. After the watcher
-        stops, on every exit — success, failure, or `deadline-reached` —
-        capture an attempt-specific final snapshot, unless
-        `status-check.deferred` records an active backoff or unresolved block:
-
-        ```bash
-        view_status=0
-        status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        deferred_file="$status_state_dir/status-check.deferred"
-        live_backoff=$(cat "$status_state_dir/status-check.backoff" \
-          2>/dev/null || echo 0)
-        if [ -f "$deferred_file" ] \
-          && [ ! -f "$status_state_dir/status-check.blocked" ] \
-          && [ "$(now_epoch)" -ge "$live_backoff" ]; then
-          rm -f "$deferred_file"
-        fi
-        live_deferred=0
-        if status_gate_active; then
-          live_deferred=1
-        fi
-        if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
-          {
-            printf 'snapshot deferred: '
-            cat "$deferred_file" 2>/dev/null || true
-          } > "$bundle_dir/view.deferred"
-        else
-          if [ -n "${watch_call:-}" ] && [ -d "$watch_call" ]; then
-            run_json="$watch_call/run.json"
-            view_stderr="$watch_call/view.stderr"
-          else
-            run_json="$bundle_dir/run.json"
-            view_stderr="$bundle_dir/view.stderr"
-          fi
-          run_json_stage="$run_json.next"
-          rm -f "$run_json_stage"
-          view_seconds=$(( ${call_deadline:-${deadline_epoch:-$(now_epoch)}} \
-            - $(now_epoch) ))
-          view_cap=${reconcile_timeout_seconds:-30}
-          if [ "$view_seconds" -gt "$view_cap" ]; then
-            view_seconds=$view_cap
-          fi
-          if [ "$view_seconds" -lt 1 ]; then view_seconds=1; fi
-          timeout "${view_seconds}s" \
-            gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
-              --json status,conclusion,headSha,attempt,jobs,url \
-            > "$run_json_stage" 2> "$view_stderr" || view_status=$?
-          if [ "$view_status" -eq 0 ]; then
-            mv "$run_json_stage" "$run_json"
-            rm -f "$bundle_dir/run.snapshot.failed"
-            if [ "$run_json" != "$bundle_dir/run.json" ]; then
-              cp "$run_json" "$bundle_dir/run.json"
-            fi
-            if [ "$view_stderr" != "$bundle_dir/view.stderr" ]; then
-              cp "$view_stderr" "$bundle_dir/view.stderr"
-            fi
-          else
-            rm -f "$run_json_stage"
-            : > "$bundle_dir/run.snapshot.failed"
-            if grep -qiE 'rate limit|HTTP 429' \
-              "$view_stderr" 2>/dev/null; then
-              record_rate_limit "$view_stderr"
-            fi
-          fi
-        fi
-        ```
-
-      - Recheck the latest attempt and candidate identity before hand-off.
-        `gh run watch` does not pin an attempt, and a stream event does not
-        identify one. While `status-check.deferred` records an active backoff
-        or unresolved block, skip the read and record `recheck.deferred`; the
-        evidence stays incomplete. If a rerun or rewritten PR
-        changes that identity, retain the old evidence and report it as stale
-        or superseded; do not silently transfer its verdict to the new one:
-
-        ```bash
-        recheck_status=0
-        latest_attempt=""
-        deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
-        state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        live_backoff=$(cat "$state_dir/status-check.backoff" 2>/dev/null || echo 0)
-        if [ -f "$deferred_file" ] \
-          && [ ! -f "$state_dir/status-check.blocked" ] \
-          && [ "$(now_epoch)" -ge "$live_backoff" ]; then
-          rm -f "$deferred_file"
-        fi
-        live_deferred=0
-        if status_gate_active; then
-          live_deferred=1
-        fi
-        if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
-          {
-            printf 'recheck deferred: '
-            cat "$deferred_file" 2>/dev/null || true
-          } > "$bundle_dir/recheck.deferred"
-        else
-          recheck_seconds=$(( ${call_deadline:-${deadline_epoch:-$(now_epoch)}} \
-            - $(now_epoch) ))
-          recheck_cap=${reconcile_timeout_seconds:-30}
-          if [ "$recheck_seconds" -gt "$recheck_cap" ]; then
-            recheck_seconds=$recheck_cap
-          fi
-          if [ "$recheck_seconds" -lt 1 ]; then recheck_seconds=1; fi
-          timeout "${recheck_seconds}s" \
-            gh run view "$run_id" --repo "$repo" \
-              --json attempt,status,conclusion,headSha \
-            > "$bundle_dir/recheck.json" 2> "$bundle_dir/recheck.stderr" \
-            || recheck_status=$?
-          if [ "$recheck_status" -ne 0 ]; then
-            printf 'recheck read incomplete: exit=%s\n' "$recheck_status" \
-              > "$bundle_dir/verification.incomplete"
-            if grep -qiE 'rate limit|HTTP 429' \
-              "$bundle_dir/recheck.stderr" 2>/dev/null; then
-              record_rate_limit "$bundle_dir/recheck.stderr"
-            fi
-          fi
-          recheck_base_skipped=0
-          if [ -n "${pr_number:-}" ] && status_gate_active; then
-            printf 'recheck base read deferred: backoff or block\n' \
-              > "$bundle_dir/recheck-base.deferred"
-            recheck_base_skipped=1
-          fi
-          if [ -n "${pr_number:-}" ] && [ "$recheck_base_skipped" -eq 0 ]; then
-            recheck_base_status=0
-            recheck_base_json=$(timeout "${recheck_seconds}s" \
-              gh pr view "$pr_number" \
-              --repo "$repo" --json headRefOid,baseRefOid \
-              2> "$bundle_dir/recheck-base.stderr") \
-              || recheck_base_status=$?
-            if [ "$recheck_base_status" -ne 0 ] \
-              && grep -qiE 'rate limit|HTTP 429' \
-                "$bundle_dir/recheck-base.stderr" 2>/dev/null; then
-              record_rate_limit "$bundle_dir/recheck-base.stderr" graphql
-            fi
-            recheck_head=$(printf '%s' "$recheck_base_json" \
-              | jq -r '.headRefOid // ""' 2>/dev/null) || recheck_head=""
-            recheck_base=$(printf '%s' "$recheck_base_json" \
-              | jq -r '.baseRefOid // ""' 2>/dev/null) || recheck_base=""
-            if [ "$recheck_base_status" -ne 0 ] \
-              || [ -z "$recheck_head" ] || [ -z "$recheck_base" ]; then
-              printf 'recheck base read incomplete: exit=%s\n' \
-                "$recheck_base_status" \
-                > "$bundle_dir/verification.incomplete"
-            elif [ "$recheck_head" != "$expected_head" ] \
-              || [ "$recheck_base" != "$expected_base" ]; then
-              printf 'superseded: live %s/%s, expected %s/%s\n' \
-                "$recheck_head" "$recheck_base" \
-                "$expected_head" "$expected_base" \
-                > "$bundle_dir/attempt.superseded"
-            fi
-          fi
-          if [ "$recheck_status" -eq 0 ] \
-            && [ -s "$bundle_dir/recheck.json" ]; then
-            latest_attempt=$(jq -r '.attempt // ""' \
-              "$bundle_dir/recheck.json" 2>/dev/null) || latest_attempt=""
-          fi
-        fi
-        if [ -n "$latest_attempt" ] && [ "$latest_attempt" != "$attempt" ]; then
-          printf 'superseded: latest attempt %s, evidence is attempt %s\n' \
-            "$latest_attempt" "$attempt" > "$bundle_dir/attempt.superseded"
-        fi
-        ```
+        or evidence steps, by running
+        `scrutineer-verify-run --repo "$repo" --run-id "$run_id" --expected-sha "$expected_sha" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir"`,
+        adding `--pr "$pr_number" --expected-base "$base_sha"` for a PR-scoped run.
+        It prints `candidate_state` and writes `candidate.json` and
+        `candidate-identity.txt`. Continue only for `verified` or
+        `pr-head-synthetic-merge`. The latter run reports the PR head as its
+        `headSha` while GitHub actually builds a synthetic merge of that head
+        into the base, so record the association rather than claiming the run
+        built the head commit itself. Reject `sha-mismatch`, `base-mismatch` and
+        `base-unverified` with the recorded reason; `deferred` is incomplete
+        evidence. Never substitute the latest run on a branch for the assigned
+        candidate, and keep post-merge integration evidence separate from PR-head
+        evidence. Take the attempt number from `candidate.json`.
+      - Then, for each verified run, run these four scripts in this order, each with
+        `--repo "$repo" --run-id "$run_id" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir"`:
+        1. `scrutineer-watch-run --deadline "$deadline_epoch"`, adding
+           `--pr "$pr_number"` for a PR so commit statuses are refreshed. It bounds
+           one `gh run watch` call and prints `watch_status`, `watch_seconds` and
+           `watch_call`.
+        2. `scrutineer-snapshot-attempt --attempt "$attempt" --deadline "$deadline_epoch"`,
+           on every watcher outcome. It writes `run.json` and prints `view_status`.
+        3. `scrutineer-recheck-attempt --attempt "$attempt" --deadline "$deadline_epoch"`,
+           adding `--pr "$pr_number" --expected-head "$head_sha" --expected-base "$base_sha"`
+           for a PR. It writes `attempt.superseded` when the attempt, head or base
+           moved: retain the old evidence, report it as superseded and do not
+           transfer its verdict to the new one.
+        4. `scrutineer-failed-log --attempt "$attempt"`, on every watcher outcome,
+           success or not: the script itself decides from `run.json`. Never gate it
+           on watcher success. It writes `failed.log`, `failed-log.omitted` or
+           `failed-log.deferred` and prints `logs_status`.
+      - `timeout` exits `124` when it stops the watcher, which `watch_status`
+        reports. Treat that as an observation outcome, not as a workflow failure.
+        When `watch_seconds` was the remaining assignment budget,
+        record `deadline-reached`; otherwise record a bounded-call checkpoint and run
+        the four steps again while the run is pending and budget remains. A
+        `status-check-<call>-*.error` file, `status-check.blocked` or any
+        `*.deferred` file means incomplete evidence. Never cancel the hosted run.
+      - Record the watch command, exit code, and observation timestamps. A watcher
+        exit code alone is not a workflow verdict: authentication, network or API
+        errors can also stop the watcher. Take the verdict from the attempt
+        snapshot.
       - Only `status=completed` with `conclusion=success` establishes run
         success. Preserve failure and all other conclusions, including
         cancelled, timed_out, skipped, neutral, action_required, and
@@ -1842,68 +1144,13 @@ agent_tools_subagents:
         reporting an unobserved run as successful.
 
       Actions failure logs (mandatory on non-success):
-      - After a completed non-successful run, capture its failed-step log
-        using the recorded attempt, even when the watcher or stream listener
-        exited nonzero. Never use `&&` to gate failure-log collection on
-        watcher success.
-        Gate it on the run's own outcome instead, read from the `run.json`
-        already captured rather than from a second API call: retrieve the
-        failed-step log only when `status` is `completed` and `conclusion` is
-        not `success`. While `status-check.deferred` records an active backoff
-        or unresolved block, make no log request and record
-        `failed-log.deferred`. A successful, still-pending, missing, or
-        inaccessible run must be left without failure-log artefacts, and the
-        reason recorded in `failed-log.omitted` so the omission is
-        self-describing:
-
-        ```bash
-        logs_status=0
-        deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
-        state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-        live_backoff=$(cat "$state_dir/status-check.backoff" 2>/dev/null || echo 0)
-        if [ -f "$deferred_file" ] \
-          && [ ! -f "$state_dir/status-check.blocked" ] \
-          && [ "$(now_epoch)" -ge "$live_backoff" ]; then
-          rm -f "$deferred_file"
-        fi
-        run_status=$(jq -r '.status // "unknown"' "$bundle_dir/run.json" \
-          2>/dev/null) || run_status=unknown
-        run_conclusion=$(jq -r '.conclusion // "unknown"' \
-          "$bundle_dir/run.json" 2>/dev/null) || run_conclusion=unknown
-        live_deferred=0
-        if status_gate_active; then
-          live_deferred=1
-        fi
-        snapshot_failed=0
-        if [ -f "$bundle_dir/run.snapshot.failed" ]; then
-          snapshot_failed=1
-          printf 'no current snapshot; failed-step log omitted\n' \
-            > "$bundle_dir/failed-log.omitted"
-        fi
-        if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
-          {
-            printf 'failure-log retrieval deferred: '
-            cat "$deferred_file" 2>/dev/null || true
-          } > "$bundle_dir/failed-log.deferred"
-        elif [ "$snapshot_failed" -eq 1 ]; then
-          :
-        elif [ "$run_status" = "completed" ] \
-          && [ "$run_conclusion" != "success" ]; then
-          gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
-            --log-failed > "$bundle_dir/failed.log" \
-            2> "$bundle_dir/failed-log.stderr" || logs_status=$?
-          if [ "$logs_status" -ne 0 ] \
-            && grep -qiE 'rate limit|HTTP 429' \
-              "$bundle_dir/failed-log.stderr" 2>/dev/null; then
-            record_rate_limit "$bundle_dir/failed-log.stderr"
-          fi
-        else
-          printf 'no failed-step log: status=%s conclusion=%s\n' \
-            "$run_status" "$run_conclusion" \
-            > "$bundle_dir/failed-log.omitted"
-        fi
-        ```
-
+      - After a completed non-successful run, capture its failed-step log with
+        `scrutineer-failed-log`, using the recorded attempt, even when the watcher
+        or stream listener exited nonzero. Never use `&&` to gate failure-log
+        collection on watcher success. The script reads the run's own outcome from
+        `run.json` and runs `gh run view --log-failed` only when `status` is
+        `completed` and `conclusion` is not `success`. Otherwise it records why in
+        `failed-log.omitted`, or `failed-log.deferred` during a backoff or block.
       - Record the retrieval exit code separately from the Actions conclusion.
         If failed-step output is empty or lacks context, use the job ID from
         the captured attempt's jobs with

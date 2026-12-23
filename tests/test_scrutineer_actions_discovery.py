@@ -1,7 +1,7 @@
 """Contract tests for Scrutineer's Actions candidate resolution procedures.
 
-These execute the published discovery, verification, and recheck procedures from
-`agents/subagents.yml` against an argument-validating `gh` double. See
+These run the discovery, verification, and recheck scripts under
+`agents/scripts` against an argument-validating `gh` double. See
 `tests/scrutineer_actions_support.py` for the harness and for why the double
 refuses anything addressed at the wrong repository, run, attempt, or commit.
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 import dataclasses as dc
 import json
 import shlex
+import shutil
 import subprocess
 import time
 import typing as typ
@@ -30,14 +31,16 @@ from scrutineer_actions_support import (
     Assignment,
     GhDouble,
     GhDoubleOptions,
+    SCRIPTS_DIR,
+    SCRIPT_OPTIONS,
     assert_gh_is_doubled,
     child_environment,
     preamble,
     run_script,
-    scrutineer_snippets,
+    script_step,
     shared_libraries,
-    snippet_containing,
 )
+from subagent_manifest import load_subagent_entry
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -51,14 +54,12 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
         allow_module_level=True,
     )
 
-PUBLISHED_SNIPPET_COUNT = 10
-
 # Each procedure is selected by a fragment unique to it, so reordering the
 # manifest cannot silently swap one procedure for another.
-PR_RESOLUTION = "pr-checks.tsv"
-COMMIT_RESOLUTION = "gh run list"
-VERIFICATION = "candidate_state="
-RECHECK = "--json attempt,status,conclusion,headSha"
+PR_RESOLUTION = "scrutineer-resolve-pr-runs"
+COMMIT_RESOLUTION = "scrutineer-resolve-commit-runs"
+VERIFICATION = "scrutineer-verify-run"
+RECHECK = "scrutineer-recheck-attempt"
 
 scenarios("features/scrutineer_actions_discovery.feature")
 
@@ -127,15 +128,12 @@ def _lines(context: dict[str, typ.Any], name: str) -> list[str]:
 
 @given("the manifest publishes the Actions monitoring procedures")
 def _manifest_publishes_procedures() -> None:
-    """The scenarios must exercise the manifest, not a private copy."""
-    snippets = scrutineer_snippets()
+    """The scenarios must run the scripts the instructions tell the agent to."""
+    instructions = str(load_subagent_entry("scrutineer")["instructions"])
 
-    assert len(snippets) == PUBLISHED_SNIPPET_COUNT, (
-        "Scrutineer's instructions must publish the full monitoring workflow "
-        f"as executable snippets, found {len(snippets)}"
-    )
-    for needle in (PR_RESOLUTION, COMMIT_RESOLUTION, VERIFICATION, RECHECK):
-        snippet_containing(needle)
+    for name in SCRIPT_OPTIONS:
+        assert name in instructions, f"Scrutineer's instructions must name {name}"
+        assert (SCRIPTS_DIR / name).is_file(), f"{name} must be shipped"
 
 
 @given("a pull request whose checks include two jobs of the same run")
@@ -202,25 +200,25 @@ def _latest_attempt(context: dict[str, typ.Any], attempt: str) -> None:
 @when("the PR candidate resolution procedure runs")
 def _run_pr_resolution(context: dict[str, typ.Any]) -> None:
     """Execute the published PR candidate resolution procedure."""
-    _execute(context, snippet_containing(PR_RESOLUTION))
+    _execute(context, script_step(PR_RESOLUTION))
 
 
 @when("the commit candidate resolution procedure runs")
 def _run_commit_resolution(context: dict[str, typ.Any]) -> None:
     """Execute the published exact-commit resolution procedure."""
-    _execute(context, snippet_containing(COMMIT_RESOLUTION))
+    _execute(context, script_step(COMMIT_RESOLUTION))
 
 
 @when("the candidate verification procedure runs")
 def _run_verification(context: dict[str, typ.Any]) -> None:
     """Execute the published candidate verification procedure."""
-    _execute(context, snippet_containing(VERIFICATION))
+    _execute(context, script_step(VERIFICATION))
 
 
 @when("the attempt recheck procedure runs")
 def _run_recheck(context: dict[str, typ.Any]) -> None:
     """Execute the published attempt recheck procedure."""
-    _execute(context, snippet_containing(RECHECK))
+    _execute(context, script_step(RECHECK))
 
 
 @when("the full monitoring-only workflow runs")
@@ -228,11 +226,11 @@ def _run_full_workflow(context: dict[str, typ.Any]) -> None:
     """Execute resolution, verification, watch, snapshot, and recheck in order."""
     procedure = "\n".join(
         (
-            snippet_containing(PR_RESOLUTION),
-            snippet_containing(VERIFICATION),
-            snippet_containing("gh run watch"),
-            snippet_containing("--json status,conclusion"),
-            snippet_containing(RECHECK),
+            script_step(PR_RESOLUTION),
+            script_step(VERIFICATION),
+            script_step("scrutineer-watch-run"),
+            script_step("scrutineer-snapshot-attempt"),
+            script_step(RECHECK),
         )
     )
     _execute(context, procedure)
@@ -410,11 +408,11 @@ def test_double_rejects_a_mismatched_identity(
     }
     procedure = "\n".join(
         (
-            snippet_containing(PR_RESOLUTION),
-            snippet_containing(COMMIT_RESOLUTION),
-            snippet_containing(VERIFICATION),
-            snippet_containing("gh run watch"),
-            snippet_containing("--json status,conclusion"),
+            script_step(PR_RESOLUTION),
+            script_step(COMMIT_RESOLUTION),
+            script_step(VERIFICATION),
+            script_step("scrutineer-watch-run"),
+            script_step("scrutineer-snapshot-attempt"),
         )
     )
 
@@ -434,8 +432,14 @@ def test_required_flags_are_enforced(tmp_path: Path) -> None:
         "double_assignment": None,
         "options": {},
     }
-    # Stand in for a manifest that regressed by dropping `--exit-status`.
-    mutated = snippet_containing("gh run watch").replace(" --exit-status", "")
+    # Stand in for a script that regressed by dropping `--exit-status`.
+    scripts = tmp_path / "scripts"
+    shutil.copytree(SCRIPTS_DIR, scripts)
+    watcher = scripts / "scrutineer-watch-run"
+    source = watcher.read_text(encoding="utf-8")
+    assert " --exit-status" in source, "the watcher must pass --exit-status"
+    watcher.write_text(source.replace(" --exit-status", ""), encoding="utf-8")
+    mutated = script_step("scrutineer-watch-run", scripts_dir=scripts)
 
     _execute(context, mutated)
 
@@ -458,7 +462,7 @@ def test_resolution_and_verification_defer_during_backoff(
         str(int(time.time()) + 600), encoding="utf-8"
     )
 
-    _execute(context, snippet_containing(PR_RESOLUTION))
+    _execute(context, script_step(PR_RESOLUTION))
     assert context["completed"].returncode == 0, context["completed"].stderr
     assert context["double"].calls("pr", "view") == []
     assert context["double"].calls("pr", "checks") == []
@@ -467,7 +471,7 @@ def test_resolution_and_verification_defer_during_backoff(
     for run_id in (Assignment().run_id, "99999999999"):
         (tmp_path / "verification.deferred").unlink(missing_ok=True)
         context["assignment"] = dc.replace(Assignment(), run_id=run_id)
-        _execute(context, snippet_containing(VERIFICATION))
+        _execute(context, script_step(VERIFICATION))
         assert context["completed"].returncode == 0, context["completed"].stderr
         assert context["double"].calls("run", "view") == []
         assert (tmp_path / "verification.deferred").is_file()
@@ -491,7 +495,7 @@ def test_run_base_read_defers_when_the_gate_is_active(
         },
     }
 
-    _execute(context, snippet_containing(VERIFICATION))
+    _execute(context, script_step(VERIFICATION))
 
     assert context["completed"].returncode == 0, context["completed"].stderr
     assert not any(
@@ -530,7 +534,7 @@ def test_run_base_read_does_not_overwrite_a_sha_mismatch(
         },
     }
 
-    _execute(context, snippet_containing(VERIFICATION))
+    _execute(context, script_step(VERIFICATION))
 
     assert context["completed"].returncode == 0, context["completed"].stderr
     identity = (tmp_path / "candidate-identity.txt").read_text()
@@ -643,7 +647,7 @@ def test_resolution_records_a_first_rate_limit(tmp_path: Path) -> None:
         ),
     }
 
-    _execute(context, snippet_containing(PR_RESOLUTION))
+    _execute(context, script_step(PR_RESOLUTION))
 
     assert context["completed"].returncode == 0, context["completed"].stderr
     assert context["double"].calls("pr", "checks") == []

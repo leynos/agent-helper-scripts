@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# Bounded `gh run watch` fallback.
+#
+# `gh run watch` blocks until the run completes and neither `--exit-status` nor
+# `--interval` bounds it, so `timeout` does: the call deadline is the smaller of
+# the execution allowance and the remaining budget, and the watcher gets the
+# smaller of that and the status checkpoint interval. Status 124 is an
+# observation outcome, not a workflow failure; only the local watcher stops.
+#
+# A due status refresh runs before the watcher; if it cannot fit,
+# status-check.due defers it to the next call. Only `gh pr checks` exit 0, 1 or
+# 8 with a non-empty table is a completed read. An active backoff or block skips
+# the watcher and writes status-check.deferred, which also defers the snapshot,
+# recheck and failed-log steps.
+#
+# The variables the code reads are set by scrutineer_parse_options.
+# shellcheck disable=SC2154,SC2034,SC2043
+set -euo pipefail
+
+scrutineer_script=${0##*/}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+for library in scrutineer-common; do
+  if [ ! -r "$script_dir/$library" ]; then
+    printf '%s: missing library %s; install it with install-sub-agents\n' \
+      "$scrutineer_script" "$script_dir/$library" >&2
+    exit 3
+  fi
+done
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-common"
+
+usage() {
+  cat <<'USAGE'
+Usage: scrutineer-watch-run [options]
+
+Watch one run for one bounded call, refreshing commit statuses around it.
+
+Required:
+  --repo [HOST/]OWNER/REPO     repository
+  --run-id ID                  Actions run ID
+  --bundle-dir DIR             existing evidence directory to write into
+  --state-dir DIR              assignment bundle root holding the shared status-check.* state
+  --deadline EPOCH             end of the observation budget, in Unix seconds
+Optional:
+  --pr NUMBER                  pull request number
+  --allowance SECONDS          foreground execution allowance (default 1800)
+  --checkpoint SECONDS         status checkpoint interval (default 60)
+  --reconcile-timeout SECONDS  bound on each status read (default 30)
+  --help                       show this help
+
+Writes:
+  BUNDLE/watch-latest, naming the BUNDLE/watch-call-* directory of this call:
+  watch.bound (watcher status and bound), call.deadline, watch.log (absent
+  when deferred), status.refresh, backoff or blocked; with --pr,
+  BUNDLE/status-check-<call>-*.{tsv,stderr,error}; STATE/status-check.*
+
+Prints:
+  watch_status=, watch_seconds= and watch_call= lines
+
+Exit status:
+  0    the step ran and recorded its outcome; read stdout and the files
+  2    usage error; nothing was requested
+  3    a library or required command is missing
+  129, 130, 143  stopped by HUP, INT or TERM; children are stopped and joined
+  other          the script failed; report infrastructure-error
+USAGE
+}
+
+scrutineer_parse_options "repo run-id bundle-dir state-dir deadline pr allowance checkpoint reconcile-timeout" "$@"
+scrutineer_require_options --repo "$repo" --run-id "$run_id" \
+  --bundle-dir "$bundle_dir" --state-dir "$status_state_dir" \
+  --deadline "$deadline_epoch"
+scrutineer_require_commands gh timeout
+scrutineer_trap_children
+
+fallback_start=$(now_epoch)
+remaining_assignment=$(( deadline_epoch - fallback_start ))
+execution_allowance_seconds=${execution_allowance_seconds:-1800}
+status_checkpoint_seconds=${status_checkpoint_seconds:-60}
+reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
+call_seconds=$execution_allowance_seconds
+if [ "$remaining_assignment" -le 0 ]; then
+  call_seconds=0
+elif [ "$remaining_assignment" -lt "$call_seconds" ]; then
+  call_seconds=$remaining_assignment
+fi
+call_deadline=$(( fallback_start + call_seconds ))
+active_deadline=$call_deadline
+recover_rate_limit_if_due \
+  "$(( call_deadline - $(now_epoch) ))" || :
+watch_call=$(mktemp -d "$bundle_dir/watch-call-XXXXXX")
+# The snapshot, recheck and failed-log steps run in later processes.
+printf '%s\n' "$call_deadline" > "$watch_call/call.deadline"
+call_tag=$(basename "$watch_call")
+status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+status_last_file="$status_state_dir/status-check.last"
+status_due_file="$status_state_dir/status-check.due"
+status_backoff_file="$status_state_dir/status-check.backoff"
+status_blocked_file="$status_state_dir/status-check.blocked"
+status_deferred_file="$status_state_dir/status-check.deferred"
+refresh_status() {
+  [ -n "${pr_number:-}" ] || return 0
+  if status_gate_active; then
+    return 1
+  fi
+  now=$(now_epoch)
+  refresh_seconds=$(( call_deadline - now ))
+  if [ "$refresh_seconds" -gt "$reconcile_timeout_seconds" ]; then
+    refresh_seconds=$reconcile_timeout_seconds
+  fi
+  if [ "$refresh_seconds" -le 0 ]; then
+    return 1
+  fi
+  status_tsv="$bundle_dir/status-check-$call_tag-$(date +%s%N).tsv"
+  status_stderr="$bundle_dir/status-check-$call_tag-$(date +%s%N).stderr"
+  status_error="$bundle_dir/status-check-$call_tag-$(date +%s%N).error"
+  refresh_status_code=0
+  printf '%s\n' "$refresh_seconds" \
+    > "$bundle_dir/status.refresh-seconds"
+  timeout "${refresh_seconds}s" \
+    gh pr checks "$pr_number" --repo "$repo" \
+    > "$status_tsv" 2> "$status_stderr" || refresh_status_code=$?
+  if [ "$refresh_status_code" -eq 124 ] \
+    || [ ! -s "$status_tsv" ] \
+    || { [ "$refresh_status_code" -ne 0 ] \
+      && [ "$refresh_status_code" -ne 1 ] \
+      && [ "$refresh_status_code" -ne 8 ]; }; then
+    {
+      printf 'status read incomplete: exit=%s\n' "$refresh_status_code"
+      cat "$status_stderr" 2>/dev/null || true
+    } > "$status_error"
+    refresh_rate_limited=0
+    refresh_status_stderr=$status_stderr
+    if grep -qiE 'rate limit|HTTP 429' \
+      "$status_stderr" 2>/dev/null; then
+      refresh_rate_limited=1
+    fi
+    return 2
+  fi
+  return 0
+}
+now=$(now_epoch)
+last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
+if [ -f "$status_due_file" ] \
+  || [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
+  refresh_status_result=0
+  refresh_status || refresh_status_result=$?
+  case "$refresh_status_result" in
+    2)
+      : > "$status_due_file"
+      printf 'failed\n' > "$watch_call/status.refresh"
+      if [ "${refresh_rate_limited:-0}" -eq 1 ]; then
+        record_rate_limit "$refresh_status_stderr" graphql \
+          "${call_deadline:-0}"
+        if [ -f "$status_blocked_file" ]; then
+          printf '\nrate limited without a usable reset\n' \
+            >> "$status_error"
+        fi
+      fi
+      ;;
+    1)
+      : > "$status_due_file"
+      printf 'deferred\n' > "$watch_call/status.refresh"
+      ;;
+    *)
+      rm -f "$status_due_file"
+      printf 'ok\n' > "$watch_call/status.refresh"
+      now_epoch > "$status_last_file"
+      last_status=$(cat "$status_last_file" 2>/dev/null \
+        || echo "$last_status")
+      ;;
+  esac
+fi
+write_deferral() {
+  if status_gate_active; then
+    if [ -f "$status_blocked_file" ]; then
+      printf 'blocked: status read needs a reset\n' \
+        > "$status_deferred_file"
+    else
+      backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+      printf 'backoff until %s\n' "$backoff_until" \
+        > "$status_deferred_file"
+    fi
+  else
+    rm -f "$status_deferred_file"
+  fi
+}
+write_deferral
+watch_seconds=0
+watch_status=0
+if [ "$remaining_assignment" -le 0 ] \
+  || [ "$call_deadline" -le "$(now_epoch)" ]; then
+  watch_status=124
+elif status_gate_active; then
+  watch_status=124
+  if [ -f "$status_blocked_file" ]; then
+    printf 'blocked: status read needs a reset\n' \
+      > "$watch_call/blocked"
+  else
+    backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+    printf 'backoff until %s\n' "$backoff_until" \
+      > "$watch_call/backoff"
+  fi
+else
+  watch_seconds=$(( call_deadline - $(now_epoch) ))
+  next_due=$(( last_status + status_checkpoint_seconds - $(now_epoch) ))
+  if [ "$next_due" -gt 0 ] && [ "$next_due" -lt "$watch_seconds" ]; then
+    watch_seconds=$next_due
+  fi
+  if [ "$watch_seconds" -gt "$status_checkpoint_seconds" ]; then
+    watch_seconds=$status_checkpoint_seconds
+  fi
+  if [ "$watch_seconds" -lt 1 ]; then watch_seconds=1; fi
+  timeout "${watch_seconds}s" \
+    gh run watch "$run_id" --repo "$repo" --exit-status --interval 30 \
+    > "$watch_call/watch.log" 2>&1 &
+  watch_pid=$!
+  scrutineer_track "$watch_pid"
+  wait "$watch_pid" || watch_status=$?
+  scrutineer_forget "$watch_pid"
+fi
+if [ "$watch_status" -ne 0 ] \
+  && grep -qiE 'HTTP 429|rate limit' \
+    "$watch_call/watch.log" 2>/dev/null; then
+  record_rate_limit "$watch_call/watch.log"
+fi
+now=$(now_epoch)
+now=$(now_epoch)
+last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
+if [ "$watch_status" -ne 124 ] \
+  && [ $(( now - last_status )) -ge "$status_checkpoint_seconds" ]; then
+  refresh_status_result=0
+  refresh_status || refresh_status_result=$?
+  case "$refresh_status_result" in
+    2)
+      : > "$status_due_file"
+      printf 'failed\n' > "$watch_call/status.refresh"
+      if [ "${refresh_rate_limited:-0}" -eq 1 ]; then
+        record_rate_limit "$refresh_status_stderr" graphql \
+          "${call_deadline:-0}"
+        if [ -f "$status_blocked_file" ]; then
+          printf '\nrate limited without a usable reset\n' \
+            >> "$status_error"
+        fi
+      fi
+      ;;
+    1)
+      : > "$status_due_file"
+      printf 'deferred\n' > "$watch_call/status.refresh"
+      ;;
+    *)
+      rm -f "$status_due_file"
+      printf 'ok\n' > "$watch_call/status.refresh"
+      now_epoch > "$status_last_file"
+      last_status=$(cat "$status_last_file" 2>/dev/null \
+        || echo "$last_status")
+      ;;
+  esac
+fi
+write_deferral
+printf '%s %s\n' "$watch_status" "$watch_seconds" \
+  > "$watch_call/watch.bound"
+printf '%s\n' "$watch_call" > "$bundle_dir/watch-latest"
+printf 'watch_status=%s\nwatch_seconds=%s\nwatch_call=%s\n' \
+  "$watch_status" "$watch_seconds" "$watch_call"

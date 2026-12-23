@@ -1,7 +1,7 @@
 """Behavioural tests for the published foreground stream observer.
 
-The scrutineer manifest publishes the stream wait as one foreground shell
-procedure. These tests extract that procedure verbatim and run it against a
+The stream wait ships as `scrutineer-stream-wait`, one foreground script. These
+tests run it against a
 fake `gh` that streams an attach notice before sleeping, so reconciliation must
 happen while the listener is still attached. The fake also exercises the
 complete check rollup, expected-check validation, candidate changes, read
@@ -26,7 +26,7 @@ from scrutineer_actions_support import (
     MISSING_PREREQUISITES,
     assert_gh_is_doubled,
     shared_libraries,
-    snippet_containing,
+    script_step,
 )
 
 BASH = shutil.which("bash")
@@ -251,7 +251,7 @@ def _run_composed(
     needles: tuple[str, ...],
     options: ObserverOptions,
 ) -> Outcome:
-    """Run published snippets in order in one shell."""
+    """Run the scripts in order in one shell."""
     bundle = options.bundle or (tmp_path / "bundle")
     bundle.mkdir(parents=True, exist_ok=True)
     if options.expected_checks is not None:
@@ -269,7 +269,7 @@ def _run_composed(
             _preamble(options)
             + shared_libraries()
             + "\n"
-            + "".join(snippet_containing(needle) for needle in needles),
+            + "".join(script_step(needle) for needle in needles),
         ],
         env=environment,
         text=True,

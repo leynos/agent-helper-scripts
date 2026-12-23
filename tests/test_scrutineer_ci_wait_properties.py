@@ -1,8 +1,7 @@
 """Property checks for the published stream-wait decision logic.
 
-Each property executes the Scrutineer stream snippet verbatim from
-`agents/subagents.yml` against the streaming fake `gh`. The generated inputs
-vary the rollup, the expected-check set, candidate movement, transport
+Each property runs `scrutineer-stream-wait` against the streaming fake `gh`.
+The generated inputs vary the rollup, the expected-check set, candidate movement, transport
 failures, and the shared gate state, so the assertions test the shipped
 procedure rather than a separate model.
 """

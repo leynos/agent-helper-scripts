@@ -1,7 +1,7 @@
 """Contract tests for Scrutineer's Actions evidence-capture procedures.
 
-These execute the published watch, snapshot, and failure-log procedures from
-`agents/subagents.yml` verbatim against an argument-validating `gh` double. See
+These run the watch, snapshot, and failure-log scripts under `agents/scripts`
+against an argument-validating `gh` double. See
 `tests/scrutineer_actions_support.py` for the harness, the network-isolation
 guards, and why the double refuses calls addressed at the wrong run or attempt.
 
@@ -33,7 +33,6 @@ from scrutineer_actions_support import (
     run_script,
     shared_libraries,
     script_step,
-    snippet_containing,
 )
 
 if typ.TYPE_CHECKING:
@@ -49,9 +48,9 @@ if MISSING_PREREQUISITES:  # pragma: no cover - environment guard.
     )
 
 STREAM = "scrutineer-stream-wait"
-WATCH = "gh run watch"
-SNAPSHOT = "--json status,conclusion"
-FAILURE_LOGS = "--log-failed"
+WATCH = "scrutineer-watch-run"
+SNAPSHOT = "scrutineer-snapshot-attempt"
+FAILURE_LOGS = "scrutineer-failed-log"
 WATCHER_MARKER = "watcher-started.marker"
 EVENT_MARKER = "event-listener.marker"
 
@@ -62,9 +61,9 @@ def _capture_procedure() -> str:
     """Compose the shared block and capture procedures in order."""
     return shared_libraries() + "\n" + "\n".join(
         (
-            snippet_containing(WATCH),
-            snippet_containing(SNAPSHOT),
-            snippet_containing(FAILURE_LOGS),
+            script_step(WATCH),
+            script_step(SNAPSHOT),
+            script_step(FAILURE_LOGS),
         )
     )
 
@@ -74,21 +73,14 @@ def _stream_procedure() -> str:
     return shared_libraries() + "\n" + script_step(STREAM)
 
 
-def _report() -> str:
-    """Ask the shell for the status variables the procedures set."""
-    return (
-        "\nprintf 'watch_status=%s\\nview_status=%s\\nlogs_status=%s\\n' "
-        '"$watch_status" "$view_status" "$logs_status"\n'
-    )
-
-
 def _statuses(stdout: str) -> dict[str, int]:
-    """Parse the trailing ``name=value`` status report from the procedures."""
+    """Parse the status lines the watch, snapshot and log scripts print."""
     return {
         key: int(value)
         for key, _, value in (
             line.partition("=") for line in stdout.splitlines() if "=" in line
         )
+        if key in {"watch_status", "view_status", "logs_status"}
     }
 
 
@@ -113,7 +105,7 @@ def capture(tmp_path: Path) -> dict[str, typ.Any]:
 def _manifest_publishes_procedures() -> None:
     """The scenarios must exercise the manifest, not a private copy."""
     for needle in (STREAM, WATCH, SNAPSHOT, FAILURE_LOGS):
-        snippet_containing(needle)
+        script_step(needle)
 
 
 @given(parsers.parse('a run that completed with conclusion "{conclusion}"'))
@@ -182,7 +174,7 @@ def _stream_attaches(capture: dict[str, typ.Any], count: int) -> None:
 
 @given(parsers.parse("the execution allowance is {seconds:d} seconds"))
 def _execution_allowance(capture: dict[str, typ.Any], seconds: int) -> None:
-    """Bind the runtime's foreground execution allowance for the snippet."""
+    """Bind the runtime's foreground execution allowance for the scripts."""
     capture["execution_allowance_seconds"] = seconds
 
 
@@ -280,8 +272,7 @@ def _run_procedures(capture: dict[str, typ.Any], budget: int) -> None:
         completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
-            + _capture_procedure()
-            + _report(),
+            + _capture_procedure(),
             bundle_dir=bundle_dir,
             environment=environment,
         )
