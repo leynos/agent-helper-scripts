@@ -228,3 +228,26 @@ def test_a_write_waits_for_the_config_lock_and_keeps_the_other_change(
         pending.result(timeout=30)
 
     assert tomllib.loads(config.read_text())["model"] == "new"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [{"description": "new", "config_file": "agents/helper.toml"}, None],
+    ids=["rewritten", "removed"],
+)
+@pytest.mark.parametrize(
+    "header", ["[features]", "[[rows]]", "[profiles.p]  # mine", None]
+)
+def test_a_comment_after_a_managed_table_is_kept(
+    entry: dict[str, object] | None, header: str | None
+) -> None:
+    """To tomlkit the comment above the next table belongs to the managed one."""
+    following = f"{header}\nx = 1\n" if header else ""
+    text = f'[agents.helper]\ndescription = "old"\n\n# about the next\n{following}'
+
+    updated = codex_config.updated_config(text, {"helper": entry})
+
+    assert updated.count("# about the next\n") == 1
+    if header:
+        assert f"# about the next\n{header}\n" in updated
+    assert codex_config.updated_config(updated, {"helper": entry}) == updated

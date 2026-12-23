@@ -43,6 +43,10 @@ subagent.
   running it on a playbook-managed host leaves the shared files unchanged.
 - The rendering exists twice. A change to the modules or the role reaches this
   repository when the pin moves, not before.
+- The playbook's writers leave some control characters and line separators
+  unescaped, which makes a file invalid or changes a value. The installer
+  escapes them, so its output differs from the playbook's for those characters
+  only.
 - Like the playbook role, it refuses a script source that resolves outside its
   checkout, and a script path that a write would redirect. The pinned role
   predates the scripts step, so the parity gate does not compare the two yet.

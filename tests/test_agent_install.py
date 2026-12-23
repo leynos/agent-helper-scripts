@@ -28,7 +28,9 @@ def agent(name: str = "helper", **fields: object) -> dict[str, object]:
     }
 
 
-def run(document: dict[str, object], home: Path, source: Path | None = None) -> list[Path]:
+def run(
+    document: dict[str, object], home: Path, source: Path | None = None
+) -> list[Path]:
     """Install a manifest document under ``home``."""
     plan = install.plan_installation(
         manifest.parse_manifest(document), source or home / "no-scripts", home
@@ -219,7 +221,9 @@ def test_a_directory_at_a_script_path_stops_before_any_write(
         "agent_tools_subagent_scripts": [{"name": "tool", "state": state}],
     }
 
-    with pytest.raises(manifest.ManifestError, match=r"\.local/bin/tool is a directory"):
+    with pytest.raises(
+        manifest.ManifestError, match=r"\.local/bin/tool is a directory"
+    ):
         run(document, home, source)
 
     assert directory.is_dir()
@@ -323,7 +327,11 @@ def test_the_repository_manifest_installs_on_a_clean_host(tmp_path: Path) -> Non
 
 def test_the_sparse_checkout_includes_every_installer_module() -> None:
     """A bootstrapped checkout must hold the whole installer."""
-    listed = set(re.findall(r"^  (scripts/\S+)$", (REPO_ROOT / "bootstrap-common").read_text(), re.M))
+    listed = set(
+        re.findall(
+            r"^  (scripts/\S+)$", (REPO_ROOT / "bootstrap-common").read_text(), re.M
+        )
+    )
     modules = [
         *(REPO_ROOT / "scripts/agent_install").glob("*.py"),
         REPO_ROOT / "scripts/install_sub_agents_cli.py",
@@ -342,7 +350,9 @@ def test_a_droid_file_that_links_to_another_is_refused(
     (droids / "mine.md").write_text("mine\n")
     (droids / "helper.md").symlink_to("mine.md")
 
-    with pytest.raises(manifest.ManifestError, match=r"helper\.md is a symlink to .*mine\.md"):
+    with pytest.raises(
+        manifest.ManifestError, match=r"helper\.md is a symlink to .*mine\.md"
+    ):
         run({"agent_tools_subagents": [agent(state=state)]}, tmp_path)
 
     assert (droids / "mine.md").read_text() == "mine\n"
@@ -392,7 +402,10 @@ def test_a_linked_script_is_replaced_without_changing_its_target(
     link.symlink_to(target)
 
     run(
-        {"agent_tools_subagents": [], "agent_tools_subagent_scripts": [{"name": "tool"}]},
+        {
+            "agent_tools_subagents": [],
+            "agent_tools_subagent_scripts": [{"name": "tool"}],
+        },
         home,
         source,
     )
@@ -548,3 +561,19 @@ def test_a_linked_codex_config_is_edited_through_the_link(tmp_path: Path) -> Non
     assert config["model"] == "mine"
     assert "helper" in config["agents"]
     assert run({"agent_tools_subagents": [agent()]}, home) == []
+
+
+@pytest.mark.parametrize(
+    "character", ["\x7f", "\x85", "\x9f", "\u2028", "\u2029", "\ufffe"]
+)
+def test_characters_that_json_leaves_raw_are_escaped(
+    tmp_path: Path, character: str
+) -> None:
+    """YAML and TOML reject or fold some characters that JSON does not escape."""
+    text = f"a{character}b"
+
+    run({"agent_tools_subagents": [agent(description=text)]}, tmp_path)
+
+    definition = tomllib.loads((tmp_path / ".codex/agents/helper.toml").read_text())
+    assert definition["description"] == text
+    assert front_matter(tmp_path / ".claude/agents/helper.md")["description"] == text

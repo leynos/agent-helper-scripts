@@ -77,6 +77,19 @@ addendum does not grant Firecrawl or DeepWiki to other roles. The parent client
 must still provision each server and its credentials; these allow-list entries
 do not provide credentials or expand the role's design-only authority.
 
+### Addendum: Antigravity, declared scripts and a second renderer
+
+**Date:** 2026-12-23
+
+The manifest has two further keys. A subagent may carry an `agy` provider block
+for Google Antigravity, and the document may carry an optional top-level
+`agent_tools_subagent_scripts` list of the scripts that the subagents run. The
+header comment of `agents/subagents.yml` defines both.
+
+The playbook is no longer the only renderer. `scripts/agent_install/` renders
+the manifest on hosts that Ansible does not manage, as
+[ADR 0009](adr-0009-ansible-free-subagent-installer.md) records.
+
 ## Consequences
 
 **Positives:**

@@ -15,6 +15,10 @@ import re
 from .manifest import Agent
 
 _BARE_TOML_KEY = re.compile(r"[A-Za-z0-9_-]+")
+# Characters that ``json.dumps`` leaves raw: YAML rejects the controls and
+# noncharacters and folds the line separators, and TOML rejects DEL.
+_YAML_UNSAFE = re.compile("[\x7f-\x9f\u2028\u2029\ufffe\uffff]")
+_TOML_UNSAFE = re.compile("\x7f")
 
 # The server definitions ``codex_cli_subagent`` knows. Codex starts servers
 # without a shell, so a leading "~" is expanded when the file is written.
@@ -34,6 +38,16 @@ _CODEX_MCP_SERVERS: dict[str, dict[str, object]] = {
 }
 
 
+def _quoted(text: str, unsafe: re.Pattern[str]) -> str:
+    """Quote a string as the playbook does, escaping what JSON leaves raw.
+
+    The result differs from the playbook's only for characters that would make
+    its file invalid or change the value.
+    """
+    quoted = json.dumps(text, ensure_ascii=False)
+    return unsafe.sub(lambda match: f"\\u{ord(match[0]):04x}", quoted)
+
+
 def _yaml_scalar(value: object) -> str:
     """Render one front matter scalar."""
     match value:
@@ -44,7 +58,7 @@ def _yaml_scalar(value: object) -> str:
         case int() | float():
             return str(value)
         case _:
-            return json.dumps(str(value), ensure_ascii=False)
+            return _quoted(str(value), _YAML_UNSAFE)
 
 
 def _yaml_dump(mapping: cabc.Mapping[str, object], indent: int = 0) -> str:
@@ -139,7 +153,7 @@ def agy(agent: Agent, _home: Path) -> str:
 
 def _toml_key(key: str) -> str:
     """Quote a TOML key unless it can stand bare."""
-    return key if _BARE_TOML_KEY.fullmatch(key) else json.dumps(key, ensure_ascii=False)
+    return key if _BARE_TOML_KEY.fullmatch(key) else _quoted(key, _TOML_UNSAFE)
 
 
 def _toml_value(value: object) -> str:
@@ -152,7 +166,7 @@ def _toml_value(value: object) -> str:
         case float():
             return repr(value)
         case str():
-            return json.dumps(value, ensure_ascii=False)
+            return _quoted(value, _TOML_UNSAFE)
         case dt.date() | dt.time():
             return value.isoformat()
         case list():

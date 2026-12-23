@@ -71,6 +71,10 @@ _SENTINEL_BLOCK = re.compile(
 )
 
 
+# Any line that opens a table or an array of tables.
+_ANY_HEADER = re.compile(r"(?m)^(?=\[\[?[^\[\]\n]+\]\]?[ \t]*(?:#.*)?\r?$)")
+
+
 class CodexConfigError(ValueError):
     """Report a ``config.toml`` that cannot be edited safely."""
 
@@ -160,6 +164,45 @@ def _register(
             agents[slug] = dict(entry)
 
 
+def _is_trivia(line: str) -> bool:
+    """Return whether a line is blank or holds only a comment."""
+    return not line.strip() or _is_comment(line)
+
+
+def _trailing_comments(section: str) -> str:
+    """Return the blank and comment lines ending a section that has comments."""
+    lines = section.splitlines(keepends=True)
+    start = len(lines)
+    while start and _is_trivia(lines[start - 1]):
+        start -= 1
+    tail = lines[start:]
+    return "".join(tail) if any(map(_is_comment, tail)) else ""
+
+
+def _insert_above(text: str, following: cabc.Sequence[str], comments: str) -> str:
+    """Insert ``comments`` above the first following table still present."""
+    for section in following:
+        header = section.partition("\n")[0]
+        if match := re.search(rf"(?m)^{re.escape(header)}$", text):
+            return f"{text[: match.start()]}{comments}{text[match.start() :]}"
+    return f"{text}{comments}"
+
+
+def _restore_comments(before: str, after: str, slugs: cabc.Iterable[str]) -> str:
+    """Put back comments that went with a rewritten or removed managed table.
+
+    To tomlkit, a comment above a table belongs to the table before it.
+    """
+    managed = {f"[agents.{slug}]" for slug in slugs}
+    sections = _ANY_HEADER.split(before)
+    for index, section in enumerate(sections):
+        comments = _trailing_comments(section)
+        header = section.partition("\n")[0].partition("#")[0].rstrip()
+        if header in managed and after.count(comments) < before.count(comments):
+            after = _insert_above(after, sections[index + 1 :], comments)
+    return after
+
+
 def updated_config(
     text: str, entries: cabc.Mapping[str, cabc.Mapping[str, object] | None]
 ) -> str:
@@ -190,7 +233,7 @@ def updated_config(
         document = tomlkit.parse(cleaned)
         _fill_defaults(document)
         _register(document["agents"], entries)  # type: ignore[arg-type]
-        result = tomlkit.dumps(document)
+        result = _restore_comments(cleaned, tomlkit.dumps(document), entries)
         tomllib.loads(result)
     except (tomlkit.exceptions.TOMLKitError, tomllib.TOMLDecodeError) as error:
         msg = (
