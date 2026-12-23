@@ -1,8 +1,6 @@
 ---
 name: grepai
-description: >-
-  Navigate code semantically with GrepAI using project-scoped search,
-  token-efficient output, and reliable fallbacks.
+description: Find code by behaviour or intent with GrepAI workspace semantic search.
 ---
 
 # GrepAI Workspace Search (Agent-Focused)
@@ -10,11 +8,14 @@ description: >-
 Use this skill when you need to find code by intent in one or more projects
 inside a GrepAI workspace.
 
-## Scope and Priority
+## Scope
 
-- Primary tool for intent-based code search: `grepai search`.
-- Primary context model: `--workspace <name>` with optional `--project <name>`.
-- Use exact-text tools only for exact literals, symbol names, or imports.
+- Use `grepai search` when you know what the code does but not its symbol
+  names, for example "where authentication is enforced".
+- Use `--workspace <name>` with optional `--project <name>` to scope results.
+- For known symbol names, definitions, references, and call hierarchies, use
+  the `leta` skill. For exact literals, config keys, and imports, use
+  ripgrep-like tools.
 
 Semantic intent examples:
 
@@ -44,7 +45,7 @@ Exact-text examples (do not use semantic search):
 Use these defaults unless the user asks otherwise:
 
 - Output mode: `--toon --compact` for token efficiency.
-- Scope: always include `--workspace`; add `--project` when known.
+- Scope: include `--workspace`; add `--project` when known.
 - Query language: English.
 - Query style: describe behaviour and intent, not symbol spelling.
 

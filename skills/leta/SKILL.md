@@ -1,92 +1,82 @@
 ---
 name: leta
-description: >-
-  Use Leta first for any code task to navigate definitions, references,
-  implementations, and calls through LSP.
+description: Navigate known symbols (definitions, references, calls) through LSP.
 ---
 
 # Leta - LSP Enabled Tools for Agents
 
-Leta provides fast semantic code navigation using Language Server Protocol.
-Unlike text-based search tools, Leta understands code structure and can find
-symbol definitions, references, implementations, and more.
+Leta provides semantic code navigation using Language Server Protocol. Unlike
+text-based search tools, Leta understands code structure and can find symbol
+definitions, references, implementations, and more.
 
-## ⚠️ STOP AND THINK - Default to leta
+## Scope
 
-After loading this skill, **leta should be your DEFAULT tool for code
-exploration**, not ripgrep-like tools or file reading.
+Use leta when you know the symbol name, or when you need structural answers
+about code: where a function is defined, what references it, what it calls, and
+which types implement an interface.
 
-**Before you act, check this list:**
+Use ripgrep for things that aren't symbols: string literals, comments, config
+values, and text in files leta doesn't parse (Markdown, YAML, and so on). Use
+GrepAI for intent-based search when you don't know the symbol name (see the
+`grepai` skill).
 
-| If you're about to…                                                                 | STOP! Instead use…                                                                            |
-| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Use `read-file` to view a function/class you know the name of                       | `leta show <symbol_name>`                                                                     |
-| Use `read-file` with specific start and end line ranges to view a specific function | `leta show <symbol_name>`                                                                     |
-| Use `read-file` to "browse" or "understand" a file                                  | `leta grep ".*" "path/to/file" -k function,method` to list functions, or `leta show <symbol>` |
-| Use ripgrep-like tools to find where a function is defined                          | `leta grep "<function_name>" -k function,method`                                              |
-| Use ripgrep-like tools to find usages/references of a symbol                        | `leta refs <symbol_name>`                                                                     |
-| Use ripgrep-like tools to see where a function is imported/wired up                 | `leta refs <symbol_name>`                                                                     |
-| Use ripgrep-like tools to find code related to a concept (e.g. "billing")           | `leta grep "<concept>" -k function,method`                                                    |
-| Use `list-directory` to explore project structure                                   | `leta files`                                                                                  |
-| Manually search for interface implementations                                       | `leta implementations <interface>`                                                            |
-| Grep for function calls to trace code flow                                          | `leta calls --to/--from <function>`                                                           |
-| Read a function's implementation to understand what it depends on                   | `leta calls --from <function>` first for overview                                             |
-| Read multiple files to understand how functions connect                             | `leta calls --from <function>` to see the call graph                                          |
+## Choosing a command
 
-**The Golden Rule:** If you know the symbol name, **always** use leta. Only use
-ripgrep when searching for things that aren't symbols (string literals,
-comments, config values).
+| Task                                                       | Command                                            |
+| ---------------------------------------------------------- | -------------------------------------------------- |
+| View a function or class you know the name of              | `leta show <symbol_name>`                          |
+| View a specific function by line range                     | `leta show <symbol_name>`                          |
+| Browse what a file defines                                 | `leta grep ".*" "path/to/file" -k function,method` |
+| Find where a function is defined                           | `leta grep "<function_name>" -k function,method`   |
+| Find usages or references of a symbol                      | `leta refs <symbol_name>`                          |
+| Find where a symbol is imported or wired up                | `leta refs <symbol_name>`                          |
+| Find code related to a concept (for example, "billing")    | `leta grep "<concept>" -k function,method`         |
+| Explore project structure                                  | `leta files`                                       |
+| Find interface implementations                             | `leta implementations <interface>`                 |
+| Trace code flow through calls                              | `leta calls --to/--from <function>`                |
+| Get an overview before reading a function's implementation | `leta calls --from <function>`                     |
+| See how functions connect across files                     | `leta calls --from <function>`                     |
 
-**DON'T fall back to old habits.** If you know a symbol name, use leta.
+If you know the symbol name, use leta. Use ripgrep for things that aren't
+symbols (string literals, comments, config values).
 
-### ⚠️ Anti-pattern: "Browsing" Files
+## Reading files
 
-**Don't** read a whole file just "to understand it" or "see the context." This
-is a common mistake.
-
-If you're tempted to do this, ask yourself: *What symbol am I actually looking
-for?* Then use:
+Read a whole file only when you need its content as a whole. To understand a
+specific symbol, use:
 
 - `leta show <symbol>` if you know the symbol name
 - `leta grep ".*" path/to/file -k function,method` to see what functions exist
   in a file
 - `leta refs <symbol>` to find where something is used
 
-### ⚠️ Anti-pattern: "I want to see where this is imported/wired up"
-
-When you think "I want to see where this function is imported" or "how is this
-view wired into URL routes" - that's just finding references! Don't use ripgrep
-to search for the function name. Use:
-
-- `leta refs <function_name>` - shows imports, URL configs, everywhere it's used
+To see where a function is imported or wired into routes, use
+`leta refs <function_name>`. It shows imports, URL configuration, and every
+usage site.
 
 ## When to Use leta vs ripgrep-like tools
 
-**Use leta for:**
+Use leta for:
 
-- Finding where a function/class/method is DEFINED
-- Finding all USAGES of a symbol
+- Finding where a function/class/method is defined
+- Finding all usages of a symbol
 - Understanding call hierarchies (what calls what)
 - Finding interface implementations
 - Semantic refactoring (rename symbol across codebase)
 - Exploring project structure with symbol information
 - Viewing a symbol's implementation when you know its name
 
-**Use ripgrep-like tools for:**
+Use ripgrep-like tools for:
 
-- Searching for **literal strings in comments, docs, or config files** (not
-  code)
+- Searching for literal strings in comments, docs, or config files (not code)
 - Multi-word phrase search in non-code content
 - Searching for library/external symbols not defined in your code
 - Pattern matching in string literals or configuration
 - Searching in file types leta doesn't understand (markdown, yaml, etc.)
 
-**Don't use ripgrep-like tools for:**
-
-- Finding where a function/class is defined → use `leta grep`
-- Finding where a symbol is used → use `leta refs`
-- Finding code related to a concept (e.g. "billing", "auth") → use
-  `leta grep "<concept>" -k function,method`
+Use `leta grep` for finding where a function/class is defined, `leta refs` for
+finding where a symbol is used, and `leta grep "<concept>" -k function,method`
+for code related to a concept.
 
 ## Quick Start
 
@@ -98,11 +88,10 @@ leta workspace add /path/to/project
 
 ## Core Commands
 
-### `leta show` - View Symbol Definition ⭐ USE THIS INSTEAD OF READ-FILE
+### `leta show` - View Symbol Definition
 
-**This is the killer feature you should use constantly.** Print the full body
-of a function, class, or method. ALWAYS use this instead of `read-file` when
-you know the symbol name.
+Print the full body of a function, class, or method. Use this instead of
+reading a file when you know the symbol name.
 
 ```bash
 # Show a function
@@ -127,9 +116,8 @@ leta show COUNTRY_CODES --head 50
 
 ### `leta grep` - Find Symbol Definitions
 
-Search for symbols matching a regex pattern. Only searches symbol NAMES, not
-file contents. Use this instead of ripgrep-like tools when looking for where
-something is defined.
+Search for symbols matching a regex pattern. Only searches symbol names, not
+file contents. Use this when looking for where something is defined.
 
 ```bash
 leta grep PATTERN [PATH_REGEX] [OPTIONS]
@@ -175,11 +163,10 @@ leta grep "^[A-Z]" '\.go$' -k function -C
 ### `leta files` - Project Overview
 
 Show source file tree with line counts. Good starting point for exploring a
-project. **Always prefer `leta files` over `list-directory`-like tools** since
-it prints not just the filenames, but a full tree of files (excluding `.git`,
-`__pycache__`, etc.), and their sizes and line counts. If you believe this
-command will output too many tokens, you can pipe it through `| head -n1000`
-for example.
+project. Prefer `leta files` over `list-directory`-like tools: it prints not
+just the filenames, but a full tree of files (excluding `.git`, `__pycache__`,
+etc.), and their sizes and line counts. If you believe this command will output
+too many tokens, you can pipe it through `| head -n1000` for example.
 
 ```bash
 # Overview of entire project
@@ -195,12 +182,10 @@ leta files -x test -x vendor
 leta files -f '\.py$'
 ```
 
-### `leta refs` - Find All References ⭐ USE THIS INSTEAD OF RIPGREP FOR USAGES
+### `leta refs` - Find All References
 
-**This is the correct way to find where a symbol is used.** Don't use ripgrep
-to search for a function name - use `leta refs` instead. It understands code
-structure and won't give you false positives from comments or similarly named
-symbols.
+Find where a symbol is used. `leta refs` understands code structure and avoids
+false positives from comments or similarly named symbols.
 
 ```bash
 # Find all usages of a function
@@ -213,11 +198,11 @@ leta refs UserRepository.save -n 2
 leta refs UserRepository
 ```
 
-### `leta calls` - Call Hierarchy ⭐ USE THIS TO UNDERSTAND FUNCTION DEPENDENCIES
+### `leta calls` - Call Hierarchy
 
-**Before reading a function's implementation, use `calls` to get the
-architectural overview.** This shows you what a function depends on or what
-depends on it - much faster than reading code to figure out the call graph.
+Before reading a function's implementation, use `calls` to get the
+architectural overview. This shows what a function depends on or what depends
+on it, without reading code to reconstruct the call graph.
 
 ```bash
 # What does main() call? (understand dependencies before reading code)
@@ -323,7 +308,7 @@ leta calls --from process_request
 # 2. Who calls this function?
 leta calls --to process_request
 
-# 3. NOW read the implementation (with context from steps 1-2)
+# 3. Read the implementation (with context from steps 1-2)
 leta show process_request
 
 # 4. Find all usages/references
@@ -342,6 +327,18 @@ leta implementations Storage
 # 3. Look at a specific implementation
 leta show FileStorage
 ```
+
+## Fallback Policy
+
+If leta is unavailable or still returns unusable results after the checks below:
+
+1. State the failure mode clearly.
+2. Check whether the workspace is registered (`leta workspace add .`). If the
+   command fails because the binary is missing or the language server is not
+   available, fall back to ripgrep for symbol names and scoped file reads for
+   definitions.
+3. Keep follow-up file reads tightly scoped. Treat search results as
+   candidates, not proof of a definition or reference.
 
 ## Tips
 
