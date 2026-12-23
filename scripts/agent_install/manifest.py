@@ -40,6 +40,8 @@ _CODEX_SETTINGS = frozenset(
     }
 )
 _MERGE_TAG = "tag:yaml.org,2002:merge"
+# PyYAML reads a bare ``=`` key as the string.
+_VALUE_TAG = "tag:yaml.org,2002:value"
 # Ansible's ``bool`` filter treats these as true and everything else as false.
 _TRUE_WORDS = frozenset({"y", "yes", "on", "1", "true", "t", "1.0"})
 
@@ -355,25 +357,46 @@ def parse_manifest(document: object) -> Manifest:
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
-    """Refuse a mapping that writes one key twice.
+    """Refuse a mapping whose written keys would collapse into one.
 
-    The check runs as each mapping is composed, before merge keys are
-    expanded, so overriding a merged value stays ordinary YAML.
+    Keys are compared as constructed, so ``yes`` and ``true``, or ``1`` and
+    ``0x1``, collide as they would in the dictionary. The check precedes the
+    expansion of merge keys, so overriding a merged value stays ordinary YAML.
     """
 
-    def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
-        """Compose a mapping and compare the keys written in it."""
-        node = super().compose_mapping_node(anchor)
-        seen: set[tuple[str, str]] = set()
-        for key, _ in node.value:
-            if not isinstance(key, yaml.ScalarNode) or key.tag == _MERGE_TAG:
+    def __init__(self, stream: str) -> None:
+        """Track the mappings whose keys have been checked."""
+        super().__init__(stream)
+        self._checked: set[yaml.MappingNode] = set()
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        """Check the keys written in ``node``, then expand its merge keys.
+
+        Every constructed or merged mapping passes through here, and only the
+        first visit sees it before merged pairs are added to it.
+        """
+        if node not in self._checked:
+            self._checked.add(node)
+            self._require_distinct_keys(node)
+        super().flatten_mapping(node)
+
+    def _require_distinct_keys(self, node: yaml.MappingNode) -> None:
+        """Compare the constructed values of the keys written in ``node``."""
+        seen: set[object] = set()
+        for key_node, _ in node.value:
+            # A collection as a key is refused later, as unhashable.
+            if not isinstance(key_node, yaml.ScalarNode) or key_node.tag == _MERGE_TAG:
                 continue
-            if (key.tag, key.value) in seen:
-                raise yaml.composer.ComposerError(
-                    None, None, f"repeated key {key.value!r}", key.start_mark
+            key = (
+                key_node.value
+                if key_node.tag == _VALUE_TAG
+                else self.construct_object(key_node, deep=True)
+            )
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"repeated key {key_node.value!r}", key_node.start_mark
                 )
-            seen.add((key.tag, key.value))
-        return node
+            seen.add(key)
 
 
 # PyYAML reports syntax as YAMLError, but lets these out of its constructors for

@@ -675,6 +675,56 @@ def test_an_unreadable_scalar_is_refused(tmp_path: Path, scalar: str) -> None:
         manifest.load_manifest(path)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "yes: a\ntrue: b\n",
+        "1: a\n0x1: b\n",
+        "1: a\ntrue: b\n",
+        "outer: {inner: {on: a, True: b}}\n",
+        "items:\n  - ok: 1\n  - 010: a\n    8: b\n",
+        "base: &base {~: a, null: b}\nuse: *base\n",
+        "use: {<<: {yes: a, true: b}}\n",
+        "use: {<<: [{a: 1}, {2: x, 2.0: y}]}\n",
+    ],
+    ids=["bool", "int", "int-bool", "nested", "sequence", "anchor", "merged", "merges"],
+)
+def test_two_spellings_of_one_key_are_refused(tmp_path: Path, text: str) -> None:
+    """Python would keep one of them and drop the other without a word."""
+    path = tmp_path / "subagents.yml"
+    path.write_text(f"agent_tools_subagents: []\n{text}")
+
+    with pytest.raises(manifest.ManifestError, match="repeated key"):
+        manifest.load_manifest(path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2: a\n'2': b\nyes: c\n'yes': d\n",
+        "base: &base {a: 1}\nuse: {<<: *base, a: 2}\nagain: *base\n",
+        "a: &a {x: 1}\nb: &b {<<: *a, x: 2}\nc: {<<: *b, x: 3}\nd: *b\n",
+        "=: a\nlist: [{x: 1}, {x: 2}]\n",
+    ],
+    ids=["string-and-scalar", "override", "chain", "value-key"],
+)
+def test_distinct_keys_and_merge_overrides_load(tmp_path: Path, text: str) -> None:
+    """Only keys that would collide are refused."""
+    path = tmp_path / "subagents.yml"
+    path.write_text(f"agent_tools_subagents: []\n{text}")
+
+    assert manifest.load_manifest(path).agents == (), "it should load"
+
+
+def test_an_impossible_date_as_a_key_is_refused(tmp_path: Path) -> None:
+    """A key is converted like any value, and fails the same way."""
+    path = tmp_path / "subagents.yml"
+    path.write_text("agent_tools_subagents: []\n2024-13-45: a\n")
+
+    with pytest.raises(manifest.ManifestError, match=re.escape(str(path))):
+        manifest.load_manifest(path)
+
+
 def test_a_merge_key_may_be_overridden(tmp_path: Path) -> None:
     """Overriding what a merge brings in is ordinary YAML."""
     path = tmp_path / "subagents.yml"
