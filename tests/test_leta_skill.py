@@ -42,14 +42,15 @@ SHOUTED_MARKERS = (
 )
 
 LETAS_SCOPE_ANCHOR = (
-    "Use leta when the symbol name is known, or when structural answers are "
-    "needed about code: where a function is defined, what references it, what "
-    "it calls, and which types implement an interface."
+    "Use leta for symbol navigation when the symbol name is known, or when "
+    "structural answers are needed about code: where a function is defined, "
+    "what references it, what it calls, and which types implement an "
+    "interface."
 )
 RIPGREP_SCOPE_ANCHOR = (
-    "Use ripgrep for things that aren't symbols: string literals, comments, "
-    "config values, and text in files leta doesn't parse (Markdown, YAML, "
-    "and so on)."
+    "Use ripgrep for exact-text searches: string literals, comments, config "
+    "values, textual occurrences of a symbol name, and text in files leta "
+    "doesn't parse (Markdown, YAML, and so on)."
 )
 GREPAI_SCOPE_ANCHOR = (
     "Use GrepAI for intent-based search when the symbol name is unknown (see "

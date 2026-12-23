@@ -11,21 +11,21 @@ definitions, references, implementations, and more.
 
 ## Scope
 
-Use leta when the symbol name is known, or when structural answers are needed
-about code: where a function is defined, what references it, what it calls, and
-which types implement an interface.
+Use leta for symbol navigation when the symbol name is known, or when
+structural answers are needed about code: where a function is defined, what
+references it, what it calls, and which types implement an interface.
 
-Use ripgrep for things that aren't symbols: string literals, comments, config
-values, and text in files leta doesn't parse (Markdown, YAML, and so on). Use
-GrepAI for intent-based search when the symbol name is unknown (see the
-`grepai` skill).
+Use ripgrep for exact-text searches: string literals, comments, config values,
+textual occurrences of a symbol name, and text in files leta doesn't parse
+(Markdown, YAML, and so on). Use GrepAI for intent-based search when the symbol
+name is unknown (see the `grepai` skill).
 
 ## Choosing a command
 
 | Task                                                       | Command                                            |
 | ---------------------------------------------------------- | -------------------------------------------------- |
 | View a function or class with a known name                 | `leta show <symbol_name>`                          |
-| View a specific function by line range                     | `leta show <symbol_name>`                          |
+| View a function with surrounding context                   | `leta show <symbol_name> -n 5`                     |
 | Browse what a file defines                                 | `leta grep ".*" "path/to/file" -k function,method` |
 | Find where a function is defined                           | `leta grep "<function_name>" -k function,method`   |
 | Find usages or references of a symbol                      | `leta refs <symbol_name>`                          |
@@ -38,8 +38,9 @@ GrepAI for intent-based search when the symbol name is unknown (see the
 | Get an overview before reading a function's implementation | `leta calls --from <function>`                     |
 | See how functions connect across files                     | `leta calls --from <function>`                     |
 
-If the symbol name is known, use leta. Use ripgrep for things that aren't
-symbols (string literals, comments, config values).
+Use leta for symbol navigation when the symbol name is known. Use ripgrep for
+exact-text searches, including string literals, comments, config values, and
+textual occurrences of a symbol name.
 
 ## Reading files
 
