@@ -101,89 +101,6 @@ function install_context_pack()
   trap - EXIT
 }
 
-# Purpose:
-#   Ensure a top-level TOML key has one configured value.
-# Parameters:
-#   $1 - TOML file to update.
-#   $2 - Key name to write.
-#   $3 - TOML value to assign.
-# Returns:
-#   0 when the key exists exactly once with the requested value.
-# Side effects:
-#   Creates a temporary file and replaces the target file.
-function ensure_top_level_toml_setting()
-{
-  local file=$1
-  local key=$2
-  local lock_file
-  local value=$3
-  local tmp
-
-  mkdir -p "$(dirname -- "${file}")"
-  lock_file="${file}.lock"
-  (
-    flock -x 9
-    tmp=$(mktemp "$(dirname -- "${file}")/.tmp.$(basename -- "${file}").XXXXXX")
-
-    if [[ -f "${file}" ]] && awk -v key="${key}" '
-    /^[[:space:]]*\[([^\[]|$)/ {
-      in_table=1
-    }
-    !in_table {
-      line=$0
-      sub(/^[[:space:]]*/, "", line)
-      split(line, parts, "=")
-      candidate=parts[1]
-      sub(/[[:space:]]*$/, "", candidate)
-      if (candidate == key) {
-        found=1
-        exit
-      }
-    }
-    END { exit found ? 0 : 1 }
-  ' "${file}"; then
-      awk -v key="${key}" -v value="${value}" '
-      function matches_key(line,    parts, candidate) {
-        if (in_table) {
-          return 0
-        }
-        sub(/^[[:space:]]*/, "", line)
-        split(line, parts, "=")
-        candidate=parts[1]
-        sub(/[[:space:]]*$/, "", candidate)
-        return candidate == key
-      }
-      /^[[:space:]]*\[([^\[]|$)/ {
-        in_table=1
-      }
-      matches_key($0) && !done {
-        print key " = " value
-        done=1
-        next
-      }
-      matches_key($0) {
-        next
-      }
-      {
-        print
-      }
-    ' "${file}" > "${tmp}"
-    elif [[ -f "${file}" ]]; then
-      printf '%s = %s\n' "${key}" "${value}" > "${tmp}"
-      cat "${file}" >> "${tmp}"
-    else
-      printf '%s = %s\n' "${key}" "${value}" > "${tmp}"
-    fi
-
-    # Leave an unchanged file alone, so a repeat run keeps its timestamp.
-    if cmp -s "${tmp}" "${file}"; then
-      rm -f "${tmp}"
-    else
-      mv "${tmp}" "${file}"
-    fi
-  ) 9>>"${lock_file}"
-}
-
 if ! command -v uv >/dev/null 2>&1; then
   echo "Error: uv is required: see https://docs.astral.sh/uv/" >&2
   exit 1
@@ -192,7 +109,6 @@ fi
 # The installer validates the manifest, the script sources and every file it
 # would edit before it writes anything.
 uv run --script "${SCRIPT_DIR}/scripts/install_sub_agents_cli.py"
-ensure_top_level_toml_setting "${HOME}/.codex/config.toml" suppress_unstable_features_warning true
 echo "Updated Codex sub-agent config at ${HOME}/.codex/config.toml"
 
 mkdir -p "${HOME}/context"

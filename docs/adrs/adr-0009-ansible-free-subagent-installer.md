@@ -27,6 +27,11 @@ resulting files with the installer's. Lifting the tasks from the role also
 covers the mapping from manifest fields to module parameters. The gate fetches
 nothing and fails, rather than skips, without the checkout.
 
+In Codex's `config.toml`, which belongs to the user, only the registry entries
+of managed agents are enforced. Feature flags, agent limits and the warning
+suppression are defaults, added when a key is missing, so the user's choice
+wins. Writes take the sibling lock that the playbook's modules take.
+
 The playbook does not manage agy, so its format follows the
 [published documentation](https://antigravity.google/docs/subagents/). The
 installer writes no `tools` list, because an unknown tool name can hang an agy

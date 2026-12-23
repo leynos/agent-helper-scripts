@@ -20,6 +20,13 @@ Feature: Install agents on a host that Ansible does not manage
     When install-sub-agents runs
     Then the user's files are unchanged
 
+  Scenario: The user's own Codex settings win
+    Given Codex settings the user has chosen
+    When install-sub-agents runs
+    And install-sub-agents runs
+    Then the chosen settings are unchanged
+    And the missing settings are filled in
+
   Scenario: A missing script source stops the run before anything is written
     Given the script source is missing from the checkout
     When install-sub-agents runs

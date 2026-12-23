@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tomllib
 
 import pytest
 from pytest_bdd import given, scenarios, then, when
@@ -201,3 +202,36 @@ def fails_naming_script(host: dict[str, object]) -> None:
 def home_is_empty(host: dict[str, object]) -> None:
     """Validation failed before any write."""
     assert not list(Path(str(host["home"])).iterdir())
+
+
+@given("Codex settings the user has chosen")
+def chosen_settings(host: dict[str, object]) -> None:
+    """Write settings that differ from the installer's defaults."""
+    config = Path(str(host["home"])) / ".codex/config.toml"
+    config.parent.mkdir()
+    config.write_text(
+        "suppress_unstable_features_warning = false\n\n"
+        "[features]\nmemories = false\n\n[agents]\nmax_threads = 12\n"
+    )
+
+
+def _config(host: dict[str, object]) -> dict[str, object]:
+    """Parse the installed Codex configuration."""
+    return tomllib.loads((_succeeded(host) / ".codex/config.toml").read_text())
+
+
+@then("the chosen settings are unchanged")
+def chosen_unchanged(host: dict[str, object]) -> None:
+    """Neither run reversed a choice."""
+    config = _config(host)
+    assert config["suppress_unstable_features_warning"] is False
+    assert config["features"]["memories"] is False  # type: ignore[index]
+    assert config["agents"]["max_threads"] == 12  # type: ignore[index]
+
+
+@then("the missing settings are filled in")
+def missing_filled(host: dict[str, object]) -> None:
+    """Keys the user had not set have the defaults."""
+    config = _config(host)
+    assert config["features"]["sqlite"] is True  # type: ignore[index]
+    assert config["agents"]["max_depth"] == 1  # type: ignore[index]

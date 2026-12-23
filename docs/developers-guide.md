@@ -1392,7 +1392,10 @@ definition tests pin both built-in tool grants and MCP tool patterns.
 `install-sub-agents` runs `scripts/install_sub_agents_cli.py`, which renders
 the manifest with the package in `scripts/agent_install/`: `manifest.py`
 validates, `render.py` writes each CLI's format, `codex_config.py` edits
-`config.toml`, and `install.py` plans every change before applying any. A new
+`config.toml`, and `install.py` plans every change before applying any.
+`config.toml` is re-read and written while holding `config.toml.lock`, the lock
+the playbook's writers take. Its settings are defaults: only the
+`[agents.<slug>]` entries of managed agents overwrite an existing value. A new
 module must be added to `HELPER_TOOLS_SPARSE_PATHS` in `bootstrap-common`;
 `tests/test_agent_install.py` fails otherwise.
 

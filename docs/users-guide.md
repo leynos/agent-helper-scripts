@@ -1865,10 +1865,12 @@ Antigravity agents are installed as subagents only, without a `tools` list, so
 they are not offered as main agents. Entries that use `haiku` on Claude Code use
 `flash` on Antigravity.
 
-In `~/.codex/config.toml` the installer also sets
-`suppress_unstable_features_warning`, the `child_agents_md`, `sqlite`,
+In `~/.codex/config.toml` the installer keeps the `[agents.<slug>]` entry of
+each managed agent as the manifest describes it. It also adds
+`suppress_unstable_features_warning = true`, the `child_agents_md`, `sqlite`,
 `memories`, `js_repl` and `multi_agent` features, and `agents.max_threads` and
-`agents.max_depth`. It preserves everything else. If the file is not valid
+`agents.max_depth`, but only where a key is missing: a value you have set wins,
+and is never changed. Everything else is preserved. If the file is not valid
 TOML, the installer stops without changing it or installing any agent; repair
 the reported line and run it again.
 

@@ -15,8 +15,9 @@
 # ---
 # name: test_install_sub_agents_preserves_user_config_before_legacy_block
   '''
-  suppress_unstable_features_warning = true
   # Sub-agent settings here are maintained by install-sub-agents.
+  suppress_unstable_features_warning = true
+  
   [features]
   user_feature = true
   child_agents_md = true

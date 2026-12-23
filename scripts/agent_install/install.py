@@ -7,7 +7,11 @@ neither contents nor modification times.
 
 from __future__ import annotations
 
+import collections.abc as cabc
+import contextlib
 import dataclasses
+import fcntl
+import functools
 import os
 from pathlib import Path
 import stat
@@ -31,12 +35,18 @@ _AGENT_PATHS = {
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Change:
-    """One file to write, or to remove when ``content`` is ``None``."""
+    """One file to write, or to remove when ``content`` is ``None``.
+
+    A file that others also edit carries ``edit`` instead: its content is
+    worked out from what is there, while ``lock`` is held.
+    """
 
     path: Path
     content: bytes | None
     mode: int = _PRIVATE_MODE
     enforce_mode: bool = False
+    edit: cabc.Callable[[Path], bytes] | None = None
+    lock: Path | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -90,6 +100,18 @@ def _agent_changes(agent: Agent, home: Path) -> list[Change]:
     return changes
 
 
+def _edited_config(
+    path: Path, entries: cabc.Mapping[str, dict[str, object] | None]
+) -> bytes:
+    """Return what ``config.toml`` should now hold."""
+    try:
+        current = path.read_bytes().decode() if path.exists() else ""
+        return codex_config.updated_config(current, entries).encode()
+    except (UnicodeDecodeError, codex_config.CodexConfigError) as error:
+        msg = f"cannot update {path}: {error}"
+        raise ManifestError(msg) from error
+
+
 def _codex_config_change(manifest: Manifest, home: Path) -> Change:
     """Plan the Codex registry and settings update."""
     entries: dict[str, dict[str, object] | None] = {}
@@ -102,15 +124,12 @@ def _codex_config_change(manifest: Manifest, home: Path) -> Change:
             if agent.state == "present"
             else None
         )
-    # Write through a symlinked config so a dotfiles link survives.
+    # Write through a symlinked config so a dotfiles link survives. The lock
+    # is the sibling file the playbook's writers take.
     path = (home / ".codex/config.toml").resolve()
-    try:
-        current = path.read_bytes().decode() if path.exists() else ""
-        updated = codex_config.updated_config(current, entries)
-    except (UnicodeDecodeError, codex_config.CodexConfigError) as error:
-        msg = f"cannot update {path}: {error}"
-        raise ManifestError(msg) from error
-    return Change(path, updated.encode())
+    edit = functools.partial(_edited_config, entries=entries)
+    edit(path)
+    return Change(path, None, edit=edit, lock=home / ".codex/config.toml.lock")
 
 
 def plan_installation(manifest: Manifest, script_source: Path, home: Path) -> Plan:
@@ -160,8 +179,33 @@ def _write(path: Path, content: bytes, mode: int) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+@contextlib.contextmanager
+def _locked(lock: Path | None) -> cabc.Iterator[None]:
+    """Hold an exclusive advisory lock on ``lock``, if one is named."""
+    if lock is None:
+        yield
+        return
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    # Appending neither truncates the file nor moves its modification time.
+    descriptor = os.open(lock, os.O_WRONLY | os.O_APPEND | os.O_CREAT, _PRIVATE_MODE)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def _apply(change: Change) -> bool:
     """Make one change, returning whether anything was altered."""
+    with _locked(change.lock):
+        if change.edit is not None:
+            content = change.edit(change.path)
+            change = dataclasses.replace(change, content=content, edit=None)
+        return _replace(change)
+
+
+def _replace(change: Change) -> bool:
+    """Write or remove one file unless it is already as wanted."""
     path = change.path
     if change.content is None:
         if not path.exists() and not path.is_symlink():

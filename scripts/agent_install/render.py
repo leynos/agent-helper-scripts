@@ -72,7 +72,7 @@ def _yaml_dump(mapping: cabc.Mapping[str, object], indent: int = 0) -> str:
 
 
 def _markdown(frontmatter: cabc.Mapping[str, object], body: str) -> str:
-    """Join front matter and a body with normalised line endings."""
+    """Join front matter and a body with normalized line endings."""
     text = body.replace("\r\n", "\n").replace("\r", "\n").rstrip()
     document = f"---\n{_yaml_dump(frontmatter)}\n---\n"
     return f"{document}\n{text}\n" if text else document

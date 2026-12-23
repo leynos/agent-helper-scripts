@@ -64,17 +64,6 @@ def source_replace_managed_block() -> str:
     )
 
 
-def source_ensure_top_level_toml_setting() -> str:
-    """Return Bash code that sources ensure_top_level_toml_setting."""
-    return (
-        "source <(awk '\n"
-        "  /^function ensure_top_level_toml_setting[[:space:]]*[(][)]/ { emit=1 }\n"
-        "  emit { print }\n"
-        "  emit && /^}[[:space:]]*$/ { exit }\n"
-        f"' {shlex.quote(str(REPO_ROOT / 'install-sub-agents'))})"
-    )
-
-
 def test_append_block_if_missing_is_idempotent(tmp_path: Path) -> None:
     """append_block_if_missing appends the requested block only once."""
     target = tmp_path / "home" / "target-profile"
@@ -304,117 +293,6 @@ def test_replace_managed_block_rejects_end_before_begin(tmp_path: Path) -> None:
     assert result.returncode != 0, result.stderr
     assert "end sentinel appears before begin sentinel" in result.stderr, result.stderr
     assert target.read_text() == original, target.read_text()
-
-
-def test_ensure_top_level_toml_setting_treats_key_as_literal(
-    tmp_path: Path,
-) -> None:
-    """ensure_top_level_toml_setting does not treat key text as a regex."""
-    target = tmp_path / "home" / ".codex" / "config.toml"
-    target.parent.mkdir(parents=True)
-    target.write_text("suppressXunstable_features_warning = false\n")
-    extracted = source_ensure_top_level_toml_setting()
-    assert extracted, "source_ensure_top_level_toml_setting() returned empty code"
-    result = run_bootstrap_script(
-        tmp_path,
-        f"""
-        {extracted}
-        ensure_top_level_toml_setting {str(target)!r} 'suppress.unstable_features_warning' true
-        """,
-    )
-
-    assert result.returncode == 0, result.stderr
-    contents = target.read_text()
-    assert contents.startswith(
-        "suppress.unstable_features_warning = true\n",
-    ), contents
-    assert "suppressXunstable_features_warning = false" in contents, contents
-
-
-def test_ensure_top_level_toml_setting_ignores_table_keys(
-    tmp_path: Path,
-) -> None:
-    """ensure_top_level_toml_setting only replaces top-level TOML keys."""
-    target = tmp_path / "home" / ".codex" / "config.toml"
-    target.parent.mkdir(parents=True)
-    target.write_text(
-        "[features]\n"
-        "suppress_unstable_features_warning = false\n"
-        "\n"
-        "[profiles.default]\n"
-        "model = \"gpt-5.4\"\n",
-    )
-    extracted = source_ensure_top_level_toml_setting()
-    assert extracted, "source_ensure_top_level_toml_setting() returned empty code"
-    result = run_bootstrap_script(
-        tmp_path,
-        f"""
-        {extracted}
-        ensure_top_level_toml_setting {str(target)!r} suppress_unstable_features_warning true
-        """,
-    )
-
-    assert result.returncode == 0, result.stderr
-    contents = target.read_text()
-    assert contents.startswith("suppress_unstable_features_warning = true\n"), contents
-    assert "[features]\nsuppress_unstable_features_warning = false" in contents, contents
-
-
-def test_ensure_top_level_toml_setting_ignores_key_inside_table(
-    tmp_path: Path,
-) -> None:
-    """A key nested under a TOML section must not be treated as top-level."""
-    toml = tmp_path / "config.toml"
-    toml.write_text("[features]\nsuppress_unstable_features_warning = false\n")
-    extracted = source_ensure_top_level_toml_setting()
-    assert extracted, "source_ensure_top_level_toml_setting() returned empty code"
-    result = run_bootstrap_script(
-        tmp_path,
-        f"""
-        {extracted}
-        ensure_top_level_toml_setting {shlex.quote(str(toml))} suppress_unstable_features_warning true
-        """,
-    )
-
-    assert result.returncode == 0, result.stderr
-    content = toml.read_text()
-    assert content.startswith("suppress_unstable_features_warning = true"), content
-    assert "[features]\nsuppress_unstable_features_warning = false" in content, content
-
-
-def test_ensure_top_level_toml_setting_is_safe_under_concurrent_access(
-    tmp_path: Path,
-) -> None:
-    """Concurrent calls must not produce duplicate top-level keys."""
-    import concurrent.futures
-
-    toml = tmp_path / "config.toml"
-    toml.write_text("")
-    extracted = source_ensure_top_level_toml_setting()
-    assert extracted, "source_ensure_top_level_toml_setting() returned empty code"
-
-    def call(worker_id: int) -> subprocess.CompletedProcess[str]:
-        """Invoke ensure_top_level_toml_setting once in a subprocess worker."""
-        worker_path = tmp_path / f"toml-worker-{worker_id}"
-        worker_path.mkdir()
-        return run_bootstrap_script(
-            worker_path,
-            f"""
-            {extracted}
-            ensure_top_level_toml_setting {shlex.quote(str(toml))} my_key true
-            """,
-        )
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        results = list(executor.map(call, range(8)))
-
-    assert all(result.returncode == 0 for result in results), [
-        result.stderr for result in results
-    ]
-    lines = [
-        line for line in toml.read_text().splitlines() if line.startswith("my_key")
-    ]
-    assert len(lines) == 1, f"Expected exactly one my_key line, got: {lines}"
 
 
 @pytest.mark.parametrize(

@@ -1,8 +1,8 @@
 """Maintain the parts of Codex's ``config.toml`` this installer owns.
 
-It owns a few settings and the ``[agents.<slug>]`` entry of each managed
-subagent. Everything else in the file is preserved. Earlier releases kept
-these in a text block that could repeat tables the user already had, leaving
+It owns the ``[agents.<slug>]`` entry of each managed subagent, and supplies a
+default for a few settings the user has not chosen. Everything else in the file
+is preserved. Earlier releases kept these in a text block that could repeat tables the user already had, leaving
 invalid TOML; that block and the older unmarked one are removed first.
 """
 
@@ -16,13 +16,13 @@ import tomlkit
 MARKER = "# Sub-agent settings here are maintained by install-sub-agents."
 _BEGIN = "### BEGIN agent-helper-scripts sub-agent config"
 _END = "### END agent-helper-scripts sub-agent config"
-_SETTINGS: dict[str, dict[str, object]] = {
+_DEFAULTS: dict[str, dict[str, object]] = {
     "features": dict.fromkeys(
         ("child_agents_md", "sqlite", "memories", "js_repl", "multi_agent"), True
     ),
     "agents": {"max_threads": 6, "max_depth": 1},
 }
-_FEATURE_LINES = tuple(f"{key} = true" for key in _SETTINGS["features"])
+_FEATURE_LINES = tuple(f"{key} = true" for key in _DEFAULTS["features"])
 
 
 class CodexConfigError(ValueError):
@@ -49,7 +49,7 @@ def _is_section(line: str) -> bool:
 
 
 class _LegacyBlock:
-    """Recognise the unmarked block that the first releases appended.
+    """Recognize the unmarked block that the first releases appended.
 
     The block is ``[features]``, ``[agents]``, ``[agents.wyvern]`` and
     ``[agents.scribe]`` in that order with their original values. A candidate
@@ -167,16 +167,18 @@ def _apply(
     document: tomlkit.TOMLDocument,
     entries: cabc.Mapping[str, cabc.Mapping[str, object] | None],
 ) -> None:
-    """Set the owned settings and registry entries where they differ."""
-    for table, settings in _SETTINGS.items():
+    """Fill in missing settings and enforce the registry entries."""
+    if "suppress_unstable_features_warning" not in document:
+        document["suppress_unstable_features_warning"] = True
+    for table, defaults in _DEFAULTS.items():
         if table not in document:
             document[table] = tomlkit.table()
         root = document[table]
         if not isinstance(root, cabc.MutableMapping):
             msg = f"expected {table!r} to be a table"
             raise CodexConfigError(msg)
-        for key, value in settings.items():
-            if root.get(key) != value:
+        for key, value in defaults.items():
+            if key not in root:
                 root[key] = value
     agents = document["agents"]
     for slug, entry in entries.items():
@@ -190,7 +192,7 @@ def _apply(
 def updated_config(
     text: str, entries: cabc.Mapping[str, cabc.Mapping[str, object] | None]
 ) -> str:
-    """Return ``config.toml`` with the owned settings and entries applied.
+    """Return ``config.toml`` with defaults filled in and entries applied.
 
     Parameters
     ----------

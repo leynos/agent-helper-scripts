@@ -733,8 +733,12 @@ Run it again after updating. Before doing so, note that:
 - files named after managed agents in the four destinations are overwritten, so
   move any local edits to a differently named file;
 - the block between the `agent-helper-scripts sub-agent config` sentinels in
-  `~/.codex/config.toml` is removed, including anything added inside it, and
-  its settings are merged into the file's own tables;
+  `~/.codex/config.toml` is removed, including anything added or edited inside
+  it, and its default settings are added to the file's own tables;
+- Codex settings you have set outside that block are no longer overwritten,
+  including `suppress_unstable_features_warning`, the feature flags and the
+  `agents` limits; a default is added only where a key is missing. The
+  `[agents.<slug>]` entries of managed agents are still enforced;
 - a `config.toml` that is otherwise invalid TOML, for example with a repeated
   table, now stops the installer, where it was previously appended to;
 - `uv` is required.

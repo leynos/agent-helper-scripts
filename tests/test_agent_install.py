@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 from pathlib import Path
 import re
 import stat
@@ -341,3 +343,89 @@ def test_the_sparse_checkout_includes_every_installer_module() -> None:
     ]
 
     assert {str(path.relative_to(REPO_ROOT)) for path in modules} <= listed
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "suppress_unstable_features_warning = false\n[features]\nmemories = false\n"
+        "[agents]\nmax_threads = 12\n",
+        "suppress_unstable_features_warning = false\nfeatures.memories = false\n"
+        "agents = {max_threads = 12}\n",
+    ],
+    ids=["tables", "dotted-and-inline"],
+)
+def test_the_users_own_settings_win(text: str) -> None:
+    """Values the user chose survive two runs and the missing keys are added."""
+    once = codex_config.updated_config(text, {})
+
+    config = tomllib.loads(once)
+    assert config["suppress_unstable_features_warning"] is False
+    assert config["features"] == {
+        "child_agents_md": True,
+        "sqlite": True,
+        "memories": False,
+        "js_repl": True,
+        "multi_agent": True,
+    }
+    assert config["agents"] == {"max_threads": 12, "max_depth": 1}
+    assert codex_config.updated_config(once, {}) == once
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "suppressXunstable_features_warning = false\n",
+        "[features]\nsuppress_unstable_features_warning = false\n\n"
+        '[profiles.default]\nmodel = "x"\n',
+    ],
+    ids=["look-alike-key", "key-inside-a-table"],
+)
+def test_only_the_exact_top_level_key_counts_as_set(text: str) -> None:
+    """A similar name, or the same name in a table, leaves the setting missing."""
+    before = tomllib.loads(text)
+
+    config = tomllib.loads(codex_config.updated_config(text, {}))
+
+    assert config["suppress_unstable_features_warning"] is True
+    if "features" in before:
+        assert config["features"]["suppress_unstable_features_warning"] is False
+    else:
+        assert config["suppressXunstable_features_warning"] is False
+
+
+def test_concurrent_installs_leave_one_valid_config(tmp_path: Path) -> None:
+    """Parallel runs neither fail nor repeat a key."""
+    document = {"agent_tools_subagents": [agent()]}
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(executor.map(lambda _: run(document, tmp_path), range(8)))
+
+    text = (tmp_path / ".codex/config.toml").read_text()
+    assert text.count("suppress_unstable_features_warning") == 1
+    assert tomllib.loads(text)["agents"]["helper"]
+
+
+def test_a_write_waits_for_the_config_lock_and_keeps_the_other_change(
+    tmp_path: Path,
+) -> None:
+    """The file is re-read under the lock the playbook's writers also take."""
+    config = tmp_path / ".codex/config.toml"
+    config.parent.mkdir()
+    config.write_text('model = "old"\n')
+    plan = install.plan_installation(
+        manifest.parse_manifest({"agent_tools_subagents": [agent()]}),
+        tmp_path / "no-scripts",
+        tmp_path,
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with config.with_name("config.toml.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            pending = executor.submit(install.apply_plan, plan)
+            with pytest.raises(TimeoutError):
+                pending.result(timeout=0.5)
+            config.write_text('model = "new"\n')
+        pending.result(timeout=30)
+
+    assert tomllib.loads(config.read_text())["model"] == "new"
