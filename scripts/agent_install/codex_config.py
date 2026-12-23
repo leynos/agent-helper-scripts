@@ -14,10 +14,11 @@ user's is lost. Whole-line comments are kept.
 from __future__ import annotations
 
 import collections.abc as cabc
-import re
 import tomllib
 
 import tomlkit
+
+from . import toml_headers
 
 _BEGIN = "### BEGIN agent-helper-scripts sub-agent config"
 _END = "### END agent-helper-scripts sub-agent config"
@@ -65,14 +66,6 @@ _LEGACY_TABLES: dict[str, object] = {
     },
 }
 _LEGACY_SECTIONS = 4
-_TABLE_HEADER = re.compile(r"(?m)^(?=\[[^\[\]\n]+\]\r?$)")
-_SENTINEL_BLOCK = re.compile(
-    rf"(?ms)^{re.escape(_BEGIN)}\r?$.*?^{re.escape(_END)}\r?(?:\n|\Z)"
-)
-
-
-# Any line that opens a table or an array of tables.
-_ANY_HEADER = re.compile(r"(?m)^(?=\[\[?[^\[\]\n]+\]\]?[ \t]*(?:#.*)?\r?$)")
 
 
 class CodexConfigError(ValueError):
@@ -81,15 +74,19 @@ class CodexConfigError(ValueError):
 
 def _strip_managed_block(text: str) -> str:
     """Remove the sentinel-delimited block written by earlier releases."""
-    counts = [
-        len(re.findall(rf"(?m)^{re.escape(sentinel)}\r?$", text))
-        for sentinel in (_BEGIN, _END)
+    found = [
+        (start, line)
+        for start, line in toml_headers.lines(text)
+        if line in (_BEGIN, _END)
     ]
-    stripped, removed = _SENTINEL_BLOCK.subn("", text)
-    if removed > 1 or counts != [removed, removed]:
+    if not found:
+        return text
+    if [line for _, line in found] != [_BEGIN, _END]:
         msg = "the managed sub-agent block has unbalanced or repeated sentinels"
         raise CodexConfigError(msg)
-    return stripped
+    (begin, _), (end, _) = found
+    newline = text.find("\n", end)
+    return text[:begin] + (text[newline + 1 :] if newline >= 0 else "")
 
 
 def _parses(text: str) -> bool:
@@ -128,7 +125,7 @@ def _comments(sections: cabc.Sequence[str]) -> str:
 
 def _strip_legacy_blocks(text: str) -> str:
     """Remove unedited unmarked blocks, keeping their comments."""
-    sections = _TABLE_HEADER.split(text)
+    sections = toml_headers.sections(text)
     index = 0
     while index < len(sections):
         window = slice(index, index + _LEGACY_SECTIONS)
@@ -136,6 +133,19 @@ def _strip_legacy_blocks(text: str) -> str:
             sections[window] = [_comments(sections[window])]
         index += 1
     return "".join(sections)
+
+
+def _disown_borrowed_comments(container: tomlkit.container.Container) -> None:
+    """Clear the header comment of every table that has no header of its own.
+
+    Such a table borrows its first subtable's comment, and ``tomlkit`` writes it
+    a second time if the table gains a header.
+    """
+    for _, item in container.body:
+        if isinstance(item, tomlkit.items.Table):
+            if item.is_super_table():
+                item.trivia.comment = item.trivia.comment_ws = ""
+            _disown_borrowed_comments(item.value)
 
 
 def _fill_defaults(document: tomlkit.TOMLDocument) -> None:
@@ -179,13 +189,28 @@ def _trailing_comments(section: str) -> str:
     return "".join(tail) if any(map(_is_comment, tail)) else ""
 
 
-def _insert_above(text: str, following: cabc.Sequence[str], comments: str) -> str:
-    """Insert ``comments`` above the first following table still present."""
-    for section in following:
-        header = section.partition("\n")[0]
-        if match := re.search(rf"(?m)^{re.escape(header)}$", text):
-            return f"{text[: match.start()]}{comments}{text[match.start() :]}"
+def _insert_above(
+    text: str, following: cabc.Sequence[toml_headers.Header], comments: str
+) -> str:
+    """Insert ``comments`` above the first of ``following`` still present."""
+    present = {header.key: header.start for header in toml_headers.headers(text)}
+    for header in following:
+        if (start := present.get(header.key)) is not None:
+            return f"{text[:start]}{comments}{text[start:]}"
     return f"{text}{comments}"
+
+
+def _keep_header_comment(
+    before: str, after: str, following: cabc.Sequence[toml_headers.Header]
+) -> str:
+    """Put a lost header comment on a line of its own, where its table was.
+
+    ``following`` starts with the header that carried the comment.
+    """
+    comment = following[0].comment
+    if toml_headers.comments(after)[comment] >= toml_headers.comments(before)[comment]:
+        return after
+    return _insert_above(after, following, f"{comment}\n")
 
 
 def _restore_comments(before: str, after: str, slugs: cabc.Iterable[str]) -> str:
@@ -193,13 +218,17 @@ def _restore_comments(before: str, after: str, slugs: cabc.Iterable[str]) -> str
 
     To tomlkit, a comment above a table belongs to the table before it.
     """
-    managed = {f"[agents.{slug}]" for slug in slugs}
-    sections = _ANY_HEADER.split(before)
-    for index, section in enumerate(sections):
+    managed = {("agents", slug) for slug in slugs}
+    found = toml_headers.headers(before)
+    sections = toml_headers.sections(before)[1:]
+    for index, (header, section) in enumerate(zip(found, sections, strict=True)):
+        if header.path[:2] not in managed:
+            continue
+        if header.comment:
+            after = _keep_header_comment(before, after, found[index:])
         comments = _trailing_comments(section)
-        header = section.partition("\n")[0].partition("#")[0].rstrip()
-        if header in managed and after.count(comments) < before.count(comments):
-            after = _insert_above(after, sections[index + 1 :], comments)
+        if after.count(comments) < before.count(comments):
+            after = _insert_above(after, found[index + 1 :], comments)
     return after
 
 
@@ -231,6 +260,7 @@ def updated_config(
         cleaned = _strip_legacy_blocks(cleaned)
     try:
         document = tomlkit.parse(cleaned)
+        _disown_borrowed_comments(document)
         _fill_defaults(document)
         _register(document["agents"], entries)  # type: ignore[arg-type]
         result = _restore_comments(cleaned, tomlkit.dumps(document), entries)

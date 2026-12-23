@@ -90,14 +90,28 @@ def _yaml_dump(mapping: cabc.Mapping[str, object], indent: int = 0) -> str:
             case list() if not value:
                 lines.append(f"{pad}{key}: []")
             case list():
-                lines.append(f"{pad}{key}:")
-                for item in value:
-                    if isinstance(item, dict):
-                        lines.extend((f"{pad}  -", _yaml_dump(item, indent + 4)))
-                    else:
-                        lines.append(f"{pad}  - {_yaml_scalar(item)}")
+                lines.extend((f"{pad}{key}:", _yaml_items(value, indent + 2)))
             case _:
                 lines.append(f"{pad}{key}: {_yaml_scalar(value)}")
+    return "\n".join(lines)
+
+
+def _yaml_items(items: cabc.Sequence[object], indent: int) -> str:
+    """Render the items of a non-empty block-style YAML list."""
+    lines: list[str] = []
+    pad = " " * indent
+    for item in items:
+        match item:
+            case dict() if not item:
+                lines.append(f"{pad}- {{}}")
+            case list() if not item:
+                lines.append(f"{pad}- []")
+            case dict():
+                lines.extend((f"{pad}-", _yaml_dump(item, indent + 2)))
+            case list():
+                lines.extend((f"{pad}-", _yaml_items(item, indent + 2)))
+            case _:
+                lines.append(f"{pad}- {_yaml_scalar(item)}")
     return "\n".join(lines)
 
 

@@ -767,3 +767,15 @@ def test_nested_mappings_in_rows_are_rendered(tmp_path: Path) -> None:
 
     definition = tomllib.loads((tmp_path / ".codex/agents/helper.toml").read_text())
     assert definition["custom"] == rows, "the rows should read back"
+
+
+def test_lists_inside_lists_keep_their_shape(tmp_path: Path) -> None:
+    """Empty and nested containers read back as written, at any depth."""
+    examples = [{}, [], [[1, []], [{}]], [{"a": [[], {"b": []}]}], "x"]
+    extra = {"examples": examples}
+    providers = {"claude": {"enabled": True, "extra_frontmatter": extra}}
+
+    run({"agent_tools_subagents": [agent(providers=providers)]}, tmp_path)
+
+    front = front_matter(tmp_path / ".claude/agents/helper.md")
+    assert front["examples"] == examples, "the lists changed shape"

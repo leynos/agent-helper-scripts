@@ -251,3 +251,78 @@ def test_a_comment_after_a_managed_table_is_kept(
     if header:
         assert f"# about the next\n{header}\n" in updated
     assert codex_config.updated_config(updated, {"helper": entry}) == updated
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        '[agents."helper"]',
+        "[agents . helper]",
+        "[ agents.'helper' ]",
+        '["agents"."help\\u0065r"]',
+    ],
+    ids=["quoted", "spaced", "literal", "escaped"],
+)
+@pytest.mark.parametrize("entry", [None, {"description": "new"}], ids=["drop", "set"])
+def test_comments_survive_however_a_managed_header_is_spelled(
+    header: str, entry: dict[str, object] | None
+) -> None:
+    """Headers are compared by the table they name, not by their text."""
+    text = (
+        f'{header}  # on the header\ndescription = "old"\n\n'
+        "# about the next\n[profiles . 'p']  # its own\nx = 1\n"
+    )
+
+    updated = codex_config.updated_config(text, {"helper": entry})
+
+    for comment in ("# on the header", "# about the next", "# its own"):
+        assert updated.count(comment) == 1, f"{comment}: {updated}"
+    assert "# about the next\n[profiles . 'p']  # its own\n" in updated, updated
+    assert codex_config.updated_config(updated, {"helper": entry}) == updated, updated
+
+
+@pytest.mark.parametrize("header", ["[agents.helper.sub]", "[[agents.helper.sub]]"])
+@pytest.mark.parametrize("entry", [None, {"description": "new"}], ids=["drop", "set"])
+def test_comments_in_tables_under_a_managed_one_are_kept(
+    header: str, entry: dict[str, object] | None
+) -> None:
+    """A subtable goes with its parent, so what follows it must be rescued."""
+    text = (
+        '[agents.helper]\ndescription = "old"\n'
+        f"{header} # on the sub\nx = 1\n\n# about the next\n[[list]]\ny = 1\n"
+    )
+
+    updated = codex_config.updated_config(text, {"helper": entry})
+
+    for comment in ("# on the sub", "# about the next"):
+        assert updated.count(comment) == 1, f"{comment}: {updated}"
+    assert "# about the next\n[[list]]\n" in updated, updated
+
+
+def test_text_inside_a_multi_line_string_is_not_a_header_or_sentinel() -> None:
+    """Lines of a string belong to the string, whatever they look like."""
+    quoted = (
+        "[agents.helper]\n# not a comment\n"
+        "### BEGIN agent-helper-scripts sub-agent config\nmine = 1\n"
+        "### END agent-helper-scripts sub-agent config\n"
+    )
+    text = f"note = \"\"\"\n{quoted}\"\"\"\nother = '''\n{quoted}'''\n"
+
+    updated = codex_config.updated_config(text, {"helper": None})
+
+    config = tomllib.loads(updated)
+    assert config["note"] == config["other"] == quoted, updated
+    assert updated.count("# not a comment") == 2, updated
+
+
+@pytest.mark.parametrize(
+    "header", ["[profiles . p]", "[profiles.p] # mine", "  [[profiles]]"]
+)
+def test_an_old_block_ends_at_any_spelling_of_the_next_header(header: str) -> None:
+    """The user's table after the block is not part of it."""
+    text = f"{USERS_FEATURES}{LEGACY}{header}\nx = 1\n"
+
+    updated = codex_config.updated_config(text, {})
+
+    assert "wyvern" not in updated, updated
+    assert f"{header}\nx = 1\n" in updated, updated

@@ -7,6 +7,7 @@ inputs that no table enumerates.
 
 from __future__ import annotations
 
+import collections
 from datetime import date
 import os
 from pathlib import Path
@@ -99,15 +100,8 @@ def _containers(children: st.SearchStrategy) -> st.SearchStrategy:
 YAML_SCALARS = st.one_of(TEXT, st.booleans(), st.none(), st.integers())
 
 
-def _mappings(children: st.SearchStrategy) -> st.SearchStrategy:
-    """Return mappings, and lists whose items the block writer can nest."""
-    keyed = st.dictionaries(KEYS, children, max_size=3)
-    items = st.one_of(YAML_SCALARS, keyed.filter(bool))
-    return st.one_of(keyed, st.lists(items, max_size=3))
-
-
 FRONT_MATTER = st.dictionaries(
-    KEYS, st.recursive(YAML_SCALARS, _mappings, max_leaves=8), max_size=4
+    KEYS, st.recursive(YAML_SCALARS, _containers, max_leaves=8), max_size=4
 )
 
 
@@ -170,6 +164,7 @@ HEADERS = st.lists(
             "agents.mine",
             "agents.helper",
             "agents.gone",
+            "agents.gone.sub",
             "profiles.p",
             "other",
         ]
@@ -180,16 +175,35 @@ ENTRIES = {
     "helper": {"description": "Help.", "config_file": "agents/helper.toml"},
     "gone": None,
 }
+#: A string whose lines look like headers, sentinels and comments.
+LOOKALIKE = (
+    '''text = """\n[agents.gone]\n# no comment\n'''
+    '''### BEGIN agent-helper-scripts sub-agent config\n"""\n'''
+)
+
+
+@st.composite
+def headers(draw: st.DrawFn, name: str) -> str:
+    """Return one of the spellings of the header of table ``name``."""
+    parts = [
+        draw(st.sampled_from([part, f'"{part}"', f"'{part}'"]))
+        for part in name.split(".")
+    ]
+    path = draw(st.sampled_from([".", " . "])).join(parts)
+    path = f" {path} " if draw(st.booleans()) else path
+    comment = f"  # on {name}" if draw(st.booleans()) else ""
+    return f"[{path}]{comment}"
 
 
 @st.composite
 def user_configs(draw: st.DrawFn) -> str:
     """Return a valid ``config.toml`` with its tables in an arbitrary order."""
     sections = [tomlkit.dumps(draw(TABLES))]
-    sections += [
-        f"# about {header}\n[{header}]\n{tomlkit.dumps(draw(TABLES))}"
-        for header in draw(HEADERS)
-    ]
+    for name in draw(HEADERS):
+        body = tomlkit.dumps(draw(TABLES))
+        if "text" not in body and draw(st.booleans()):
+            body += LOOKALIKE
+        sections.append(f"# about {name}\n{draw(headers(name))}\n{body}")
     return "\n".join(sections)
 
 
@@ -214,9 +228,10 @@ def _assert_values_kept(before: str, after: str) -> None:
 
 
 def _assert_comments_kept(before: str, after: str) -> None:
-    """Assert that every comment line is still there."""
-    missing = {line for line in before.splitlines() if line.startswith("#")}
-    assert missing <= set(after.splitlines())
+    """Assert that every comment, own-line or on a header, appears once still."""
+    comments = re.compile(r"# (?:about|on) [a-z.]+")
+    expected = collections.Counter(comments.findall(before))
+    assert collections.Counter(comments.findall(after)) == expected, after
 
 
 @SETTINGS

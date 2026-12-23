@@ -47,6 +47,10 @@ subagent.
   unescaped, which makes a file invalid or changes a value. The installer
   escapes them, so its output differs from the playbook's for those characters
   only.
+- The playbook's writers turn a list nested directly in a list into a string,
+  and an empty mapping in a list into null. The installer writes both as they
+  are, at any depth, so its front matter differs from the playbook's for those
+  shapes only.
 - Like the playbook role, it refuses a script source that resolves outside its
   checkout, and a script path that a write would redirect. The pinned role
   predates the scripts step, so the parity gate does not compare the two yet.

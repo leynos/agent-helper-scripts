@@ -88,6 +88,7 @@ HELPER_TOOLS_SPARSE_PATHS=(
   scripts/agent_install/install.py
   scripts/agent_install/manifest.py
   scripts/agent_install/render.py
+  scripts/agent_install/toml_headers.py
   scripts/install_sub_agents_cli.py
   skills
 )
