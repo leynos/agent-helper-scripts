@@ -58,11 +58,20 @@ class Plan:
     remove_scripts: tuple[Change, ...]
 
 
+def _script_path(home: Path, name: str) -> Path:
+    """Return where a script is installed, refusing a directory there."""
+    target = home / ".local/bin" / name
+    if target.is_dir() and not target.is_symlink():
+        msg = f"{target} is a directory; move it and run again"
+        raise ManifestError(msg)
+    return target
+
+
 def _script_changes(manifest: Manifest, source: Path, home: Path) -> list[Change]:
     """Read every present script, failing if a source file is missing."""
     changes = []
     for script in manifest.scripts:
-        target = home / ".local/bin" / script.name
+        target = _script_path(home, script.name)
         if script.state == "absent":
             changes.append(Change(target, None))
             continue
@@ -158,7 +167,8 @@ def plan_installation(manifest: Manifest, script_source: Path, home: Path) -> Pl
     Raises
     ------
     ManifestError
-        If a script source is missing or an existing file cannot be edited.
+        If a script source is missing, a directory is in a script's place, or an
+        existing file cannot be edited.
     """
     scripts = _script_changes(manifest, script_source, home)
     agents = [

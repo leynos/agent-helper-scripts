@@ -187,14 +187,43 @@ def test_a_missing_script_source_stops_before_any_write(tmp_path: Path) -> None:
     assert not home.exists()
 
 
-@pytest.mark.parametrize("scripts", [None, []])
-def test_a_manifest_need_not_declare_scripts(scripts: list[object] | None) -> None:
+@pytest.mark.parametrize("declared", [{}, {"agent_tools_subagent_scripts": []}])
+def test_a_manifest_need_not_declare_scripts(declared: dict[str, object]) -> None:
     """A missing or empty list means there is nothing to install."""
-    document: dict[str, object] = {"agent_tools_subagents": []}
-    if scripts is not None:
-        document["agent_tools_subagent_scripts"] = scripts
+    document = {"agent_tools_subagents": [], **declared}
 
     assert manifest.parse_manifest(document).scripts == ()
+
+
+def test_a_null_scripts_list_is_refused() -> None:
+    """A key with no value is a mistake, as it is to the playbook."""
+    document = {"agent_tools_subagents": [], "agent_tools_subagent_scripts": None}
+
+    with pytest.raises(manifest.ManifestError, match="must be a list"):
+        manifest.parse_manifest(document)
+
+
+@pytest.mark.parametrize("state", ["present", "absent"])
+def test_a_directory_at_a_script_path_stops_before_any_write(
+    tmp_path: Path, state: str
+) -> None:
+    """A directory is neither overwritten nor removed."""
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "tool").write_text("new\n")
+    home = tmp_path / "home"
+    directory = home / ".local/bin/tool"
+    directory.mkdir(parents=True)
+    document = {
+        "agent_tools_subagents": [agent()],
+        "agent_tools_subagent_scripts": [{"name": "tool", "state": state}],
+    }
+
+    with pytest.raises(manifest.ManifestError, match=r"\.local/bin/tool is a directory"):
+        run(document, home, source)
+
+    assert directory.is_dir()
+    assert not (home / ".claude").exists(), "nothing may be written first"
 
 
 @pytest.mark.parametrize(

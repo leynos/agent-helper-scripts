@@ -325,9 +325,7 @@ def parse_manifest(document: object) -> Manifest:
     root = _mapping(document, "the manifest")
     raw_agents = root.get(AGENTS_KEY)
     _require(isinstance(raw_agents, list), f"{AGENTS_KEY} must be a list")
-    raw_scripts = root.get(SCRIPTS_KEY)
-    if raw_scripts is None:
-        raw_scripts = []
+    raw_scripts = root.get(SCRIPTS_KEY, [])
     _require(isinstance(raw_scripts, list), f"{SCRIPTS_KEY} must be a list")
     agents = tuple(_parse_agent(raw, i) for i, raw in enumerate(raw_agents))  # type: ignore[arg-type]
     scripts = tuple(_parse_script(raw, i) for i, raw in enumerate(raw_scripts))  # type: ignore[arg-type]
