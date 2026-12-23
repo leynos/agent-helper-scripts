@@ -1084,15 +1084,18 @@ agent_tools_subagents:
         `superseded`; `blocked` or `observation-error`, which are incomplete
         evidence; `bounded-call`, so run it again; `deadline`, no budget remains. An
         empty candidate run list is not success.
-      - Create a separate `run-<id>-attempt-<n>` subdirectory of the assignment
-        bundle for each run ID and attempt, and pass it as `--bundle-dir` from here on.
-        Never overwrite an earlier attempt or another observer's evidence.
       - Confirm every candidate with `gh run view` before it enters the watch
         or evidence steps, by running
-        `scrutineer-verify-run --repo "$repo" --run-id "$run_id" --expected-sha "$expected_sha" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir"`,
+        `scrutineer-verify-run --repo "$repo" --run-id "$run_id" --expected-sha "$expected_sha" --attempt-root "$assignment_bundle_dir" --state-dir "$assignment_bundle_dir"`,
         adding `--pr "$pr_number" --expected-base "$base_sha"` for a PR-scoped run.
-        It prints `candidate_state` and writes `candidate.json` and
-        `candidate-identity.txt`. Continue only for `verified` or
+        It prints `candidate_state`, `attempt` and `bundle_dir`. It writes
+        `candidate.json` and `candidate-identity.txt` into that `bundle_dir`, a
+        `run-<id>-attempt-<n>` subdirectory of the assignment bundle that it
+        creates once the read has told it the attempt. Never overwrite an earlier
+        attempt or another observer's evidence: pass the printed `bundle_dir` as
+        `--bundle-dir`, keeping each run ID and attempt apart, and `attempt` as
+        `--attempt` from here on. Verify again for each new run or attempt.
+        Continue only for `verified` or
         `pr-head-synthetic-merge`. The latter run reports the PR head as its
         `headSha` while GitHub actually builds a synthetic merge of that head
         into the base, so record the association rather than claiming the run
@@ -1101,7 +1104,7 @@ agent_tools_subagents:
         evidence, and so is `run-unread`: the run could not be read, so it is
         neither verified nor rejected. Never substitute the latest run on a branch for the assigned
         candidate, and keep post-merge integration evidence separate from PR-head
-        evidence. Take the attempt number from `candidate.json`.
+        evidence.
       - Then, for each verified run, run these four scripts in this order, each with
         `--repo "$repo" --run-id "$run_id" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir"`:
         1. `scrutineer-watch-run --deadline "$deadline_epoch"`, adding
@@ -1120,7 +1123,8 @@ agent_tools_subagents:
            on watcher success. It writes `failed.log`, `failed-log.omitted` or
            `failed-log.deferred` and prints `logs_status`. A download that
            fails, or reaches `--log-timeout` (default 300) or the call deadline,
-           adds `failed-log.incomplete`: the log is missing or partial.
+           adds `failed-log.incomplete`: the log is missing or partial. Past the
+           call deadline it requests nothing.
       - `timeout` exits `124` when it stops the watcher, which `watch_status`
         reports. Treat that as an observation outcome, not as a workflow failure.
         When `watch_seconds` was the remaining assignment budget,

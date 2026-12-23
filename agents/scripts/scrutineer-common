@@ -33,7 +33,7 @@ scrutineer_parse_options() {
   bundle_dir="" assignment_bundle_dir="" status_state_dir=""
   deadline_epoch="" execution_allowance_seconds=""
   status_checkpoint_seconds="" reconcile_timeout_seconds=""
-  log_timeout_seconds=""
+  log_timeout_seconds="" attempt_root=""
   expected_checks_file="" watch_call="" call_deadline="" active_deadline=""
   while [ "$#" -gt 0 ]; do
     option=$1
@@ -82,6 +82,10 @@ scrutineer_set_option() {
     --state-dir)
       scrutineer_directory "$option" "$value"
       status_state_dir=$value
+      ;;
+    --attempt-root)
+      scrutineer_directory "$option" "$value"
+      attempt_root=$value
       ;;
     --watch-call) scrutineer_directory "$option" "$value"; watch_call=$value ;;
     --deadline) scrutineer_number "$option" "$value"; deadline_epoch=$value ;;

@@ -20,6 +20,7 @@ from test_scrutineer_scripts import (
     _arguments,
     _bundle,
     _call_dir,
+    _calls,
     _environment,
     _fake_gh,
     _review_threads,
@@ -134,27 +135,45 @@ def test_a_hung_commit_resolution_is_not_an_empty_run_list(tmp_path: Path) -> No
     assert "exit=124" in _read(tmp_path, "run-list.failed")
 
 
+def _failed_run(tmp_path: Path) -> None:
+    """Snapshot a completed, failed run into the bundle."""
+    (_bundle(tmp_path) / "run.json").write_text(
+        '{"status":"completed","conclusion":"failure"}\n'
+    )
+
+
 @pytest.mark.parametrize(
     "bound",
     [
-        ("--log-timeout", "1"),
-        ("--call-deadline", "1"),
+        lambda: ("--log-timeout", "1"),
+        lambda: ("--call-deadline", str(int(time.time()) + 3)),
     ],
     ids=("log-timeout", "call-deadline"),
 )
 def test_a_hung_log_download_is_bounded(
-    tmp_path: Path, bound: tuple[str, str]
+    tmp_path: Path, bound: typ.Callable[[], tuple[str, str]]
 ) -> None:
     """The download ends at its own bound or at the call deadline."""
-    (_bundle(tmp_path) / "run.json").write_text(
-        '{"status":"completed","conclusion":"failure"}\n'
-    )
+    _failed_run(tmp_path)
     started = time.monotonic()
-    completed = _step(tmp_path, "scrutineer-failed-log", _HANG, *bound)
+    completed = _step(tmp_path, "scrutineer-failed-log", _HANG, *bound())
 
     assert time.monotonic() - started < 20
     assert completed.stdout == "logs_status=124\n", completed.stderr
     assert "exit=124" in _read(tmp_path, "failed-log.incomplete")
+
+
+def test_a_passed_call_deadline_starts_no_log_download(tmp_path: Path) -> None:
+    """With no time left the gap is recorded and ``gh`` is not started."""
+    _failed_run(tmp_path)
+    completed = _step(
+        tmp_path, "scrutineer-failed-log", _HANG, "--call-deadline", "1"
+    )
+
+    assert completed.stdout == "logs_status=124\n", completed.stderr
+    assert "call deadline" in _read(tmp_path, "failed-log.incomplete")
+    assert _calls(tmp_path) == []
+    assert not (tmp_path / "bundle" / "failed.log").exists()
 
 
 def test_a_signal_is_not_deferred_by_a_bounded_read(tmp_path: Path) -> None:

@@ -765,6 +765,9 @@ made:
   `resolution=incomplete`, `run-unread` or `failed-log.incomplete`, not as an
   empty answer. A recheck reply without an attempt number writes
   `verification.incomplete`.
+- `scrutineer-verify-run --attempt-root` creates the `run-<id>-attempt-<n>`
+  directory itself, after the read that names the attempt.
+- `scrutineer-failed-log` requests nothing once its call deadline has passed.
 - `scrutineer-review-threads` reports an incomplete collection when a thread
   does not say whether it is resolved.
 

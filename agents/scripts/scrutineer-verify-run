@@ -35,8 +35,11 @@ Required:
   --repo [HOST/]OWNER/REPO     repository
   --run-id ID                  Actions run ID
   --expected-sha SHA           commit the assignment names
-  --bundle-dir DIR             existing evidence directory to write into
   --state-dir DIR              assignment bundle root holding the shared status-check.* state
+Exactly one of:
+  --attempt-root DIR           assignment bundle root; the evidence is filed
+                               under DIR/run-ID-attempt-N once N is known
+  --bundle-dir DIR             existing evidence directory to write into
 Optional:
   --pr NUMBER                  pull request number
   --expected-base SHA          PR base commit the assignment names
@@ -52,7 +55,10 @@ Writes:
 Prints:
   candidate_state=verified, pr-head-synthetic-merge, sha-mismatch,
   base-mismatch, base-unverified, run-unread or deferred; run-unread means
-  the run could not be read, which is incomplete evidence, not a rejection
+  the run could not be read, which is incomplete evidence, not a rejection.
+  With --attempt-root, also attempt= and bundle_dir=, the directory for the
+  later steps: DIR/run-ID-attempt-N (suffixed .2 and up if it already exists),
+  or DIR/run-ID-verify-* with an empty attempt= when the run was not read
 
 Exit status:
   0    the step ran and recorded its outcome; read stdout and the files
@@ -63,15 +69,26 @@ Exit status:
 USAGE
 }
 
-scrutineer_parse_options "repo run-id expected-sha bundle-dir state-dir pr expected-base reconcile-timeout" "$@"
+scrutineer_parse_options "repo run-id expected-sha bundle-dir attempt-root state-dir pr expected-base reconcile-timeout" "$@"
 scrutineer_require_options --repo "$repo" --run-id "$run_id" \
-  --expected-sha "$expected_sha" --bundle-dir "$bundle_dir" \
-  --state-dir "$status_state_dir"
+  --expected-sha "$expected_sha" --state-dir "$status_state_dir"
+if [ -z "$attempt_root" ] && [ -z "$bundle_dir" ]; then
+  scrutineer_usage_error "--bundle-dir is required, or --attempt-root"
+fi
+if [ -n "$attempt_root" ] && [ -n "$bundle_dir" ]; then
+  scrutineer_usage_error "give --bundle-dir or --attempt-root, not both"
+fi
 if [ -n "$pr_number" ]; then
   scrutineer_require_options --expected-base "$expected_base"
 fi
 scrutineer_require_commands gh jq timeout
 scrutineer_trap_children
+
+# The attempt number is known only after the read, so write beside the other
+# runs first and file the evidence under the attempt afterwards.
+if [ -n "$attempt_root" ]; then
+  bundle_dir=$(mktemp -d "$attempt_root/run-$run_id-verify-XXXXXX")
+fi
 
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
 recover_rate_limit_if_due 5 || :
@@ -187,4 +204,37 @@ else
     "$candidate_state" "$observed_event" "$observed_sha" \
     "$expected_sha" > "$bundle_dir/candidate-identity.txt"
 fi
+
+observed_attempt=""
+if [ -n "$attempt_root" ]; then
+  case $candidate_state in
+    deferred | run-unread) ;;
+    *)
+      observed_attempt=$(jq -r '.attempt // ""' \
+        "$bundle_dir/candidate.json" 2>/dev/null) || observed_attempt=""
+      [[ $observed_attempt =~ ^[0-9]+$ ]] || observed_attempt=""
+      ;;
+  esac
+fi
+if [ -n "$observed_attempt" ]; then
+  # `mkdir` claims the name, so an earlier or concurrent observation is never
+  # written over.
+  wanted="$attempt_root/run-$run_id-attempt-$observed_attempt"
+  claimed=$wanted
+  copy=1
+  until mkdir "$claimed" 2>/dev/null; do
+    if [ ! -e "$claimed" ]; then
+      printf '%s: cannot create %s\n' "$scrutineer_script" "$claimed" >&2
+      exit 1
+    fi
+    copy=$(( copy + 1 ))
+    claimed="$wanted.$copy"
+  done
+  mv "$bundle_dir"/* "$claimed"/
+  rmdir "$bundle_dir"
+  bundle_dir=$claimed
+fi
 printf 'candidate_state=%s\n' "$candidate_state"
+if [ -n "$attempt_root" ]; then
+  printf 'attempt=%s\nbundle_dir=%s\n' "$observed_attempt" "$bundle_dir"
+fi

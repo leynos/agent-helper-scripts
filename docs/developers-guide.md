@@ -1574,6 +1574,8 @@ Rules for changing them:
 - A `gh` call that can hang runs through `scrutineer_bounded`, which keeps the
   script able to act on a signal. A timeout or a failed read is incomplete
   evidence, never a verdict or an empty result.
+- `scrutineer-verify-run --attempt-root` creates the per-attempt evidence
+  directory, because the attempt number is not known before its read.
 
 - A script finds its libraries beside itself through `BASH_SOURCE`, so it runs
   from the checkout and from `~/.local/bin` alike.

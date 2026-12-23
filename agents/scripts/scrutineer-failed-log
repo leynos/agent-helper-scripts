@@ -38,7 +38,8 @@ Optional:
   --call-deadline EPOCH        bound of this call (default: recorded in the watch call)
   --watch-call DIR             watch-call-* directory (default: named by BUNDLE/watch-latest)
   --log-timeout SECONDS        bound on the log download (default 300), cut to
-                               the time left to the call deadline, if any
+                               the time left to the call deadline, if any;
+                               nothing is requested once it has passed
   --help                       show this help
 
 Writes:
@@ -98,22 +99,29 @@ elif [ "$snapshot_failed" -eq 1 ]; then
 elif [ "$run_status" = "completed" ] \
   && [ "$run_conclusion" != "success" ]; then
   log_seconds=${log_timeout_seconds:-300}
-  if [ -n "$call_deadline" ] \
-    && [ $(( call_deadline - $(now_epoch) )) -lt "$log_seconds" ]; then
-    log_seconds=$(( call_deadline - $(now_epoch) ))
+  time_left=""
+  if [ -n "$call_deadline" ]; then
+    time_left=$(( call_deadline - $(now_epoch) ))
+    if [ "$time_left" -lt "$log_seconds" ]; then log_seconds=$time_left; fi
   fi
-  scrutineer_bounded "$log_seconds" \
-    gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
-    --log-failed > "$bundle_dir/failed.log" \
-    2> "$bundle_dir/failed-log.stderr" || logs_status=$?
-  if [ "$logs_status" -ne 0 ] \
-    && grep -qiE 'rate limit|HTTP 429' \
-      "$bundle_dir/failed-log.stderr" 2>/dev/null; then
-    record_rate_limit "$bundle_dir/failed-log.stderr"
-  fi
-  if [ "$logs_status" -ne 0 ]; then
-    printf 'failed-step log incomplete: exit=%s\n' "$logs_status" \
+  if [ -n "$time_left" ] && [ "$time_left" -le 0 ]; then
+    logs_status=124
+    printf 'failed-step log incomplete: the call deadline has passed\n' \
       > "$bundle_dir/failed-log.incomplete"
+  else
+    scrutineer_bounded "$log_seconds" \
+      gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
+      --log-failed > "$bundle_dir/failed.log" \
+      2> "$bundle_dir/failed-log.stderr" || logs_status=$?
+    if [ "$logs_status" -ne 0 ] \
+      && grep -qiE 'rate limit|HTTP 429' \
+        "$bundle_dir/failed-log.stderr" 2>/dev/null; then
+      record_rate_limit "$bundle_dir/failed-log.stderr"
+    fi
+    if [ "$logs_status" -ne 0 ]; then
+      printf 'failed-step log incomplete: exit=%s\n' "$logs_status" \
+        > "$bundle_dir/failed-log.incomplete"
+    fi
   fi
 else
   printf 'no failed-step log: status=%s conclusion=%s\n' \
