@@ -27,9 +27,9 @@ _DEFAULTS: dict[str, dict[str, object]] = {
     ),
     "agents": {"max_threads": 6, "max_depth": 1},
 }
-def _legacy_entry(
-    slug: str, description: str, nicknames: str
-) -> dict[str, object]:
+
+
+def _legacy_entry(slug: str, description: str, nicknames: str) -> dict[str, object]:
     """Return an agent table as the unmarked block wrote it."""
     return {
         "description": description,
