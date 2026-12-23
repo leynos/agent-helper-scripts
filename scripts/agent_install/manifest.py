@@ -376,6 +376,11 @@ class _UniqueKeyLoader(yaml.SafeLoader):
         return node
 
 
+# PyYAML reports syntax as YAMLError, but lets these out of its constructors for
+# a scalar it cannot convert, such as an impossible date or ``!!bool x``.
+_LOAD_ERRORS = (OSError, yaml.YAMLError, ValueError, LookupError, AttributeError)
+
+
 def load_manifest(path: Path) -> Manifest:
     """Read and validate the manifest at ``path``.
 
@@ -389,7 +394,7 @@ def load_manifest(path: Path) -> Manifest:
         document = yaml.load(  # noqa: S506
             path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader
         )
-    except (OSError, yaml.YAMLError) as error:
+    except _LOAD_ERRORS as error:
         msg = f"cannot read the manifest {path}: {error}"
         raise ManifestError(msg) from error
     return parse_manifest(document)

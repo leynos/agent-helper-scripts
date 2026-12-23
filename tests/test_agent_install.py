@@ -661,6 +661,20 @@ def test_a_repeated_key_is_refused(tmp_path: Path, text: str) -> None:
         manifest.load_manifest(path)
 
 
+@pytest.mark.parametrize(
+    "scalar",
+    ["2024-13-45", "!!int x", "!!int ''", "!!bool x", "!!timestamp x"],
+    ids=["date", "int", "empty-int", "bool", "timestamp"],
+)
+def test_an_unreadable_scalar_is_refused(tmp_path: Path, scalar: str) -> None:
+    """PyYAML raises its own errors only for syntax, not for every value."""
+    path = tmp_path / "subagents.yml"
+    path.write_text(f"agent_tools_subagents: []\nextra: {scalar}\n")
+
+    with pytest.raises(manifest.ManifestError, match=re.escape(str(path))):
+        manifest.load_manifest(path)
+
+
 def test_a_merge_key_may_be_overridden(tmp_path: Path) -> None:
     """Overriding what a merge brings in is ordinary YAML."""
     path = tmp_path / "subagents.yml"
