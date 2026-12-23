@@ -43,9 +43,10 @@ subagent.
   running it on a playbook-managed host leaves the shared files unchanged.
 - The rendering exists twice. A change to the modules or the role reaches this
   repository when the pin moves, not before.
-- The installer is stricter than the playbook in two ways: it rejects a value
-  of the wrong type that Ansible would coerce, and it validates the whole
-  manifest before writing anything.
+- The installer is stricter than the playbook in three ways: it rejects a value
+  of the wrong type that Ansible would coerce, it validates the whole manifest
+  before writing anything, and it refuses a Factory Droid file that is a
+  symlink, where the playbook writes through the link.
 - It refuses a Codex `config.toml` that is not valid TOML. Earlier releases
   could produce one, by appending a second `[features]` table; the installer
-  removes that block before parsing.
+  removes that block before parsing, but only if the block is unedited.

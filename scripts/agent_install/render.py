@@ -101,7 +101,7 @@ def _claude_tools(
     return granted
 
 
-def claude(agent: Agent) -> str:
+def claude(agent: Agent, _home: Path) -> str:
     """Render ``~/.claude/agents/<slug>.md``."""
     block = agent.providers["claude"]
     extra = block.get("extra_frontmatter") or {}
@@ -114,13 +114,13 @@ def claude(agent: Agent) -> str:
     return _markdown(_ordered(managed, extra), agent.instructions)  # type: ignore[arg-type]
 
 
-def droid(agent: Agent) -> str:
+def droid(agent: Agent, _home: Path) -> str:
     """Render ``~/.factory/droids/<slug>.md`` from the neutral fields."""
     managed = {"name": agent.name, "description": agent.description}
     return _markdown(_ordered(managed, {}), agent.instructions)
 
 
-def agy(agent: Agent) -> str:
+def agy(agent: Agent, _home: Path) -> str:
     """Render ``~/.gemini/config/agents/<slug>.md``.
 
     ``tools`` is never written: agy's documentation warns that an unknown tool
@@ -171,46 +171,71 @@ def _is_table_array(value: object) -> bool:
     )
 
 
-def _toml_table(
-    lines: list[str], prefix: list[str], mapping: cabc.Mapping[str, object]
-) -> None:
-    """Append one table: scalars, then sub-tables, then arrays of tables."""
-    scalars, tables, arrays = [], [], []
+def _toml_pairs(mapping: cabc.Iterable[tuple[str, object]]) -> list[str]:
+    """Render ``key = value`` lines."""
+    return [f"{_toml_key(key)} = {_toml_value(value)}" for key, value in mapping]
+
+
+def _toml_path(path: cabc.Sequence[str]) -> str:
+    """Render a dotted table name."""
+    return ".".join(map(_toml_key, path))
+
+
+def _separated(blocks: cabc.Sequence[list[str]]) -> list[str]:
+    """Join blocks of lines with a blank line between each."""
+    lines: list[str] = []
+    for block in blocks:
+        lines.extend(["", *block] if lines else block)
+    return lines
+
+
+def _toml_array(path: list[str], rows: cabc.Sequence[dict[str, object]]) -> list[str]:
+    """Render an array of tables."""
+    header = f"[[{_toml_path(path)}]]"
+    return _separated([[header, *_toml_pairs(row.items())] for row in rows])
+
+
+def _toml_kind(value: object) -> str:
+    """Classify a value by where the writer puts it."""
+    if isinstance(value, dict):
+        return "table"
+    return "array" if _is_table_array(value) else "scalar"
+
+
+def _toml_table(prefix: list[str], mapping: cabc.Mapping[str, object]) -> list[str]:
+    """Render one table: scalars, then sub-tables, then arrays of tables."""
+    grouped: dict[str, list[tuple[str, object]]] = {
+        "scalar": [],
+        "table": [],
+        "array": [],
+    }
     for key, value in mapping.items():
-        if isinstance(value, dict):
-            tables.append((key, value))
-        elif _is_table_array(value):
-            arrays.append((key, value))
-        else:
-            scalars.append((key, value))
-    if prefix:
-        lines.append(f"[{'.'.join(map(_toml_key, prefix))}]")
-    lines.extend(f"{_toml_key(key)} = {_toml_value(value)}" for key, value in scalars)
-    if scalars and (tables or arrays):
-        lines.append("")
-    for index, (key, value) in enumerate(tables):
-        _toml_table(lines, [*prefix, key], value)
-        if index != len(tables) - 1 or arrays:
-            lines.append("")
-    for index, (key, rows) in enumerate(arrays):
-        header = ".".join(map(_toml_key, [*prefix, key]))
-        for position, row in enumerate(rows):  # type: ignore[arg-type]
-            lines.append(f"[[{header}]]")
-            lines.extend(f"{_toml_key(k)} = {_toml_value(v)}" for k, v in row.items())
-            if position != len(rows) - 1:  # type: ignore[arg-type]
-                lines.append("")
-        if index != len(arrays) - 1:
-            lines.append("")
+        grouped[_toml_kind(value)].append((key, value))
+    sections = [
+        *(_toml_table([*prefix, key], value) for key, value in grouped["table"]),  # type: ignore[arg-type]
+        *(_toml_array([*prefix, key], value) for key, value in grouped["array"]),  # type: ignore[arg-type]
+    ]
+    header = [f"[{_toml_path(prefix)}]"] if prefix else []
+    body = _toml_pairs(grouped["scalar"])
+    if body and sections:
+        body.append("")
+    return [*header, *body, *_separated(sections)]
 
 
 def dump_toml(document: cabc.Mapping[str, object]) -> str:
     """Render a mapping as the playbook's TOML writer does."""
-    lines: list[str] = []
-    _toml_table(lines, [], document)
+    lines = _toml_table([], document)
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _codex_mcp_servers(names: cabc.Sequence[str] | None) -> dict[str, object] | None:
+def _expand_home(value: str, home: Path) -> str:
+    """Expand a leading ``~/`` to the home being installed into."""
+    return str(home / value.removeprefix("~/")) if value.startswith("~/") else value
+
+
+def _codex_mcp_servers(
+    names: cabc.Sequence[str] | None, home: Path
+) -> dict[str, object] | None:
     """Return Codex's map of selected server definitions."""
     if names is None:
         return None
@@ -218,14 +243,14 @@ def _codex_mcp_servers(names: cabc.Sequence[str] | None) -> dict[str, object] | 
     for name in names:
         definition = _CODEX_MCP_SERVERS[name]
         env = {
-            key: str(Path(value).expanduser()) if value.startswith("~") else value
+            key: _expand_home(value, home)
             for key, value in definition["env"].items()  # type: ignore[attr-defined]
         }
         servers[name] = {"command": definition["command"], "env": env}
     return servers
 
 
-def codex(agent: Agent) -> str:
+def codex(agent: Agent, home: Path) -> str:
     """Render ``~/.codex/agents/<slug>.toml``."""
     block = agent.providers["codex"]
     desired = {
@@ -236,7 +261,7 @@ def codex(agent: Agent) -> str:
         "model": block.get("model"),
         "model_reasoning_effort": block.get("reasoning_effort"),
         "sandbox_mode": block.get("sandbox_mode"),
-        "mcp_servers": _codex_mcp_servers(block.get("mcp_servers")),  # type: ignore[arg-type]
+        "mcp_servers": _codex_mcp_servers(block.get("mcp_servers"), home),  # type: ignore[arg-type]
     }
     for key, value in (block.get("extra") or {}).items():  # type: ignore[attr-defined]
         desired.setdefault(key, value)

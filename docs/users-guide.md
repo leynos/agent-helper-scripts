@@ -1870,9 +1870,19 @@ each managed agent as the manifest describes it. It also adds
 `suppress_unstable_features_warning = true`, the `child_agents_md`, `sqlite`,
 `memories`, `js_repl` and `multi_agent` features, and `agents.max_threads` and
 `agents.max_depth`, but only where a key is missing: a value you have set wins,
-and is never changed. Everything else is preserved. If the file is not valid
-TOML, the installer stops without changing it or installing any agent; repair
-the reported line and run it again.
+and is never changed. Everything else is preserved.
+
+Releases before this one appended a block of these settings to the file, which
+could leave it invalid. The installer removes a marked block whole. It removes
+the older unmarked block only when the file does not parse and the block's
+tables and values are as written; comments are kept. If the file is still not
+valid TOML, the installer stops without changing it or installing any agent;
+repair the reported line and run it again.
+
+If a Factory Droid file such as `~/.factory/droids/<slug>.md` is a symlink, the
+installer stops before writing anything, because writing or removing the agent
+would reach the file it points to. Replace the link with a file, or remove it.
+For the other CLIs a link is replaced or removed, and its target is left alone.
 
 To install from a different manifest, set `INSTALL_SUB_AGENTS_MANIFEST` to its
 path. Script sources are read from the `scripts` directory beside it.

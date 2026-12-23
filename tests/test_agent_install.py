@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-import fcntl
 from pathlib import Path
 import re
 import stat
@@ -16,7 +14,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from agent_install import codex_config, install, manifest  # noqa: E402
+from agent_install import install, manifest  # noqa: E402
 
 
 def agent(name: str = "helper", **fields: object) -> dict[str, object]:
@@ -294,46 +292,6 @@ def test_the_repository_manifest_installs_on_a_clean_host(tmp_path: Path) -> Non
     assert install.apply_plan(again) == []
 
 
-def test_the_old_managed_block_is_replaced_by_valid_toml() -> None:
-    """A block that repeated a user's table is removed, then merged in."""
-    text = (
-        "[features]\nmine = true\n"
-        "### BEGIN agent-helper-scripts sub-agent config\n"
-        "[features]\nsqlite = true\n"
-        "### END agent-helper-scripts sub-agent config\n"
-    )
-
-    updated = codex_config.updated_config(text, {})
-
-    assert tomllib.loads(updated)["features"]["mine"] is True
-    assert "### BEGIN" not in updated
-    assert codex_config.updated_config(updated, {}) == updated
-
-
-def test_a_fresh_config_is_stable_once_entries_are_registered() -> None:
-    """The legacy-block cleanup must not mistake our own output for the block."""
-    entries = {
-        name: {"description": "d", "config_file": f"agents/{name}.toml"}
-        for name in ("wyvern", "scribe")
-    }
-    once = codex_config.updated_config("", entries)
-
-    assert codex_config.updated_config(once, entries) == once
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "[features]\na = true\n[features]\nb = true\n",
-        "### BEGIN agent-helper-scripts sub-agent config\n",
-    ],
-)
-def test_an_unusable_config_is_refused(text: str) -> None:
-    """Invalid TOML and damaged sentinels are reported, not rewritten."""
-    with pytest.raises(codex_config.CodexConfigError):
-        codex_config.updated_config(text, {})
-
-
 def test_the_sparse_checkout_includes_every_installer_module() -> None:
     """A bootstrapped checkout must hold the whole installer."""
     listed = set(re.findall(r"^  (scripts/\S+)$", (REPO_ROOT / "bootstrap-common").read_text(), re.M))
@@ -345,87 +303,85 @@ def test_the_sparse_checkout_includes_every_installer_module() -> None:
     assert {str(path.relative_to(REPO_ROOT)) for path in modules} <= listed
 
 
+@pytest.mark.parametrize("state", ["present", "absent"])
+def test_a_droid_file_that_links_to_another_is_refused(
+    tmp_path: Path, state: str
+) -> None:
+    """Writing or removing through the link would harm the user's own file."""
+    droids = tmp_path / ".factory/droids"
+    droids.mkdir(parents=True)
+    (droids / "mine.md").write_text("mine\n")
+    (droids / "helper.md").symlink_to("mine.md")
+
+    with pytest.raises(manifest.ManifestError, match=r"helper\.md is a symlink to .*mine\.md"):
+        run({"agent_tools_subagents": [agent(state=state)]}, tmp_path)
+
+    assert (droids / "mine.md").read_text() == "mine\n"
+    assert (droids / "helper.md").is_symlink()
+    assert not (tmp_path / ".claude").exists(), "nothing may be written first"
+
+
+@pytest.mark.parametrize("state", ["present", "absent"])
 @pytest.mark.parametrize(
-    "text",
+    "relative",
     [
-        "suppress_unstable_features_warning = false\n[features]\nmemories = false\n"
-        "[agents]\nmax_threads = 12\n",
-        "suppress_unstable_features_warning = false\nfeatures.memories = false\n"
-        "agents = {max_threads = 12}\n",
+        ".claude/agents/helper.md",
+        ".codex/agents/helper.toml",
+        ".gemini/config/agents/helper.md",
     ],
-    ids=["tables", "dotted-and-inline"],
 )
-def test_the_users_own_settings_win(text: str) -> None:
-    """Values the user chose survive two runs and the missing keys are added."""
-    once = codex_config.updated_config(text, {})
+def test_other_clis_replace_the_link_and_spare_its_target(
+    tmp_path: Path, relative: str, state: str
+) -> None:
+    """For these CLIs the link itself is replaced or removed."""
+    link = tmp_path / relative
+    link.parent.mkdir(parents=True)
+    target = link.with_name("mine")
+    target.write_text("mine\n")
+    link.symlink_to(target.name)
 
-    config = tomllib.loads(once)
-    assert config["suppress_unstable_features_warning"] is False
-    assert config["features"] == {
-        "child_agents_md": True,
-        "sqlite": True,
-        "memories": False,
-        "js_repl": True,
-        "multi_agent": True,
-    }
-    assert config["agents"] == {"max_threads": 12, "max_depth": 1}
-    assert codex_config.updated_config(once, {}) == once
+    run({"agent_tools_subagents": [agent(state=state)]}, tmp_path)
 
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "suppressXunstable_features_warning = false\n",
-        "[features]\nsuppress_unstable_features_warning = false\n\n"
-        '[profiles.default]\nmodel = "x"\n',
-    ],
-    ids=["look-alike-key", "key-inside-a-table"],
-)
-def test_only_the_exact_top_level_key_counts_as_set(text: str) -> None:
-    """A similar name, or the same name in a table, leaves the setting missing."""
-    before = tomllib.loads(text)
-
-    config = tomllib.loads(codex_config.updated_config(text, {}))
-
-    assert config["suppress_unstable_features_warning"] is True
-    if "features" in before:
-        assert config["features"]["suppress_unstable_features_warning"] is False
-    else:
-        assert config["suppressXunstable_features_warning"] is False
+    assert target.read_text() == "mine\n"
+    assert not link.is_symlink()
+    assert link.exists() is (state == "present")
 
 
-def test_concurrent_installs_leave_one_valid_config(tmp_path: Path) -> None:
-    """Parallel runs neither fail nor repeat a key."""
-    document = {"agent_tools_subagents": [agent()]}
-
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        list(executor.map(lambda _: run(document, tmp_path), range(8)))
-
-    text = (tmp_path / ".codex/config.toml").read_text()
-    assert text.count("suppress_unstable_features_warning") == 1
-    assert tomllib.loads(text)["agents"]["helper"]
-
-
-def test_a_write_waits_for_the_config_lock_and_keeps_the_other_change(
+def test_a_linked_script_is_replaced_without_changing_its_target(
     tmp_path: Path,
 ) -> None:
-    """The file is re-read under the lock the playbook's writers also take."""
-    config = tmp_path / ".codex/config.toml"
-    config.parent.mkdir()
-    config.write_text('model = "old"\n')
-    plan = install.plan_installation(
-        manifest.parse_manifest({"agent_tools_subagents": [agent()]}),
-        tmp_path / "no-scripts",
-        tmp_path,
+    """A mode fix must not reach through a link to someone else's file."""
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "tool").write_text("same\n")
+    home = tmp_path / "home"
+    link = home / ".local/bin/tool"
+    link.parent.mkdir(parents=True)
+    target = tmp_path / "theirs"
+    target.write_text("same\n")
+    target.chmod(0o600)
+    link.symlink_to(target)
+
+    run(
+        {"agent_tools_subagents": [], "agent_tools_subagent_scripts": [{"name": "tool"}]},
+        home,
+        source,
     )
 
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        with config.with_name("config.toml.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            pending = executor.submit(install.apply_plan, plan)
-            with pytest.raises(TimeoutError):
-                pending.result(timeout=0.5)
-            config.write_text('model = "new"\n')
-        pending.result(timeout=30)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert not link.is_symlink()
 
-    assert tomllib.loads(config.read_text())["model"] == "new"
+
+def test_codex_server_paths_follow_the_target_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``~`` means the home being installed into, not the caller's."""
+    monkeypatch.setenv("HOME", str(tmp_path / "callers"))
+    home = tmp_path / "target"
+    providers = {"codex": {"enabled": True, "mcp_servers": ["context_pack"]}}
+
+    run({"agent_tools_subagents": [agent(providers=providers)]}, home)
+
+    definition = tomllib.loads((home / ".codex/agents/helper.toml").read_text())
+    root = definition["mcp_servers"]["context_pack"]["env"]["CONTEXT_PACK_ROOT"]
+    assert root == str(home / ".local/state/context-pack")

@@ -76,12 +76,18 @@ def _script_changes(manifest: Manifest, source: Path, home: Path) -> list[Change
 
 
 def _droid_path(path: Path) -> Path:
-    """Refuse a droid file that resolves outside its managed directory."""
-    resolved = path.resolve()
-    if resolved.parent != path.parent.resolve():
-        msg = f"{path} resolves outside the Factory Droid directory"
+    """Refuse a droid file that is a link to another file.
+
+    The playbook writes droid files through links, so a link would have the
+    installer overwrite or delete the file it points to.
+    """
+    if path.is_symlink():
+        msg = (
+            f"{path} is a symlink to {path.resolve()}; replace the link with a "
+            "file, or remove it, and run again"
+        )
         raise ManifestError(msg)
-    return resolved
+    return path
 
 
 def _agent_changes(agent: Agent, home: Path) -> list[Change]:
@@ -95,7 +101,7 @@ def _agent_changes(agent: Agent, home: Path) -> list[Change]:
             path = _droid_path(path)
         content = None
         if agent.state == "present":
-            content = renderer(agent).encode()
+            content = renderer(agent, home).encode()
         changes.append(Change(path, content))
     return changes
 
@@ -204,21 +210,39 @@ def _apply(change: Change) -> bool:
         return _replace(change)
 
 
+def _remove(path: Path) -> bool:
+    """Remove a file or link if there is one."""
+    if not path.exists() and not path.is_symlink():
+        return False
+    path.unlink()
+    return True
+
+
+def _holds(change: Change) -> bool:
+    """Return whether the file already has the wanted content."""
+    path = change.path
+    # A mode fix must not reach through a link, so such a link is replaced.
+    if change.enforce_mode and path.is_symlink():
+        return False
+    return path.is_file() and path.read_bytes() == change.content
+
+
+def _set_mode(path: Path, mode: int) -> bool:
+    """Correct a file's mode if it differs."""
+    if stat.S_IMODE(path.stat().st_mode) == mode:
+        return False
+    path.chmod(mode)
+    return True
+
+
 def _replace(change: Change) -> bool:
     """Write or remove one file unless it is already as wanted."""
-    path = change.path
     if change.content is None:
-        if not path.exists() and not path.is_symlink():
-            return False
-        path.unlink()
+        return _remove(change.path)
+    if not _holds(change):
+        _write(change.path, change.content, change.mode)
         return True
-    if path.is_file() and path.read_bytes() == change.content:
-        if change.enforce_mode and stat.S_IMODE(path.stat().st_mode) != change.mode:
-            path.chmod(change.mode)
-            return True
-        return False
-    _write(path, change.content, change.mode)
-    return True
+    return change.enforce_mode and _set_mode(change.path, change.mode)
 
 
 def apply_plan(plan: Plan) -> list[Path]:

@@ -11,10 +11,9 @@ import shutil
 import subprocess
 import tomllib
 
+from install_sub_agents_support import install_sub_agents, simulated_host
 import pytest
 from pytest_bdd import given, scenarios, then, when
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 scenarios("features/install_sub_agents.feature")
 
@@ -35,50 +34,10 @@ _AGENT_FILES = (
     ".factory/droids/helper.md",
     ".gemini/config/agents/helper.md",
 )
-_STUBS = {
-    "vendcurl": """
-for arg; do dest=$arg; done
-case $dest in
-  *checksums.sha256) printf 'abc  mcp-context-pack-%s\\n' \\
-    x86_64-unknown-linux-gnu.tar.gz aarch64-unknown-linux-gnu.tar.gz \\
-    x86_64-apple-darwin.tar.gz aarch64-apple-darwin.tar.gz > "$dest" ;;
-  *) : > "$dest" ;;
-esac
-""",
-    "tar": 'echo binary > "$4/mcp-context-pack"\n',
-}
-
-
-def _uv_setting(command: str, directory: str) -> str:
-    """Return a uv directory, so a temporary HOME does not empty uv's caches."""
-    result = subprocess.run(
-        ["uv", command, directory], check=True, capture_output=True, text=True
-    )
-    return result.stdout.strip()
-
-
 @pytest.fixture
 def host(tmp_path: Path) -> dict[str, object]:
     """Describe the simulated host."""
-    stubs = tmp_path / "stubs"
-    stubs.mkdir()
-    for name, body in _STUBS.items():
-        (stubs / name).write_text(f"#!/bin/sh\n{body}")
-        (stubs / name).chmod(0o755)
-    home = tmp_path / "home"
-    checkout = tmp_path / "checkout"
-    env = {
-        **os.environ,
-        "HOME": str(home),
-        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-        "UV_CACHE_DIR": _uv_setting("cache", "dir"),
-        "UV_PYTHON_INSTALL_DIR": _uv_setting("python", "dir"),
-        "INSTALL_SUB_AGENTS_MANIFEST": str(checkout / "subagents.yml"),
-    }
-    # Either would send writes outside the temporary home.
-    for variable in ("CONTEXT_PACK_INSTALL_DIR", "INSTALL_SUB_AGENTS_HOME"):
-        env.pop(variable, None)
-    return {"home": home, "checkout": checkout, "env": env}
+    return simulated_host(tmp_path)
 
 
 @given("a clean home directory")
@@ -122,23 +81,10 @@ def _files(home: Path) -> dict[str, tuple[bytes, int]]:
     }
 
 
-def _install(host: dict[str, object]) -> subprocess.CompletedProcess[str]:
-    """Run the entry point."""
-    return subprocess.run(
-        [str(REPO_ROOT / "install-sub-agents")],
-        env=host["env"],  # type: ignore[arg-type]
-        cwd=Path(str(host["home"])),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=600,
-    )
-
-
 @given("install-sub-agents has run")
 def already_run(host: dict[str, object]) -> None:
     """Install once and record the result."""
-    result = _install(host)
+    result = install_sub_agents(host)
     assert result.returncode == 0, result.stderr
     host["before"] = _files(Path(str(host["home"])))
 
@@ -146,7 +92,7 @@ def already_run(host: dict[str, object]) -> None:
 @when("install-sub-agents runs")
 def runs(host: dict[str, object]) -> None:
     """Run the installer."""
-    host["result"] = _install(host)
+    host["result"] = install_sub_agents(host)
 
 
 def _succeeded(host: dict[str, object]) -> Path:

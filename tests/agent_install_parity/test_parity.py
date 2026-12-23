@@ -113,22 +113,27 @@ agent_tools_subagents:
 """
 
 
+def _entry(provider: str, name: str = "ok", description: str = "x") -> str:
+    """Return a one-entry manifest."""
+    return _ENTRY.format(name=name, description=description, provider=provider)
+
+
 @pytest.mark.parametrize(
-    ("name", "description", "provider"),
+    "text",
     [
-        ("Bad_Name", "x", "claude: {enabled: true}"),
-        ("ok", "' '", "claude: {enabled: true}"),
-        ("ok", "x", "claude: {enabled: true, extra_frontmatter: {model: a}}"),
-        ("ok", "x", "claude: {enabled: true, scope: project}"),
-        ("ok", "x", "codex: {enabled: true, model: ' '}"),
-        ("ok", "x", "codex: {enabled: true, mcp_servers: [unknown]}"),
+        _entry("claude: {enabled: true}", name="Bad_Name"),
+        _entry("claude: {enabled: true}", description="' '"),
+        _entry("claude: {enabled: true, extra_frontmatter: {model: a}}"),
+        _entry("claude: {enabled: true, scope: project}"),
+        _entry("codex: {enabled: true, model: ' '}"),
+        _entry("codex: {enabled: true, mcp_servers: [unknown]}"),
     ],
+    ids=["name", "description", "managed-key", "scope", "blank-model", "mcp-server"],
 )
 def test_both_refuse_the_same_entries(
-    name: str, description: str, provider: str, playbook: Playbook, tmp_path: Path
+    text: str, playbook: Playbook, tmp_path: Path
 ) -> None:
     """A manifest the playbook rejects is rejected here as well."""
-    text = _ENTRY.format(name=name, description=description, provider=provider)
     home = tmp_path / "home"
     home.mkdir()
 

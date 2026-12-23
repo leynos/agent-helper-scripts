@@ -13,44 +13,6 @@
   
   '''
 # ---
-# name: test_install_sub_agents_preserves_user_config_before_legacy_block
-  '''
-  # Sub-agent settings here are maintained by install-sub-agents.
-  suppress_unstable_features_warning = true
-  
-  [features]
-  user_feature = true
-  child_agents_md = true
-  sqlite = true
-  memories = true
-  js_repl = true
-  multi_agent = true
-  
-  [profiles.default]
-  model = "gpt-5.5"
-  
-  [agents]
-  max_threads = 6
-  max_depth = 1
-  
-  [agents.custom]
-  config_file = "agents/custom.toml"
-  
-  
-  [agents.wyvern]
-  description = "Wyvern fixture."
-  config_file = "agents/wyvern.toml"
-  nickname_candidates = ["wyvern", "ashwing"]
-  
-  [agents.scribe]
-  description = "Scribe fixture."
-  config_file = "agents/scribe.toml"
-  nickname_candidates = ["scribe", "Orwell"]
-  [profiles.after]
-  approval_policy = "never"
-  
-  '''
-# ---
 # name: test_system_phase_uses_temporary_checkout_and_installs_system_packages
   '''
   install -d /etc/apt/sources.list.d

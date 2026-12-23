@@ -154,6 +154,21 @@ def _check_claude_mcp_servers(servers: object, subject: str) -> None:
                 raise ManifestError(msg)
 
 
+def _check_claude_extra(block: cabc.Mapping[str, object], subject: str) -> None:
+    """Check ``extra_frontmatter`` against the managed keys and tool grants."""
+    extra = _mapping(block.get("extra_frontmatter"), f"{subject}.extra_frontmatter")
+    if overlap := sorted(key for key in _CLAUDE_MANAGED_KEYS if key in extra):
+        msg = (
+            f"{subject}.extra_frontmatter must not override managed keys: "
+            f"{', '.join(overlap)}"
+        )
+        raise ManifestError(msg)
+    if block.get("tools") is not None and "mcpServers" in extra:
+        _check_claude_mcp_servers(
+            extra["mcpServers"], f"{subject}.extra_frontmatter.mcpServers"
+        )
+
+
 def _check_claude(agent: Agent, block: cabc.Mapping[str, object], subject: str) -> None:
     """Apply the checks of ``claude_code_subagent``."""
     for field, value in (("name", agent.name), ("slug", agent.slug)):
@@ -168,17 +183,7 @@ def _check_claude(agent: Agent, block: cabc.Mapping[str, object], subject: str) 
     _require(agent.description.strip(), f"{subject}: description is required")
     _optional_string(block, "model", subject)
     _optional_strings(block, "tools", subject)
-    extra = _mapping(block.get("extra_frontmatter"), f"{subject}.extra_frontmatter")
-    if overlap := sorted(key for key in _CLAUDE_MANAGED_KEYS if key in extra):
-        msg = (
-            f"{subject}.extra_frontmatter must not override managed keys: "
-            f"{', '.join(overlap)}"
-        )
-        raise ManifestError(msg)
-    if block.get("tools") is not None and "mcpServers" in extra:
-        _check_claude_mcp_servers(
-            extra["mcpServers"], f"{subject}.extra_frontmatter.mcpServers"
-        )
+    _check_claude_extra(block, subject)
 
 
 def _check_codex(agent: Agent, block: cabc.Mapping[str, object], subject: str) -> None:
