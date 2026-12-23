@@ -1,20 +1,21 @@
 ---
 name: grepai
-description: >-
-  Navigate code semantically with GrepAI using project-scoped search,
-  token-efficient output, and reliable fallbacks.
+description: Find code by behaviour or intent with GrepAI workspace semantic search.
 ---
 
 # GrepAI Workspace Search (Agent-Focused)
 
-Use this skill when you need to find code by intent in one or more projects
-inside a GrepAI workspace.
+Use this skill when code must be found by intent in one or more projects inside
+a GrepAI workspace.
 
-## Scope and Priority
+## Scope
 
-- Primary tool for intent-based code search: `grepai search`.
-- Primary context model: `--workspace <name>` with optional `--project <name>`.
-- Use exact-text tools only for exact literals, symbol names, or imports.
+- Use `grepai search` when the code's behaviour is known but its symbol names
+  are not, for example "where authentication is enforced".
+- Use `--workspace <name>` with optional `--project <name>` to scope results.
+- For symbol navigation with known names, use the `leta` skill for definitions,
+  references, and call hierarchies. For an exact textual occurrence, such as a
+  literal, config key, import, or comment text, use ripgrep-like tools.
 
 Semantic intent examples:
 
@@ -22,9 +23,9 @@ Semantic intent examples:
 - "how retries are handled"
 - "where config is loaded and validated"
 
-Exact-text examples (do not use semantic search):
+Exact-text examples (use ripgrep-like tools, not semantic search):
 
-- exact function name
+- exact function name in a textual occurrence (symbol navigation uses `leta`)
 - exact env var key
 - exact import statement
 
@@ -44,7 +45,7 @@ Exact-text examples (do not use semantic search):
 Use these defaults unless the user asks otherwise:
 
 - Output mode: `--toon --compact` for token efficiency.
-- Scope: always include `--workspace`; add `--project` when known.
+- Scope: include `--workspace`; add `--project` when known.
 - Query language: English.
 - Query style: describe behaviour and intent, not symbol spelling.
 
@@ -106,7 +107,8 @@ Bad query examples:
 
 - `auth`
 - `function`
-- exact symbol names (use exact-text search for those)
+- exact symbol names for symbol lookup or navigation (use `leta`)
+- exact textual occurrences (use ripgrep-like search)
 
 Guidelines:
 
