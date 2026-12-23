@@ -5,13 +5,13 @@ description: Find code by behaviour or intent with GrepAI workspace semantic sea
 
 # GrepAI Workspace Search (Agent-Focused)
 
-Use this skill when you need to find code by intent in one or more projects
-inside a GrepAI workspace.
+Use this skill when code must be found by intent in one or more projects inside
+a GrepAI workspace.
 
 ## Scope
 
-- Use `grepai search` when you know what the code does but not its symbol
-  names, for example "where authentication is enforced".
+- Use `grepai search` when the code's behaviour is known but its symbol names
+  are not, for example "where authentication is enforced".
 - Use `--workspace <name>` with optional `--project <name>` to scope results.
 - For known symbol names, definitions, references, and call hierarchies, use
   the `leta` skill. For exact literals, config keys, and imports, use
