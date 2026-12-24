@@ -1,0 +1,521 @@
+#!/usr/bin/env bash
+# Status-only wait, without a watcher.
+#
+# Each checkpoint reads the complete `statusCheckRollup` from `gh pr view`,
+# compares the live head and base with the assigned candidate, and requires
+# every name in expected-checks.txt before it can stop. A terminal checkpoint
+# re-reads the live head and base after the provider snapshot, so a movement
+# between those reads stops as `superseded` rather than `terminal`.
+#
+# A checkpoint is due no more often than the checkpoint interval across calls:
+# the loop reads status-check.last and waits for the next interval unless
+# status-check.due asks for an immediate refresh. Before a terminal stop it
+# refreshes the Actions run links from `gh pr checks`; a new run is appended to
+# candidate-runs.txt and stops the wait as `new-runs`, so that run is verified
+# and watched first. Discovered IDs stay in status-only.new-runs until the
+# confirmation succeeds, so a failed confirmation cannot turn them into an
+# accepted terminal stop. `bounded-call` means the allowance or the 30-minute
+# cap expired first; only `deadline` means no observation budget remains.
+#
+# The variables the code reads are set by scrutineer_parse_options.
+# shellcheck disable=SC2154,SC2034,SC2043
+set -euo pipefail
+
+scrutineer_script=${0##*/}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+for library in scrutineer-common scrutineer-rate-limit scrutineer-checks; do
+  if [ ! -r "$script_dir/$library" ]; then
+    printf '%s: missing library %s; install it with install-sub-agents\n' \
+      "$scrutineer_script" "$script_dir/$library" >&2
+    exit 3
+  fi
+done
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-checks"
+
+usage() {
+  cat <<'USAGE'
+Usage: scrutineer-status-wait [options]
+
+Wait on commit statuses of a pull request with no Actions run to watch.
+
+Required:
+  --repo [HOST/]OWNER/REPO     repository
+  --pr NUMBER                  pull request number
+  --bundle-dir DIR             existing evidence directory to write into
+  --state-dir DIR              assignment bundle root holding the shared status-check.* state
+  --deadline EPOCH             end of the observation budget, in Unix seconds
+  --expected-head SHA          PR head the assignment names
+  --expected-base SHA          PR base commit the assignment names
+Optional:
+  --allowance SECONDS          foreground execution allowance (default 1800)
+  --checkpoint SECONDS         status checkpoint interval (default 60)
+  --reconcile-timeout SECONDS  bound on each status read (default 30)
+  --expected-checks FILE       expected check names (default BUNDLE/expected-checks.txt)
+  --help                       show this help
+
+Writes:
+  BUNDLE/status-only.stop
+  BUNDLE/status-only.bound
+  BUNDLE/status-only.new-runs
+  BUNDLE/candidate-runs.txt
+  BUNDLE/attempt.superseded
+  BUNDLE/live-candidate.json
+  BUNDLE/status-check-status-only-*.json
+  BUNDLE/status-check-status-only-*.stderr
+  BUNDLE/status-check-status-only-*.error
+  BUNDLE/status-check-status-only-*.tsv
+  BUNDLE/provider-pages.jsonl
+  BUNDLE/provider.json
+  BUNDLE/provider-graphql.stderr
+  BUNDLE/provider-graphql.headers
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  STATE/status-check.recovery-due
+  STATE/status-check.due
+  STATE/status-check.last
+  status-only.stop: terminal, new-runs, superseded, blocked,
+  observation-error, bounded-call or deadline. candidate-runs.txt gains new
+  run IDs.
+
+Removes:
+  STATE/status-check.deferred
+  STATE/status-check.due
+  STATE/status-check.recovery-due
+
+Prints:
+  a status_only_stop= line
+
+Exit status:
+  0    the step ran and recorded its outcome; read stdout and the files
+  2    usage error; nothing was requested
+  3    a library or required command is missing
+  129, 130, 143  stopped by HUP, INT or TERM; children are stopped and joined
+  other          the script failed; report infrastructure-error
+USAGE
+}
+
+scrutineer_parse_options "repo pr bundle-dir state-dir deadline expected-head expected-base allowance checkpoint reconcile-timeout expected-checks" "$@"
+scrutineer_require_options --repo "$repo" --pr "$pr_number" \
+  --bundle-dir "$bundle_dir" --state-dir "$status_state_dir" \
+  --deadline "$deadline_epoch" --expected-head "$expected_head" \
+  --expected-base "$expected_base"
+scrutineer_require_commands gh jq timeout awk cat date grep head rm sed \
+  sleep sort
+scrutineer_trap_children
+
+# Status-only pull requests have no Actions run to watch.
+status_only_start=$(now_epoch)
+execution_allowance_seconds=${execution_allowance_seconds:-1800}
+status_checkpoint_seconds=${status_checkpoint_seconds:-60}
+reconcile_timeout_seconds=${reconcile_timeout_seconds:-30}
+expected_checks_file=${expected_checks_file:-$bundle_dir/expected-checks.txt}
+status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+status_last_file="$status_state_dir/status-check.last"
+status_due_file="$status_state_dir/status-check.due"
+status_backoff_file="$status_state_dir/status-check.backoff"
+status_blocked_file="$status_state_dir/status-check.blocked"
+status_deferred_file="$status_state_dir/status-check.deferred"
+status_only_stop=deadline
+status_only_seconds=$(( deadline_epoch - status_only_start ))
+if [ "$status_only_seconds" -gt "$execution_allowance_seconds" ]; then
+  status_only_seconds=$execution_allowance_seconds
+fi
+if [ "$status_only_seconds" -gt 1800 ]; then status_only_seconds=1800; fi
+status_only_deadline=$(( status_only_start + status_only_seconds ))
+active_deadline=$status_only_deadline
+apply_rate_limit_recovery \
+  "$(( status_only_deadline - $(now_epoch) ))" || report_rate_limit_recovery $?
+status_only_reads=0
+last_status=$(cat "$status_last_file" 2>/dev/null || echo 0)
+while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
+  now=$(now_epoch)
+  if status_gate_active; then
+    if [ -f "$status_blocked_file" ]; then
+      printf 'blocked: status read needs a reset\n' \
+        > "$status_deferred_file"
+      status_only_stop=blocked
+      break
+    fi
+    backoff_until=$(cat "$status_backoff_file" 2>/dev/null || echo 0)
+    printf 'backoff until %s\n' "$backoff_until" \
+      > "$status_deferred_file"
+    sleep_for=$(( backoff_until - now ))
+    remaining=$(( status_only_deadline - now ))
+    if [ "$sleep_for" -gt "$remaining" ]; then sleep_for=$remaining; fi
+    if [ "$sleep_for" -gt 0 ]; then scrutineer_sleep "$sleep_for"; fi
+    continue
+  fi
+  if [ ! -f "$status_due_file" ] \
+    && [ $(( now - last_status )) -lt "$status_checkpoint_seconds" ]; then
+    sleep_for=$(( last_status + status_checkpoint_seconds - now ))
+    remaining=$(( status_only_deadline - now ))
+    if [ "$sleep_for" -gt "$remaining" ]; then sleep_for=$remaining; fi
+    if [ "$sleep_for" -gt 0 ]; then scrutineer_sleep "$sleep_for"; fi
+    continue
+  fi
+  refresh_seconds=$(( status_only_deadline - now ))
+  if [ "$refresh_seconds" -gt "$reconcile_timeout_seconds" ]; then
+    refresh_seconds=$reconcile_timeout_seconds
+  fi
+  if [ "$refresh_seconds" -le 0 ]; then break; fi
+  # Nanosecond wall-clock names keep concurrent call artefacts unique.
+  status_stamp=$(artefact_stamp)
+  status_view="$bundle_dir/status-check-status-only-$status_stamp.json"
+  status_stderr="$bundle_dir/status-check-status-only-$status_stamp.stderr"
+  status_error="$bundle_dir/status-check-status-only-$status_stamp.error"
+  status_only_code=0
+  timeout "${refresh_seconds}s" \
+    gh pr view "$pr_number" --repo "$repo" \
+      --json headRefOid,baseRefOid,url,statusCheckRollup \
+    > "$status_view" 2> "$status_stderr" || status_only_code=$?
+  status_only_reads=$(( status_only_reads + 1 ))
+  if [ "$status_only_code" -ne 0 ] || [ ! -s "$status_view" ]; then
+    {
+      printf 'status read incomplete: exit=%s\n' "$status_only_code"
+      cat "$status_stderr" 2>/dev/null || true
+    } > "$status_error"
+    : > "$status_due_file"
+    if rate_limit_reported "$status_stderr"; then
+      probe_and_record_rate_limit "$status_stderr" graphql
+      if [ -f "$status_blocked_file" ]; then
+        status_only_stop=blocked
+        break
+      fi
+    else
+      status_only_stop=observation-error
+      break
+    fi
+  else
+    last_status=$(now_epoch)
+    printf '%s\n' "$last_status" > "$status_last_file"
+    rm -f "$status_due_file" "$status_deferred_file"
+    live_head=$(jq -r '.headRefOid // ""' "$status_view" 2>/dev/null) \
+      || live_head=""
+    live_base=$(jq -r '.baseRefOid // ""' "$status_view" 2>/dev/null) \
+      || live_base=""
+    if [ -z "$live_head" ] || [ -z "$live_base" ]; then
+      printf 'status view lacks head or base\n' > "$status_error"
+      status_only_stop=observation-error
+      break
+    fi
+    if [ "$live_head" != "$expected_head" ] \
+      || [ "$live_base" != "$expected_base" ]; then
+      record_superseded \
+        "live $live_head/$live_base, expected $expected_head/$expected_base"
+      status_only_stop=superseded
+      break
+    fi
+    expected_present=1
+    provider_result=none
+      if [ -s "$expected_checks_file" ]; then
+      if expected_checks_need_provider "$expected_checks_file"; then
+        provider_snapshot "$bundle_dir" \
+          "${status_only_deadline:-0}" || expected_present=0
+      fi
+      if [ "$expected_present" -eq 1 ]; then
+        while IFS= read -r expected || [ -n "$expected" ]; do
+          [ -n "$expected" ] || continue
+          entry_result=0
+          expected_entry_present "$expected" "$status_view" \
+            || entry_result=$?
+          if [ "$entry_result" -eq 3 ]; then
+            provider_entry_present "$expected" \
+              "$bundle_dir/provider.json" \
+              && entry_result=0 || entry_result=1
+          fi
+          if [ "$entry_result" -ne 0 ]; then
+            expected_present=0
+            break
+          fi
+        done < "$expected_checks_file"
+      fi
+    fi
+    if [ "$provider_result" = rate-limited ]; then
+      probe_and_record_rate_limit "$provider_rate_stderr" graphql
+      if [ -f "$status_blocked_file" ]; then
+        status_only_stop=blocked
+        break
+      fi
+      continue
+    fi
+    if [ "$provider_result" = incomplete ]; then
+      expected_present=0
+    fi
+    all_terminal=0
+    if jq -e '
+      (.statusCheckRollup | length) > 0
+      and ([.statusCheckRollup[] | select(
+        (.__typename == "CheckRun" and .status != "COMPLETED")
+        or (.__typename == "StatusContext"
+          and (.state == "PENDING" or .state == "EXPECTED"))
+      )] | length == 0)
+    ' "$status_view" >/dev/null; then
+      all_terminal=1
+    fi
+    discovery_due=1
+    if [ "$discovery_due" -eq 1 ]; then
+      runs_seconds=$(( status_only_deadline - $(now_epoch) ))
+      if [ "$runs_seconds" -gt "$reconcile_timeout_seconds" ]; then
+        runs_seconds=$reconcile_timeout_seconds
+      fi
+      status_only_hold=0
+      if [ "$runs_seconds" -le 0 ]; then
+        status_only_hold=1
+      else
+        runs_tsv="$bundle_dir/status-check-status-only-$(artefact_stamp).tsv"
+        runs_stderr="$bundle_dir/status-check-status-only-$(artefact_stamp)-runs.stderr"
+        runs_code=0
+        timeout "${runs_seconds}s" \
+          gh pr checks "$pr_number" --repo "$repo" \
+          > "$runs_tsv" 2> "$runs_stderr" || runs_code=$?
+        if rate_limit_reported "$runs_stderr"; then
+          probe_and_record_rate_limit "$runs_stderr" graphql
+          if [ -f "$status_blocked_file" ]; then
+            status_only_stop=blocked
+            break
+          fi
+          status_only_hold=1
+        elif [ "$runs_code" -ne 0 ] \
+          && grep -qiE 'no checks reported' "$runs_stderr" 2>/dev/null; then
+          : > "$runs_tsv"
+          status_only_hold=1
+        elif [ "$runs_code" -eq 124 ] || [ ! -s "$runs_tsv" ] \
+          || { [ "$runs_code" -ne 0 ] && [ "$runs_code" -ne 1 ] \
+            && [ "$runs_code" -ne 8 ]; }; then
+          status_only_stop=observation-error
+          break
+        fi
+        if [ "$status_only_hold" -eq 0 ]; then
+          : > "$bundle_dir/status-only.new-runs"
+          while IFS= read -r run_id || [ -n "$run_id" ]; do
+            [ -n "$run_id" ] || continue
+            if ! grep -qx "$run_id" "$bundle_dir/candidate-runs.txt" \
+              2>/dev/null; then
+              printf '%s\n' "$run_id" \
+                >> "$bundle_dir/status-only.new-runs"
+            fi
+          done < <(grep -oE '/actions/runs/[0-9]+' "$runs_tsv" \
+            2>/dev/null | grep -oE '[0-9]+$' | sort -un)
+          if [ -s "$bundle_dir/status-only.new-runs" ]; then
+            live_seconds=$(( status_only_deadline - $(now_epoch) ))
+            if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
+              live_seconds=$reconcile_timeout_seconds
+            fi
+            live_result=0
+            fetch_live_candidate "$live_seconds" \
+              "$bundle_dir/live-candidate.json" \
+              "$bundle_dir/status-check-status-only-new-runs.stderr" \
+              || live_result=$?
+            if [ "$live_result" -eq 0 ]; then
+              live_candidate_matches "$bundle_dir/live-candidate.json" \
+                "$expected_head" "$expected_base" || live_result=$?
+            fi
+            case "$live_result" in
+              0)
+                cat "$bundle_dir/status-only.new-runs" \
+                  >> "$bundle_dir/candidate-runs.txt"
+                status_only_stop=new-runs
+                break
+                ;;
+              1)
+                record_superseded "live identity changed"
+                status_only_stop=superseded
+                break
+                ;;
+              *)
+                if rate_limit_reported \
+                  "$bundle_dir/status-check-status-only-new-runs.stderr"; then
+                  probe_and_record_rate_limit \
+                    "$bundle_dir/status-check-status-only-new-runs.stderr" \
+                    graphql "${status_only_deadline:-0}"
+                fi
+                status_only_hold=1
+                ;;
+            esac
+          fi
+        fi
+        if [ "$status_only_hold" -eq 0 ] \
+          && grep -q $'\tpending\t' "$runs_tsv" 2>/dev/null; then
+          status_only_hold=1
+        fi
+      fi
+      if [ "$expected_present" -eq 1 ] && [ "$all_terminal" -eq 1 ] \
+        && [ "$status_only_hold" -eq 0 ]; then
+        confirm_seconds=$(( status_only_deadline - $(now_epoch) ))
+        if [ "$confirm_seconds" -gt "$reconcile_timeout_seconds" ]; then
+          confirm_seconds=$reconcile_timeout_seconds
+        fi
+        confirm_status=0
+        if [ "$confirm_seconds" -gt 0 ]; then
+          timeout "${confirm_seconds}s" \
+            gh pr view "$pr_number" --repo "$repo" \
+              --json headRefOid,baseRefOid,statusCheckRollup \
+              > "$bundle_dir/status-check-status-only-confirm.json" \
+              2> "$bundle_dir/status-check-status-only-confirm.stderr" \
+              || confirm_status=$?
+        else
+          confirm_status=124
+        fi
+        if [ "$confirm_status" -ne 0 ] \
+          || [ ! -s "$bundle_dir/status-check-status-only-confirm.json" ]; then
+          if [ -s "$bundle_dir/status-check-status-only-confirm.stderr" ] \
+            && rate_limit_reported \
+              "$bundle_dir/status-check-status-only-confirm.stderr"; then
+            probe_and_record_rate_limit \
+              "$bundle_dir/status-check-status-only-confirm.stderr" \
+              graphql
+            if [ -f "$status_blocked_file" ]; then
+              status_only_stop=blocked
+              break
+            fi
+          fi
+          status_only_hold=1
+        else
+          confirm_head=$(jq -r '.headRefOid // ""' \
+            "$bundle_dir/status-check-status-only-confirm.json" \
+            2>/dev/null) || confirm_head=""
+          confirm_base=$(jq -r '.baseRefOid // ""' \
+            "$bundle_dir/status-check-status-only-confirm.json" \
+            2>/dev/null) || confirm_base=""
+          if [ -z "$confirm_head" ] || [ -z "$confirm_base" ]; then
+            status_only_hold=1
+          elif [ "$confirm_head" != "$expected_head" ] \
+            || [ "$confirm_base" != "$expected_base" ]; then
+            record_superseded \
+              "live $confirm_head/$confirm_base, expected $expected_head/$expected_base"
+            status_only_stop=superseded
+            break
+          fi
+          if [ "$status_only_hold" -eq 0 ] \
+            && ! jq -e '
+              (.statusCheckRollup | length) > 0
+              and ([.statusCheckRollup[] | select(
+                (.__typename == "CheckRun" and .status != "COMPLETED")
+                or (.__typename == "StatusContext"
+                  and (.state == "PENDING" or .state == "EXPECTED"))
+              )] | length == 0)
+            ' "$bundle_dir/status-check-status-only-confirm.json" \
+              >/dev/null; then
+            status_only_hold=1
+          fi
+          if [ "$status_only_hold" -eq 0 ] \
+            && [ -s "$expected_checks_file" ]; then
+            if expected_checks_need_provider \
+              "$expected_checks_file"; then
+              provider_snapshot "$bundle_dir" \
+                "${status_only_deadline:-0}" \
+                || status_only_hold=1
+            fi
+            if [ "$status_only_hold" -eq 0 ]; then
+              while IFS= read -r expected || [ -n "$expected" ]; do
+                [ -n "$expected" ] || continue
+                entry_result=0
+                expected_entry_present "$expected" \
+                  "$bundle_dir/status-check-status-only-confirm.json" \
+                  || entry_result=$?
+                if [ "$entry_result" -eq 3 ]; then
+                  provider_entry_present "$expected" \
+                    "$bundle_dir/provider.json" \
+                    && entry_result=0 || entry_result=1
+                fi
+                if [ "$entry_result" -ne 0 ]; then
+                  status_only_hold=1
+                  break
+                fi
+              done < "$expected_checks_file"
+            fi
+          fi
+          if [ "$provider_result" = rate-limited ]; then
+            probe_and_record_rate_limit "$provider_rate_stderr" graphql
+            if [ -f "$status_blocked_file" ]; then
+              status_only_stop=blocked
+              break
+            fi
+            status_only_hold=1
+          fi
+          if [ "$provider_result" = incomplete ]; then
+            status_only_hold=1
+          fi
+        fi
+      fi
+      if [ -n "${expected_head:-}" ] && [ -n "${expected_base:-}" ] \
+        && [ "$all_terminal" -eq 1 ] \
+        && [ "$status_only_hold" -eq 0 ]; then
+        live_seconds=$(( status_only_deadline - $(now_epoch) ))
+        if [ "$live_seconds" -gt "$reconcile_timeout_seconds" ]; then
+          live_seconds=$reconcile_timeout_seconds
+        fi
+        live_result=0
+        fetch_live_candidate "$live_seconds" \
+          "$bundle_dir/live-candidate.json" \
+          "$bundle_dir/status-check-status-only-live.stderr" \
+          || live_result=$?
+        if [ "$live_result" -eq 0 ]; then
+          live_candidate_matches "$bundle_dir/live-candidate.json" \
+            "$expected_head" "$expected_base" || live_result=$?
+        fi
+        case "$live_result" in
+          1)
+            record_superseded "live identity changed"
+            status_only_stop=superseded
+            break
+            ;;
+          2)
+            if rate_limit_reported \
+              "$bundle_dir/status-check-status-only-live.stderr"; then
+              probe_and_record_rate_limit \
+                "$bundle_dir/status-check-status-only-live.stderr" \
+                graphql "${status_only_deadline:-0}"
+            fi
+            status_only_hold=1
+            ;;
+        esac
+      fi
+      if [ "$expected_present" -eq 1 ] && [ "$all_terminal" -eq 1 ] \
+        && [ "$status_only_hold" -eq 0 ] \
+        && [ -s "$bundle_dir/status-check-status-only-confirm.json" ]; then
+        : > "$bundle_dir/status-only.new-runs"
+        while IFS= read -r run_id || [ -n "$run_id" ]; do
+          [ -n "$run_id" ] || continue
+          if ! grep -qx "$run_id" "$bundle_dir/candidate-runs.txt" \
+            2>/dev/null; then
+            printf '%s\n' "$run_id" \
+              >> "$bundle_dir/status-only.new-runs"
+          fi
+        done < <(jq -r '.statusCheckRollup[]? | .detailsUrl // empty' \
+          "$bundle_dir/status-check-status-only-confirm.json" \
+          2>/dev/null | grep -oE '/actions/runs/[0-9]+' \
+          | grep -oE '[0-9]+$' | sort -un)
+        if [ -s "$bundle_dir/status-only.new-runs" ]; then
+          cat "$bundle_dir/status-only.new-runs" \
+            >> "$bundle_dir/candidate-runs.txt"
+          status_only_stop=new-runs
+        else
+          status_only_stop=terminal
+        fi
+        break
+      fi
+    fi
+  fi
+  now=$(now_epoch)
+  sleep_for=$(( status_only_deadline - now ))
+  if [ "$sleep_for" -gt "$status_checkpoint_seconds" ]; then
+    sleep_for=$status_checkpoint_seconds
+  fi
+  if [ "$sleep_for" -gt 0 ]; then scrutineer_sleep "$sleep_for"; fi
+done
+if [ "$status_only_stop" = deadline ] \
+  && [ "$status_only_deadline" -lt "$deadline_epoch" ]; then
+  status_only_stop=bounded-call
+fi
+printf '%s\n' "$status_only_stop" > "$bundle_dir/status-only.stop"
+printf 'reads=%s elapsed=%s end=%s\n' "$status_only_reads" \
+  "$(( $(now_epoch) - status_only_start ))" "$(now_epoch)" \
+  > "$bundle_dir/status-only.bound"
+printf 'status_only_stop=%s\n' "$status_only_stop"

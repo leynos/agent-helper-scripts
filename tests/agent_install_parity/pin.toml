@@ -4,4 +4,4 @@
 # Move the pin when the role's subagent provisioning changes.
 
 repository = "https://github.com/leynos/df12-ansible.git"
-commit = "1565c267d028e264a71ffd3bd0a1847e94fefef3"
+commit = "d8a8db7476570274443dd2b8f3ea8a6c76242d5f"

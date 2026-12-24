@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Run identity verification.
+#
+# A `pull_request` run reports the PR head as its `headSha` while GitHub builds
+# a synthetic merge of that head into the base, so it is recorded as
+# `pr-head-synthetic-merge`, not as a build of the head commit. With --pr the
+# run must expose the association for that PR and its base SHA; without it the
+# run is `base-unverified`, so a fork run with no run-bound base is not watched.
+# A rate limit or block recorded by the PR base read leaves the candidate
+# `base-unverified` and skips the run-bound base read.
+#
+# The variables the code reads are set by scrutineer_parse_options.
+# shellcheck disable=SC2154,SC2043
+set -euo pipefail
+
+scrutineer_script=${0##*/}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+for library in scrutineer-common scrutineer-rate-limit scrutineer-checks; do
+  if [ ! -r "$script_dir/$library" ]; then
+    printf '%s: missing library %s; install it with install-sub-agents\n' \
+      "$scrutineer_script" "$script_dir/$library" >&2
+    exit 3
+  fi
+done
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-checks"
+
+usage() {
+  cat <<'USAGE'
+Usage: scrutineer-verify-run [options]
+
+Verify one candidate run's identity before it is watched or read.
+
+Required:
+  --repo [HOST/]OWNER/REPO     repository
+  --run-id ID                  Actions run ID
+  --expected-sha SHA           commit the assignment names
+  --state-dir DIR              assignment bundle root holding the shared status-check.* state
+Exactly one of:
+  --attempt-root DIR           assignment bundle root; the evidence is filed
+                               under DIR/run-ID-attempt-N once N is known
+  --bundle-dir DIR             existing evidence directory to write into
+Optional:
+  --pr NUMBER                  pull request number
+  --expected-base SHA          PR base commit the assignment names
+  --reconcile-timeout SECONDS  bound on each read (default 30)
+  --help                       show this help
+
+Writes:
+  BUNDLE/candidate.json
+  BUNDLE/candidate.stderr
+  BUNDLE/candidate-identity.txt
+  BUNDLE/verification.incomplete
+  BUNDLE/verification.deferred
+  BUNDLE/verification-base.stderr
+  BUNDLE/run-base.stderr
+  BUNDLE/attempt.superseded
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  With --attempt-root, BUNDLE is the directory printed as bundle_dir.
+  verification.incomplete: the run or its base cannot be read.
+  attempt.superseded: a moved base. STATE files: on a rate limit.
+
+Removes:
+  STATE/status-check.recovery-due
+
+Prints:
+  candidate_state=verified, pr-head-synthetic-merge, sha-mismatch,
+  base-mismatch, base-unverified, run-unread or deferred; run-unread means
+  the run could not be read, or the reply lacks its commit, event or attempt,
+  which is incomplete evidence, not a rejection.
+  With --attempt-root, also attempt= and bundle_dir=, the directory for the
+  later steps: DIR/run-ID-attempt-N (suffixed .2 and up if it already exists),
+  or DIR/run-ID-verify-* with an empty attempt= when the run was not read
+
+Exit status:
+  0    the step ran and recorded its outcome; read stdout and the files
+  2    usage error; nothing was requested
+  3    a library or required command is missing
+  129, 130, 143  stopped by HUP, INT or TERM; children are stopped and joined
+  other          the script failed; report infrastructure-error
+USAGE
+}
+
+scrutineer_parse_options "repo run-id expected-sha bundle-dir attempt-root state-dir pr expected-base reconcile-timeout" "$@"
+scrutineer_require_options --repo "$repo" --run-id "$run_id" \
+  --expected-sha "$expected_sha" --state-dir "$status_state_dir"
+if [ -z "$attempt_root" ] && [ -z "$bundle_dir" ]; then
+  scrutineer_usage_error "--bundle-dir is required, or --attempt-root"
+fi
+if [ -n "$attempt_root" ] && [ -n "$bundle_dir" ]; then
+  scrutineer_usage_error "give --bundle-dir or --attempt-root, not both"
+fi
+if [ -n "$pr_number" ]; then
+  scrutineer_require_options --expected-base "$expected_base"
+fi
+scrutineer_require_commands gh jq timeout cat date grep head mkdir mktemp mv \
+  rm rmdir sed
+scrutineer_trap_children
+
+# The attempt number is known only after the read, so write beside the other
+# runs first and file the evidence under the attempt afterwards.
+if [ -n "$attempt_root" ]; then
+  bundle_dir=$(mktemp -d "$attempt_root/run-$run_id-verify-XXXXXX")
+fi
+
+status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+apply_rate_limit_recovery 5 || report_rate_limit_recovery $?
+candidate_state=deferred
+observed_attempt=""
+if status_gate_active; then
+  printf 'verification deferred: backoff or block\n' \
+    > "$bundle_dir/verification.deferred"
+else
+  verify_status=0
+  scrutineer_bounded "${reconcile_timeout_seconds:-30}" \
+    gh run view "$run_id" --repo "$repo" \
+    --json databaseId,workflowName,event,headSha,status,conclusion,attempt,url \
+    > "$bundle_dir/candidate.json" 2> "$bundle_dir/candidate.stderr" \
+    || verify_status=$?
+  if [ "$verify_status" -ne 0 ] \
+    && rate_limit_reported \
+      "$bundle_dir/candidate.stderr"; then
+    probe_and_record_rate_limit "$bundle_dir/candidate.stderr"
+  fi
+  observed_sha=$(jq -r '.headSha // ""' \
+    "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
+  observed_event=$(jq -r '.event // ""' \
+    "$bundle_dir/candidate.json" 2>/dev/null) || observed_event=""
+  observed_attempt=$(jq -r '.attempt
+      | if type == "number" and . >= 1 and . == floor then tostring
+        else empty end' \
+    "$bundle_dir/candidate.json" 2>/dev/null) || observed_attempt=""
+  candidate_state=$(candidate_identity "$verify_status" "$observed_sha" \
+    "$observed_event" "$observed_attempt" "$expected_sha")
+  if [ "$candidate_state" = run-unread ]; then
+    printf 'candidate read failed: exit=%s\n' "$verify_status" \
+      > "$bundle_dir/verification.incomplete"
+  fi
+  if { [ "$candidate_state" = verified ] \
+    || [ "$candidate_state" = pr-head-synthetic-merge ]; } \
+    && [ -n "${pr_number:-}" ]; then
+    base_status=0
+    base_json=$(timeout 10s gh pr view "$pr_number" --repo "$repo" \
+      --json baseRefOid 2> "$bundle_dir/verification-base.stderr") \
+      || base_status=$?
+    if [ "$base_status" -ne 0 ] \
+      && rate_limit_reported \
+        "$bundle_dir/verification-base.stderr"; then
+      probe_and_record_rate_limit "$bundle_dir/verification-base.stderr" graphql
+    fi
+    base_oid=$(printf '%s' "$base_json" \
+      | jq -r '.baseRefOid // ""' 2>/dev/null) || base_oid=""
+    case $(compare_identity "$base_status" "$base_oid" "$expected_base") in
+      unread)
+        candidate_state=base-unverified
+        printf 'base read incomplete: exit=%s\n' "$base_status" \
+          > "$bundle_dir/verification.incomplete"
+        ;;
+      moved)
+        candidate_state=base-mismatch
+        record_superseded "base $base_oid, expected $expected_base"
+        ;;
+    esac
+  fi
+  run_base_deferred=0
+  if [ -n "${pr_number:-}" ] && status_gate_active \
+    && { [ "$candidate_state" = verified ] \
+      || [ "$candidate_state" = pr-head-synthetic-merge ]; }; then
+    run_base_deferred=1
+    candidate_state=base-unverified
+    printf 'run base read deferred: backoff or block\n' \
+      > "$bundle_dir/verification.incomplete"
+  fi
+  if [ -n "${pr_number:-}" ] && [ "$run_base_deferred" -eq 0 ] \
+    && { [ "$candidate_state" = verified ] \
+      || [ "$candidate_state" = pr-head-synthetic-merge ]; }; then
+    scrutineer_resolve_repository "$repo"
+    run_base_status=0
+    run_base_json=$(timeout 10s gh api \
+      "repos/$repo_path/actions/runs/$run_id" \
+      --hostname "$repo_host" \
+      2> "$bundle_dir/run-base.stderr") || run_base_status=$?
+    run_base=$(printf '%s' "$run_base_json" \
+      | jq -r --arg pr "$pr_number" '
+          .pull_requests[]?
+          | select((.number | tostring) == $pr)
+          | .base.sha // empty
+        ' 2>/dev/null | head -n 1) || run_base=""
+    if [ "$run_base_status" -ne 0 ] \
+      && rate_limit_reported \
+        "$bundle_dir/run-base.stderr"; then
+      probe_and_record_rate_limit "$bundle_dir/run-base.stderr"
+    fi
+    case $(compare_identity "$run_base_status" "$run_base" "$expected_base") in
+      unread)
+        candidate_state=base-unverified
+        if [ "$run_base_status" -ne 0 ]; then
+          printf 'run base read failed: exit=%s\n' "$run_base_status"
+        else
+          printf 'no run-bound base for the assigned PR; rejecting\n'
+        fi > "$bundle_dir/verification.incomplete"
+        ;;
+      moved)
+        candidate_state=base-mismatch
+        record_superseded "run base $run_base, expected $expected_base"
+        ;;
+    esac
+  fi
+  printf 'state=%s event=%s observed=%s expected=%s\n' \
+    "$candidate_state" "$observed_event" "$observed_sha" \
+    "$expected_sha" > "$bundle_dir/candidate-identity.txt"
+fi
+
+# An unread run has no attempt to file its evidence under.
+case $candidate_state in
+  deferred | run-unread) observed_attempt="" ;;
+esac
+if [ -n "$attempt_root" ] && [ -n "$observed_attempt" ]; then
+  # `mkdir` claims the name, so an earlier or concurrent observation is never
+  # written over.
+  wanted="$attempt_root/run-$run_id-attempt-$observed_attempt"
+  claimed=$wanted
+  copy=1
+  until mkdir "$claimed" 2>/dev/null; do
+    if [ ! -e "$claimed" ]; then
+      printf '%s: cannot create %s\n' "$scrutineer_script" "$claimed" >&2
+      exit 1
+    fi
+    copy=$(( copy + 1 ))
+    claimed="$wanted.$copy"
+  done
+  mv "$bundle_dir"/* "$claimed"/
+  rmdir "$bundle_dir"
+  bundle_dir=$claimed
+fi
+printf 'candidate_state=%s\n' "$candidate_state"
+if [ -n "$attempt_root" ]; then
+  printf 'attempt=%s\nbundle_dir=%s\n' "$observed_attempt" "$bundle_dir"
+fi

@@ -28,6 +28,7 @@ from .providers import agy, claude, codex, droid
 
 __all__ = [
     "AGENTS_KEY",
+    "RESERVED_SCRIPT_NAMES",
     "SCRIPTS_KEY",
     "Agent",
     "Manifest",
@@ -43,6 +44,24 @@ SCRIPTS_KEY = "agent_tools_subagent_scripts"
 
 _SCRIPT_NAME = re.compile(r"[a-z][a-z0-9-]*")
 _STATES = ("present", "absent")
+#: Executables that the playbook puts in ``~/.local/bin`` or runs by path. A
+#: script may neither replace one nor, when retired, remove it. The parity gate
+#: compares this with the role's own lists.
+RESERVED_SCRIPT_NAMES = frozenset(
+    {
+        "claude",
+        "codegraph-mcp",
+        "codex",
+        "droid",
+        "get-pr",
+        "get-project",
+        "markdownlint",
+        "mcp-context-pack",
+        "mdformat-all",
+        "notdeadyet",
+        "playwright-mcp-podman",
+    }
+)
 # Ansible's ``bool`` filter treats these as true and everything else as false.
 _TRUE_WORDS = frozenset({"y", "yes", "on", "1", "true", "t", "1.0"})
 
@@ -99,6 +118,10 @@ def _parse_script(raw: object, index: int) -> Script:
     require(
         _SCRIPT_NAME.fullmatch(name),
         f"{subject}.name must match ^[a-z][a-z0-9-]*$, got {name!r}",
+    )
+    require(
+        name not in RESERVED_SCRIPT_NAMES,
+        f"script name {name!r} is reserved for an executable of the playbook",
     )
     kind = entry.get("kind", "executable")
     require(

@@ -908,12 +908,16 @@ recorded drift form now carries one canonical replacement for every consumer.
     after whitespace normalization, every shipped description is a complete
     sentence no longer than 120 characters. Keep detailed routing cases and
     procedures in the loaded skill body rather than extending the description.
+- `make agent-script-lint`
+  - Runs `shellcheck` over every file under `agents/scripts`, and fails when
+    there is none or `shellcheck` is not installed; wired into `make lint`.
 - `make shell-syntax-check`
   - Runs `bash -n` over every shell script listed in `SHELL_SCRIPTS` to catch
     syntax errors without executing any code. `SHELL_SCRIPTS` includes the
     root helpers, `bin/*.sh`, and shipped skill helpers matching
     `skills/*/scripts/*.sh`, such as the `pr-babysitting` comment helper that
-    `tests/test_pr_babysitting_comment_identity.py` exercises.
+    `tests/test_pr_babysitting_comment_identity.py` exercises. It also runs
+    `bash -n` over every file under `agents/scripts`, listed in `AGENT_SCRIPTS`.
 - `make check-home-phase-boundary`
   - Rejects APT, `sudo`, and linker mutation patterns in home-phase scripts.
   - Scans non-comment lines only.
@@ -1427,8 +1431,12 @@ the binary is replaced.
 `make parity-check`, part of `make ci`, compares the installer with the
 playbook. Run `make df12-ansible` once to fetch the commit in
 `tests/agent_install_parity/pin.toml` into `~/.cache/df12-ansible`
-(`DF12_ANSIBLE_HOME` relocates it). The gate then runs the role's provisioning
-tasks with its real modules and compares every file byte for byte. It never
+(`DF12_ANSIBLE_HOME` relocates it). The command is
+`scripts/df12_ansible_cli.py`, and `scripts/df12_ansible_checkout.py` fetches
+and checks the checkout for it and for the gate. The gate then runs the role's
+provisioning tasks with its real modules and compares every file byte for byte,
+including each script's mode and retirement. `RESERVED_SCRIPT_NAMES` in
+`scripts/agent_install/manifest.py` must match the role's lists. It never
 fetches, and fails when the checkout is absent or modified. It runs outside the
 project environment, on the Python and ansible-core versions that the
 `Makefile` pins.
@@ -1479,8 +1487,8 @@ Three test suites consume the helper:
 
 The Scrutineer procedure tests additionally require `bash`, `timeout`, `jq`,
 `tee`, and `mkfifo`, the tools named by `MISSING_PREREQUISITES` in
-`tests/scrutineer_actions_support.py`; the affected modules skip at collection
-when one is missing. The behavioural modules are
+`tests/scrutineer_harness.py`; the affected modules skip at collection when one
+is missing. The behavioural modules are
 `tests/test_scrutineer_stream_observer.py`,
 `tests/test_scrutineer_fallback_status.py`,
 `tests/test_scrutineer_actions_procedures.py`, and
@@ -1490,12 +1498,33 @@ when one is missing. The behavioural modules are
 `skipif` mark, when `jq` or `timeout` is missing. It uses a stub `vk`, `gh` and
 `date`, so it needs no `vk` install, GitHub App or network.
 
-### Test helper: `tests/scrutineer_actions_support.py`
+`tests/test_scrutineer_writes.py` runs every entry script and compares the
+files it creates or changes with the paths its usage lists under `Writes:`, and
+the files it removes with those under `Removes:`. A script that writes or
+removes another file must list it and gain a situation there.
+`tests/test_scrutineer_review_threads_properties.py` draws page chains for the
+review-thread collector.
 
-This module provides the strict `gh` double used by the Scrutineer procedure
-tests. It validates the repository, PR number, run ID, attempt, and commit
-before returning canned output, records every invocation, and appends a
-violation rather than silently answering a misaddressed call.
+### Scrutineer test helpers
+
+Six modules under `tests/` support the Scrutineer procedure tests, one per
+concern:
+
+- `scrutineer_gh_fixtures.py`: canned `gh` output, `Assignment` and the option
+  groups.
+- `scrutineer_gh_double.py`: the strict `gh` double. It validates the
+  repository, PR number, run ID, attempt, and commit before returning canned
+  output, records every invocation, and appends a violation rather than
+  silently answering a misaddressed call.
+- `scrutineer_script_steps.py`: the lines that run the shipped scripts.
+- `scrutineer_command_scan.py`: the commands each script can run, compared
+  with the ones it checks for. Add a command to `scrutineer_require_commands`
+  when a script or a library function it reaches starts to use one.
+- `scrutineer_harness.py`: prerequisites, the isolated child environment, the
+  guard against a real `gh`, `preamble()` and `run_script()`.
+- `scrutineer_diagnostics.py`: `outcome()`, the message for an assertion on a
+  script's result. It reports the exit status, both output streams and the
+  files left in the test's directory.
 
 - `Assignment` names the expected candidate. `base_oid` is the commit ID
   compared with the live base, distinct from the `base_ref` branch name.
@@ -1507,8 +1536,10 @@ violation rather than silently answering a misaddressed call.
 - `GhDouble(assignment, options, *, bundle_dir)` answers `gh`. Its
   `invocations` property returns recorded argument lists, and
   `call_times(*prefix)` returns wall-clock start times for matching calls.
-- `shared_rate_limit_snippet()` and `snippet_containing(name)` extract the
-  published Bash blocks verbatim; `preamble()` binds the documented inputs.
+- `script_step(name)` returns the line that runs one script under
+  `agents/scripts` with the options bound from shell variables, and
+  `shared_libraries()` loads the three libraries so a test can call their
+  functions.
 
 `tests/fixtures/scrutineer_stream_fake_gh.sh` is the streaming fake used by
 `tests/test_scrutineer_stream_observer.py` and the property tests. It records
@@ -1531,6 +1562,65 @@ is declared as `tomlkit>=0.13,<1` in three places, which change together: the
 `PARITY_PYTEST` in the `Makefile`, for `make parity-check`; and the inline
 metadata of `scripts/install_sub_agents_cli.py`, through which `uv` provides it
 when `install-sub-agents` runs.
+
+### Scrutineer scripts
+
+The `scrutineer` instructions say when to run each script and how to report its
+result. The procedures are Bash scripts under `agents/scripts`, declared under
+`agent_tools_subagent_scripts` in `agents/subagents.yml` and installed to
+`~/.local/bin`: `executable` files with mode `0755`, `library` files with mode
+`0644`. A renamed or retired script stays in the list with `state: absent`.
+
+| Script                           | Kind       | Procedure                                   |
+| -------------------------------- | ---------- | ------------------------------------------- |
+| `scrutineer-common`              | library    | Options, repository names, child cleanup    |
+| `scrutineer-rate-limit`          | library    | Clock and shared rate-limit state           |
+| `scrutineer-checks`              | library    | Provider rollup, expected checks, decisions |
+| `scrutineer-stream-wait`         | executable | Event Streams wait                          |
+| `scrutineer-status-wait`         | executable | Status-only wait                            |
+| `scrutineer-resolve-pr-runs`     | executable | Runs behind a PR's checks                   |
+| `scrutineer-resolve-commit-runs` | executable | Runs of one commit                          |
+| `scrutineer-verify-run`          | executable | Run identity verification                   |
+| `scrutineer-watch-run`           | executable | Bounded `gh run watch`                      |
+| `scrutineer-snapshot-attempt`    | executable | Final attempt snapshot                      |
+| `scrutineer-recheck-attempt`     | executable | Latest-attempt recheck                      |
+| `scrutineer-failed-log`          | executable | Failed-step log capture                     |
+| `scrutineer-review-threads`      | executable | GraphQL review threads                      |
+| `scrutineer-vk-watch`            | executable | Pull-request CI wait through `vk`           |
+
+Rules for changing them:
+
+- A new `gh` call that can hang runs through `scrutineer_bounded`, which keeps
+  the script able to act on a signal. Most reads in the bodies moved from the
+  embedded shell are still foreground `timeout` calls, so a signal waits for at
+  most that bound. A timeout or a failed read is incomplete evidence, never a
+  verdict or an empty result.
+- `scrutineer-verify-run --attempt-root` creates the per-attempt evidence
+  directory, because the attempt number is not known before its read.
+
+- A script finds its libraries beside itself through `BASH_SOURCE`, so it runs
+  from the checkout and from `~/.local/bin` alike.
+- Each script names every library it sources in its `for library in` line, so
+  a missing one exits `3`.
+- `scrutineer-snapshot-attempt` prints `snapshot=current`, `incomplete` or
+  `deferred`; only `current` says `run.json` is this read.
+- Identity decisions (`candidate_identity`, `compare_identity`) are pure
+  functions in `scrutineer-checks`; scripts do the reading and writing.
+- Inputs are options only. `scrutineer_parse_options` clears every input
+  variable first, so nothing leaks in from the caller's environment.
+- Each process is separate. State passes between steps through files in the
+  evidence bundle: `scrutineer-watch-run` records `call.deadline` in its
+  `watch-call-*` directory, and the snapshot, recheck and failed-log steps read
+  it through `watch-latest`.
+- Exit `0` means the step recorded its outcome, not that CI passed. `2` is a
+  usage error and `3` a missing library or command. `scrutineer-review-threads`
+  adds `4` (rate limited) and `5` (incomplete).
+- A child started with `&` is tracked with `scrutineer_track`, so the exit and
+  signal traps stop and join it. Bash defers a trap until a foreground command
+  ends, so long sleeps use `scrutineer_sleep` and every other foreground read
+  stays bounded.
+- `make lint` runs `agent-script-lint`, which needs `shellcheck` and checks
+  every file under `agents/scripts`.
 
 ### Scrutineer operating contract
 
@@ -1647,9 +1737,9 @@ in
 the scrutineer definition, the `pr-babysitting` skill and the
 `comenq-coderabbit` skill refer to it, and `tests/test_vk_watch_ci_wait.py`
 pins that division. `vk watch` pins the head (`--expect-head`) but not the
-base, so after a pass the published block reads the live head and base once with
-`gh pr view` and reports `superseded` if either differs from the assignment,
-as the Event Streams path does; an unreadable identity reports
+base, so after a pass the `scrutineer-vk-watch` script reads the live head and
+base once with `gh pr view` and reports `superseded` if either differs from the
+assignment, as the Event Streams path does; an unreadable identity reports
 `pass-incomplete`. Exit 0 is a verdict unless `evidence_complete` is false or,
 when present, `requirements_complete` is false (it appears only with
 `--required`). On exit 5 with `no_required_checks`, the watch is rerun once
@@ -1687,7 +1777,7 @@ duplicate names from different providers are kept distinct. The reader follows
 `pageInfo.endCursor` through at most ten pages and accepts a complete result
 within that bound. An absent connection, a missing or non-advancing cursor, an
 exceeded bound, or a failed page is incomplete evidence for that checkpoint,
-not a missing check. The shared block defines `fetch_provider_rollup_to`,
+not a missing check. The scripts define `fetch_provider_rollup_to`,
 `fetch_live_candidate`, `gather_reconcile_evidence`, and `confirm_read` as
 command steps; `expected_entry_present`, `provider_entry_present`, and
 `live_candidate_matches` as pure predicates; and `decide_checkpoint` and
@@ -1695,8 +1785,8 @@ command steps; `expected_entry_present`, `provider_entry_present`, and
 `now_epoch`, which reads `SCRUTINEER_NOW` when a test pins the clock and
 otherwise calls `date +%s`, and `status_gate_active`, which both procedures use
 instead of repeating the backoff and block file checks. `record_rate_limit` and
-its bounded recovery step are the only writers of `status-check.backoff` and
-`status-check.blocked`; the other snippets record only scheduling and evidence
+`apply_rate_limit_recovery` are the only writers of `status-check.backoff` and
+`status-check.blocked`; the other steps record only scheduling and evidence
 files such as `status-check.due`, `status.refresh`, `run-list.failed`, and
 `verification.incomplete`. A failed PR read is `observation-error`; an
 incomplete provider page holds the checkpoint open rather than becoming a
@@ -1830,8 +1920,10 @@ for one run still gates the next. The bundle also holds `run.json` and a
 `watch-call-*` directory per bounded watch call; each call writes
 `watch.bound`, and `watch-latest` points at the newest. `watch.log` and a new
 `run.json` snapshot are conditional: a call deferred by assignment-wide backoff
-starts no watcher and takes no snapshot, and a failed latest snapshot writes
-`run.snapshot.failed` so failure-log capture reads no stale status. A
+starts no watcher and takes no snapshot. Each snapshot step writes
+`snapshot.state` (`pending` before it reads, then `current`, `incomplete` or
+`deferred`), and failure-log capture uses `run.json` only when it says
+`current`, so no earlier, deferred or interrupted read supplies a status. A
 status-only wait writes `status-only.stop` with its outcome and
 `status-only.bound` with its read count, elapsed time, and end timestamp. Each
 refreshed commit-status view is retained as
@@ -1855,21 +1947,28 @@ on watcher success with `&&`, and retrieval exit codes are recorded separately
 from the observed Actions conclusion. Logs stay private, and secrets are
 redacted from any excerpts.
 
-`agents/subagents.yml` is the single authoritative copy of these procedures.
+The scripts under `agents/scripts` are the single authoritative copy of these
+procedures; see [Scrutineer scripts](#scrutineer-scripts).
 `tests/test_scrutineer_actions_discovery.py` and
-`tests/test_scrutineer_actions_procedures.py` extract the `bash` snippets from
-the manifest's `instructions` body and execute them against a `gh` double that
-validates repository, run ID, attempt, commit SHA, and required flags, so the
-tests cannot drift from the published Actions contract. The stream and fallback
-suites execute the published snippets directly:
-`tests/test_scrutineer_stream_observer.py` runs the observer loop against a
+`tests/test_scrutineer_actions_procedures.py` run them against a `gh` double
+that validates repository, run ID, attempt, commit SHA, and required flags. The
+stream and fallback suites run them too:
+`tests/test_scrutineer_stream_observer.py` runs the observer against a
 streaming fake `gh`, covering reconciliation before listener exit, the
 resubscription notice, a status-only wake-up, and a transport error.
-`tests/test_vk_watch_procedure.py` does the same for the `vk watch` block: it
-extracts the one `bash` block from `operations.md`, runs it under `bash -e`
-against a stub `vk`, `gh` and `date`, and covers every exit code, the rerun,
-the deadline arithmetic, the evidence numbering and the live head and base
-check. `tests/test_subagent_definitions.py` pins the Scrutineer models and
+`tests/test_scrutineer_scripts.py` covers option handling, exit statuses,
+installed copies, signal handling, review-thread paging, and the agreement
+between the manifest, the instructions and the shipped files.
+`tests/test_scrutineer_step_guards.py` drives each step into its guards
+(back-off, time bounds, rate limits and moved pull requests), and
+`tests/test_scrutineer_library.py` covers option parsing and child bookkeeping
+in `scrutineer-common`, and `tests/test_scrutineer_rate_limit_properties.py`
+states the rate-limit and checkpoint rules as properties.
+`tests/test_scrutineer_terminal_guards.py` holds both waits back from a wrong
+success. `tests/test_vk_watch_procedure.py` runs `scrutineer-vk-watch` against
+a stub `vk`, `gh` and `date`, and covers every exit code, the rerun, the
+deadline arithmetic, the evidence numbering and the live head and base check.
+`tests/test_subagent_definitions.py` pins the Scrutineer models and
 load-bearing instruction requirements, including foreground-only monitoring and
 the PR review workflow; update those contract assertions when the authoritative
 manifest changes.

@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Failed-step log capture, gated on the run's own outcome.
+#
+# The gate reads run.json from scrutineer-snapshot-attempt rather than making a
+# second call, and does not depend on how the watcher or listener exited. The
+# log is retrieved only when status is `completed` and conclusion is not
+# `success`.
+#
+# The variables the code reads are set by scrutineer_parse_options.
+# shellcheck disable=SC2154,SC2043
+set -euo pipefail
+
+scrutineer_script=${0##*/}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+for library in scrutineer-common scrutineer-rate-limit; do
+  if [ ! -r "$script_dir/$library" ]; then
+    printf '%s: missing library %s; install it with install-sub-agents\n' \
+      "$scrutineer_script" "$script_dir/$library" >&2
+    exit 3
+  fi
+done
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
+
+usage() {
+  cat <<'USAGE'
+Usage: scrutineer-failed-log [options]
+
+Capture the failed-step log of a completed, non-successful attempt.
+
+Required:
+  --repo [HOST/]OWNER/REPO     repository
+  --run-id ID                  Actions run ID
+  --attempt NUMBER             run attempt the evidence is for
+  --bundle-dir DIR             existing evidence directory to write into
+  --state-dir DIR              assignment bundle root holding the shared status-check.* state
+Optional:
+  --call-deadline EPOCH        bound of this call (default: recorded in the watch call)
+  --watch-call DIR             watch-call-* directory (default: named by BUNDLE/watch-latest)
+  --log-timeout SECONDS        bound on the log download (default 300), cut to
+                               the time left to the call deadline, if any;
+                               nothing is requested once it has passed
+  --help                       show this help
+
+Writes:
+  BUNDLE/failed.log
+  BUNDLE/failed-log.stderr
+  BUNDLE/failed-log.omitted
+  BUNDLE/failed-log.deferred
+  BUNDLE/failed-log.incomplete
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  STATE/status-check.recovery-due
+  failed-log.omitted: successful, pending or unsnapshotted run.
+  failed-log.incomplete: the log is missing or partial. STATE files: on a rate
+  limit.
+
+Removes:
+  BUNDLE/failed-log.incomplete
+  STATE/status-check.deferred
+
+Prints:
+  a logs_status= line
+
+Exit status:
+  0    the step ran and recorded its outcome; read stdout and the files
+  2    usage error; nothing was requested
+  3    a library or required command is missing
+  129, 130, 143  stopped by HUP, INT or TERM; children are stopped and joined
+  other          the script failed; report infrastructure-error
+USAGE
+}
+
+scrutineer_parse_options "repo run-id attempt bundle-dir state-dir call-deadline watch-call log-timeout" "$@"
+scrutineer_require_options --repo "$repo" --run-id "$run_id" \
+  --attempt "$attempt" --bundle-dir "$bundle_dir" \
+  --state-dir "$status_state_dir"
+scrutineer_require_commands gh jq timeout cat date grep head rm sed
+scrutineer_trap_children
+scrutineer_load_watch_call
+logs_status=0
+rm -f "$bundle_dir/failed-log.incomplete"
+deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
+clear_expired_deferral
+run_status=$(jq -r '.status // "unknown"' "$bundle_dir/run.json" \
+  2>/dev/null) || run_status=unknown
+run_conclusion=$(jq -r '.conclusion // "unknown"' \
+  "$bundle_dir/run.json" 2>/dev/null) || run_conclusion=unknown
+live_deferred=0
+if status_gate_active; then
+  live_deferred=1
+fi
+# run.json counts only when the latest snapshot step said it is current.
+snapshot_current=1
+if [ "$(cat "$bundle_dir/snapshot.state" 2>/dev/null)" != current ]; then
+  snapshot_current=0
+  printf 'no current snapshot; failed-step log omitted\n' \
+    > "$bundle_dir/failed-log.omitted"
+fi
+if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
+  {
+    printf 'failure-log retrieval deferred: '
+    cat "$deferred_file" 2>/dev/null || true
+  } > "$bundle_dir/failed-log.deferred"
+elif [ "$snapshot_current" -eq 0 ]; then
+  :
+elif [ "$run_status" = "completed" ] \
+  && [ "$run_conclusion" != "success" ]; then
+  log_seconds=${log_timeout_seconds:-300}
+  time_left=""
+  if [ -n "$call_deadline" ]; then
+    time_left=$(( call_deadline - $(now_epoch) ))
+    if [ "$time_left" -lt "$log_seconds" ]; then log_seconds=$time_left; fi
+  fi
+  if [ -n "$time_left" ] && [ "$time_left" -le 0 ]; then
+    logs_status=124
+    printf 'failed-step log incomplete: the call deadline has passed\n' \
+      > "$bundle_dir/failed-log.incomplete"
+  else
+    scrutineer_bounded "$log_seconds" \
+      gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
+      --log-failed > "$bundle_dir/failed.log" \
+      2> "$bundle_dir/failed-log.stderr" || logs_status=$?
+    if [ "$logs_status" -ne 0 ] \
+      && rate_limit_reported \
+        "$bundle_dir/failed-log.stderr"; then
+      probe_and_record_rate_limit "$bundle_dir/failed-log.stderr"
+    fi
+    if [ "$logs_status" -ne 0 ]; then
+      printf 'failed-step log incomplete: exit=%s\n' "$logs_status" \
+        > "$bundle_dir/failed-log.incomplete"
+    fi
+  fi
+else
+  printf 'no failed-step log: status=%s conclusion=%s\n' \
+    "$run_status" "$run_conclusion" \
+    > "$bundle_dir/failed-log.omitted"
+fi
+printf 'logs_status=%s\n' "$logs_status"
