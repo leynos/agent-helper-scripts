@@ -18,11 +18,17 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scratch_skill_support import (
+    LAYOUT_PATH,
+    REPO_ROOT,
+    SKILL_PATH,
+    SKILL_ROOT,
+    make_linked_worktree,
+    root_assignment,
+    shell_commands,
+)
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-SKILL_ROOT = REPO_ROOT / "skills" / "scratch"
-SKILL_PATH = SKILL_ROOT / "SKILL.md"
-LAYOUT_PATH = SKILL_ROOT / "references" / "layout.md"
+
 INTERFACE_PATH = SKILL_ROOT / "agents" / "openai.yaml"
 USERS_GUIDE_PATH = REPO_ROOT / "docs" / "users-guide.md"
 MIGRATION_GUIDE_PATH = REPO_ROOT / "docs" / "v0-3-0-migration-guide.md"
@@ -219,6 +225,37 @@ def test_recovery_manifest_requires_provenance() -> None:
         _assert_complete_manifest(manifest, "recovery")
 
 
+@pytest.mark.parametrize("verification", [None, "", " "])
+def test_recovery_manifest_requires_a_verification(verification: str | None) -> None:
+    """A missing, empty or blank ``verification`` violates the contract."""
+    manifest = _manifest_example()
+    provenance = manifest["provenance"]
+    if verification is None:
+        del provenance["verification"]
+    else:
+        provenance["verification"] = verification
+
+    with pytest.raises(AssertionError, match="recovery provenance.verification"):
+        _assert_complete_manifest(manifest, "recovery")
+
+
+def test_recovery_manifest_rejects_an_undocumented_provenance_key() -> None:
+    """The published manifest uses only the documented provenance fields."""
+    manifest = _manifest_example()
+    manifest["provenance"]["unexpected"] = "x"
+
+    with pytest.raises(AssertionError, match="documented structured fields"):
+        _assert_complete_manifest(manifest, "recovery")
+
+
+def test_recovery_manifest_needs_only_a_verification() -> None:
+    """``source_ref``, ``source_commit`` and ``capture`` are optional."""
+    manifest = _manifest_example()
+    manifest["provenance"] = {"verification": "bundle lists the source commit"}
+
+    _assert_complete_manifest(manifest, "recovery")
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -305,16 +342,9 @@ def test_guides_keep_the_sidecar_migration_and_cleanup_contract_visible() -> Non
         assert required in developers_guide, f"developers' guide must retain {required!r}"
 
 
-def _shell_commands() -> list[str]:
-    """Return the skill's shell lines with their continuations joined."""
-    _, skill = _frontmatter_and_body()
-    blocks = re.findall(r"```shell\n(.*?)```", skill, re.DOTALL)
-    return "".join(blocks).replace("\\\n", " ").splitlines()
-
-
 def test_every_shown_command_names_the_sidecar() -> None:
     """A linked worktree's default root is wrong, so examples pass ``--root``."""
-    commands = [line for line in _shell_commands() if line.startswith("git scratch ")]
+    commands = [line for line in shell_commands() if line.startswith("git scratch ")]
 
     assert {"create", "update", "audit"} <= {line.split()[2] for line in commands}
     for command in commands:
@@ -332,21 +362,24 @@ def test_every_shown_command_names_the_sidecar() -> None:
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
-def test_the_documented_root_is_the_main_checkouts_sidecar(tmp_path: Path) -> None:
-    """From a linked worktree the snippet finds the sidecar beside the main one."""
-    assignment = next(line for line in _shell_commands() if line.startswith("root="))
-    main = tmp_path / "Example"
-    linked = tmp_path / "Example.worktrees" / "topic"
-    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    for command in (
-        ["init", "-q", str(main)],
-        ["-C", str(main), *identity, "commit", "-q", "--allow-empty", "-m", "seed"],
-        ["-C", str(main), "worktree", "add", "-q", str(linked)],
-    ):
-        subprocess.run(["git", *command], check=True)
+@pytest.mark.parametrize(
+    ("name", "bare"),
+    [("Example", False), ("My Example", False), ("Example.git", True)],
+)
+def test_the_documented_root_follows_the_first_worktree_entry(
+    tmp_path: Path, name: str, bare: bool
+) -> None:
+    """The snippet names a sidecar beside the first entry Git lists.
+
+    For a bare repository that entry is not a checkout and the sidecar keeps its
+    ``.git`` suffix, which is why the text says to check the name.
+    """
+    main = tmp_path / "My Projects" / name
+    linked = tmp_path / "My Projects" / f"{name}.worktrees" / "topic"
+    make_linked_worktree(main, linked, bare=bare)
 
     found = subprocess.run(
-        ["bash", "-c", f'{assignment}\nprintf %s "$root"'],
+        ["bash", "-c", f'{root_assignment()}\nprintf %s "$root"'],
         cwd=linked,
         check=True,
         capture_output=True,
@@ -354,6 +387,8 @@ def test_the_documented_root_is_the_main_checkouts_sidecar(tmp_path: Path) -> No
     ).stdout
 
     assert found == f"{main}.scratch"
+    _, skill = _frontmatter_and_body()
+    assert "check the name if that entry is a bare repository" in _normalize(skill)
 
 
 def test_removal_by_hand_defers_to_the_unmount_procedure() -> None:

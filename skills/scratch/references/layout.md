@@ -112,10 +112,12 @@ without a category change reads only `scratch.toml`. If the command is missing,
 create the task directory and write the manifest above by hand, with
 `expires_at` 48 hours ahead unless there is a reason for another time. Edit the
 manifest by hand to renew it. An older command still creates and cleans tasks,
-but refuses to update one that holds links; edit that manifest by hand too.
-Without the command, promote a task by moving its directory and changing
-`retention`, and clean up by following the skill's review steps. Hand-made
-tasks follow the same review and authorization rules.
+but its update inspects the task even without a category change, so it refuses
+one that holds links, or one while a same-user process cannot be inspected and
+has no `--reviewed-pid`. Edit the manifest by hand where it refuses. Without
+the command, promote a task by moving its directory and changing `retention`,
+and clean up by following the skill's review steps. Hand-made tasks follow the
+same review and authorization rules.
 
 ## Retention and deletion decisions
 

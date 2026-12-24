@@ -82,7 +82,10 @@ The [scratch layout contract](../skills/scratch/references/layout.md) is
 authoritative for category placement, `scratch.toml` metadata, provenance,
 retention and cleanup decisions. `git scratch`, from git-donkey, writes that
 manifest; a change to its format or commands must be reflected in the contract
-and the skill.
+and the skill. `tests/test_scratch_skill_commands.py` runs the skill's
+documented commands and skips only where `git scratch` is not installed. CI
+installs git-donkey at a pinned commit and sets `REQUIRE_GIT_SCRATCH=1`, so a
+missing or outdated command fails there.
 
 The `pr-babysitting` review workflow uses the same sidecar for its delivery
 ledger and retained evidence: `active/pr-<number>-review/` holds coordination
