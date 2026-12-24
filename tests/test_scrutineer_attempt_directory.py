@@ -10,6 +10,7 @@ from __future__ import annotations
 import typing as typ
 
 import pytest
+from scrutineer_diagnostics import outcome
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
 from subagent_manifest import load_subagent_entry
@@ -46,8 +47,13 @@ def _script(
     return _run(
         SCRIPTS_DIR / name,
         [
-            "--repo", "octo/example", "--run-id", "7",
-            "--state-dir", str(state), *arguments,
+            "--repo",
+            "octo/example",
+            "--run-id",
+            "7",
+            "--state-dir",
+            str(state),
+            *arguments,
         ],
         _environment(tmp_path),
     )
@@ -61,10 +67,12 @@ def _verify(tmp_path: Path, body: str = _GH) -> dict[str, str]:
     completed = _script(
         tmp_path,
         "scrutineer-verify-run",
-        "--expected-sha", "head1",
-        "--attempt-root", str(root),
+        "--expected-sha",
+        "head1",
+        "--attempt-root",
+        str(root),
     )
-    assert completed.returncode == 0, completed.stderr
+    assert completed.returncode == 0, outcome(tmp_path, completed)
     return dict(line.split("=", 1) for line in completed.stdout.splitlines())
 
 
@@ -79,7 +87,11 @@ def test_a_run_is_followed_from_no_attempt_number_to_its_log(
         "candidate_state": "verified",
         "attempt": "3",
         "bundle_dir": str(bundle),
-    }, "the verified attempt must name its state, attempt and bundle directory"
+    }, outcome(
+        tmp_path,
+        None,
+        "the verified attempt must name its state, attempt and bundle directory",
+    )
     where = ("--bundle-dir", verified["bundle_dir"])
     attempt = ("--attempt", verified["attempt"])
     for name, extra in (
@@ -89,17 +101,28 @@ def test_a_run_is_followed_from_no_attempt_number_to_its_log(
         ("scrutineer-failed-log", attempt),
     ):
         completed = _script(tmp_path, name, *where, *extra)
-        assert completed.returncode == 0, (name, completed.stderr)
+        assert completed.returncode == 0, outcome(
+            tmp_path,
+            completed,
+            (name, completed.stderr),
+        )
 
     for evidence in (
-        "candidate.json", "candidate-identity.txt", "run.json", "failed.log"
+        "candidate.json",
+        "candidate-identity.txt",
+        "run.json",
+        "failed.log",
     ):
-        assert (bundle / evidence).is_file(), evidence
-    directories = [
-        p.name for p in (tmp_path / "assignment").iterdir() if p.is_dir()
-    ]
-    assert directories == ["run-7-attempt-3"], (
-        "the attempt must be filed under run-7-attempt-3 and nothing else"
+        assert (bundle / evidence).is_file(), outcome(
+            tmp_path,
+            completed,
+            evidence,
+        )
+    directories = [p.name for p in (tmp_path / "assignment").iterdir() if p.is_dir()]
+    assert directories == ["run-7-attempt-3"], outcome(
+        tmp_path,
+        completed,
+        "the attempt must be filed under run-7-attempt-3 and nothing else",
     )
 
 
@@ -113,11 +136,15 @@ def test_verifying_an_attempt_again_keeps_the_earlier_evidence(
 
     second = _verify(tmp_path)
 
-    assert second["bundle_dir"] == f"{first['bundle_dir']}.2", (
-        "a second verification must file its evidence in a bundle directory suffixed .2"
+    assert second["bundle_dir"] == f"{first['bundle_dir']}.2", outcome(
+        tmp_path,
+        None,
+        "a second verification must file its evidence in a bundle directory suffixed .2",
     )
-    assert marker.read_text() == "earlier\n", (
-        "a second verification must keep the earlier evidence unchanged"
+    assert marker.read_text() == "earlier\n", outcome(
+        tmp_path,
+        None,
+        "a second verification must keep the earlier evidence unchanged",
     )
 
 
@@ -127,17 +154,33 @@ def test_an_unread_run_keeps_its_evidence_without_an_attempt(
     """With no attempt number the evidence stays in the per-run directory."""
     verified = _verify(tmp_path, "echo 'HTTP 502' >&2; exit 1\n")
 
-    assert verified["candidate_state"] == "run-unread", (
-        "an unread run must be reported with candidate state run-unread"
+    assert verified["candidate_state"] == "run-unread", outcome(
+        tmp_path,
+        None,
+        "an unread run must be reported with candidate state run-unread",
     )
-    assert verified["attempt"] == "", "an unread run must have no attempt number"
-    assert "run-7-verify-" in verified["bundle_dir"], (
-        "an unread run must keep its evidence in a run-7-verify- directory"
+    assert verified["attempt"] == "", outcome(
+        tmp_path,
+        None,
+        "an unread run must have no attempt number",
+    )
+    assert "run-7-verify-" in verified["bundle_dir"], outcome(
+        tmp_path,
+        None,
+        "an unread run must keep its evidence in a run-7-verify- directory",
     )
     kept = sorted(p.name for p in (tmp_path / "assignment").iterdir())
-    assert len(kept) == 1, kept
+    assert len(kept) == 1, outcome(
+        tmp_path,
+        None,
+        kept,
+    )
     assert (tmp_path / "assignment" / kept[0] / "verification.incomplete").is_file(), (
-        "an unread run must keep verification.incomplete beside its evidence"
+        outcome(
+            tmp_path,
+            None,
+            "an unread run must keep verification.incomplete beside its evidence",
+        )
     )
 
 
@@ -154,10 +197,12 @@ def test_verification_takes_exactly_one_place_to_write(
         tmp_path, "scrutineer-verify-run", "--expected-sha", "head1", *arguments
     )
 
-    assert completed.returncode == 2, completed.stderr
-    assert "--attempt-root" in completed.stderr, (
+    assert completed.returncode == 2, outcome(tmp_path, completed)
+    assert "--attempt-root" in completed.stderr, outcome(
+        tmp_path,
+        completed,
         "--bundle-dir and --attempt-root are alternatives; the usage error must name "
-        f"--attempt-root: {completed.stderr}"
+        f"--attempt-root: {completed.stderr}",
     )
 
 

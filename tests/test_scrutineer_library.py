@@ -13,6 +13,7 @@ import subprocess
 import typing as typ
 
 import pytest
+from scrutineer_diagnostics import outcome
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
 from test_scrutineer_scripts import BASH, _bundle, _environment, _fake_gh
@@ -25,9 +26,8 @@ pytestmark = pytest.mark.skipif(
     reason=f"{', '.join(MISSING_PREREQUISITES)} are required for these tests",
 )
 
-def _library(
-    tmp_path: Path, script: str
-) -> subprocess.CompletedProcess[str]:
+
+def _library(tmp_path: Path, script: str) -> subprocess.CompletedProcess[str]:
     """Run ``script`` in a shell that has sourced the three libraries."""
     bundle = shlex.quote(str(_bundle(tmp_path)))
     sources = "".join(
@@ -58,19 +58,19 @@ def test_forgetting_a_child_keeps_the_others(tmp_path: Path) -> None:
         'scrutineer_forget 22\necho "${scrutineer_children[*]}"\n',
     )
 
-    assert completed.stdout == "11 33\n", completed.stderr
+    assert completed.stdout == "11 33\n", outcome(tmp_path, completed)
 
 
 def test_an_accepted_option_with_no_meaning_is_refused(tmp_path: Path) -> None:
     """A script cannot accept a name the parser does not set."""
-    completed = _library(
-        tmp_path, 'scrutineer_parse_options "nonsense" --nonsense 1\n'
-    )
+    completed = _library(tmp_path, 'scrutineer_parse_options "nonsense" --nonsense 1\n')
 
-    assert completed.returncode == 2, completed.stderr
-    assert "unknown option: --nonsense" in completed.stderr, (
+    assert completed.returncode == 2, outcome(tmp_path, completed)
+    assert "unknown option: --nonsense" in completed.stderr, outcome(
+        tmp_path,
+        completed,
         "an option the parser does not set must be refused as unknown: "
-        f"{completed.stderr}"
+        f"{completed.stderr}",
     )
 
 
@@ -84,7 +84,7 @@ def test_an_option_may_carry_its_value_after_an_equals_sign(
         'echo "$expected_checks_file"\n',
     )
 
-    assert completed.stdout == "a=b\n", completed.stderr
+    assert completed.stdout == "a=b\n", outcome(tmp_path, completed)
 
 
 #: One call of every function whose name asks a question.
@@ -124,9 +124,17 @@ def test_query_functions_leave_state_unchanged(tmp_path: Path, query: str) -> No
     observed = "".join(
         f"dc_{name}=''\n"
         for name in (
-            "reconcile", "live_head", "live_base", "expected_head",
-            "expected_base", "provider_result", "terminal", "confirm_result",
-            "confirm_head", "confirm_base", "confirm_terminal",
+            "reconcile",
+            "live_head",
+            "live_base",
+            "expected_head",
+            "expected_base",
+            "provider_result",
+            "terminal",
+            "confirm_result",
+            "confirm_head",
+            "confirm_base",
+            "confirm_terminal",
         )
     )
     completed = _library(
@@ -134,8 +142,12 @@ def test_query_functions_leave_state_unchanged(tmp_path: Path, query: str) -> No
     )
 
     after = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in bundle.iterdir()}
-    assert completed.returncode == 0, completed.stderr
-    assert after == before, f"{query} changed the bundle"
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert after == before, outcome(
+        tmp_path,
+        completed,
+        f"{query} changed the bundle",
+    )
 
 
 @pytest.mark.parametrize(("answer", "status"), [("exit 1", 1), ("echo '5 9'", 0)])
@@ -152,13 +164,21 @@ def test_the_quota_probe_says_when_it_failed(
     )
 
     state = "5 9" if status == 0 else ""
-    assert completed.stdout == f"{status}:{state}\n", completed.stderr
-    assert list(_bundle(tmp_path).iterdir()) == [], "the probe writes nothing"
+    assert completed.stdout == f"{status}:{state}\n", outcome(tmp_path, completed)
+    assert list(_bundle(tmp_path).iterdir()) == [], outcome(
+        tmp_path,
+        completed,
+        "the probe writes nothing",
+    )
 
 
 def test_an_unknown_recovery_status_ends_the_script(tmp_path: Path) -> None:
     """A caller handles the documented statuses and no others."""
     completed = _library(tmp_path, "report_rate_limit_recovery 7\necho reached\n")
 
-    assert completed.returncode == 7, completed.stderr
-    assert completed.stdout == "", "nothing may run after the fault"
+    assert completed.returncode == 7, outcome(tmp_path, completed)
+    assert completed.stdout == "", outcome(
+        tmp_path,
+        completed,
+        "nothing may run after the fault",
+    )

@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scrutineer_diagnostics import outcome
 from scrutineer_command_scan import commands_required_by, commands_run_by
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
@@ -57,10 +58,14 @@ _IDENTITY = ["--repo", "octo/example", "--bundle-dir", "BUNDLE"]
 _STATE = [*_IDENTITY, "--state-dir", "BUNDLE"]
 _WAIT = [
     *_STATE,
-    "--pr", "124",
-    "--deadline", "4102444800",
-    "--expected-head", "head1",
-    "--expected-base", "base1",
+    "--pr",
+    "124",
+    "--deadline",
+    "4102444800",
+    "--expected-head",
+    "head1",
+    "--expected-base",
+    "base1",
 ]
 _ATTEMPT = [*_STATE, "--run-id", "7", "--attempt", "1"]
 VALID_OPTIONS: dict[str, list[str]] = {
@@ -74,11 +79,16 @@ VALID_OPTIONS: dict[str, list[str]] = {
     "scrutineer-stream-wait": _WAIT,
     "scrutineer-verify-run": [*_STATE, "--run-id", "7", "--expected-sha", "head1"],
     "scrutineer-vk-watch": [
-        "--pr-url", "https://github.com/octo/example/pull/124",
-        "--expected-head", "head1",
-        "--expected-base", "0" * 40,
-        "--bundle-dir", "BUNDLE",
-        "--deadline", "4102444800",
+        "--pr-url",
+        "https://github.com/octo/example/pull/124",
+        "--expected-head",
+        "head1",
+        "--expected-base",
+        "0" * 40,
+        "--bundle-dir",
+        "BUNDLE",
+        "--deadline",
+        "4102444800",
     ],
     "scrutineer-watch-run": [*_STATE, "--run-id", "7", "--deadline", "4102444800"],
 }
@@ -276,16 +286,28 @@ def test_help_lists_every_option_and_exit_status(tmp_path: Path, name: str) -> N
     """``--help`` succeeds, documents the options and requests nothing."""
     completed = _run(SCRIPTS_DIR / name, ["--help"], _environment(tmp_path))
 
-    assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.startswith(f"Usage: {name} "), (
-        f"--help must print a usage line for {name}: {completed.stdout}"
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert completed.stdout.startswith(f"Usage: {name} "), outcome(
+        tmp_path,
+        completed,
+        f"--help must print a usage line for {name}: {completed.stdout}",
     )
-    assert "Exit status:" in completed.stdout, (
-        f"--help must document the exit statuses for {name}: {completed.stdout}"
+    assert "Exit status:" in completed.stdout, outcome(
+        tmp_path,
+        completed,
+        f"--help must document the exit statuses for {name}: {completed.stdout}",
     )
     for option in VALID_OPTIONS[name][::2]:
-        assert f"  {option} " in completed.stdout, option
-    assert _calls(tmp_path) == [], f"--help must not call the doubled gh for {name}"
+        assert f"  {option} " in completed.stdout, outcome(
+            tmp_path,
+            completed,
+            option,
+        )
+    assert _calls(tmp_path) == [], outcome(
+        tmp_path,
+        completed,
+        f"--help must not call the doubled gh for {name}",
+    )
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)
@@ -297,13 +319,21 @@ def test_each_required_option_is_required(tmp_path: Path, name: str) -> None:
         fewer = arguments[:index] + arguments[index + 2 :]
         completed = _run(SCRIPTS_DIR / name, fewer, _environment(tmp_path))
 
-        assert completed.returncode == 2, (arguments[index], completed.stderr)
-        assert f"{arguments[index]} is required" in completed.stderr, (
-            f"dropping {arguments[index]} must be reported as required: "
-            f"{completed.stderr}"
+        assert completed.returncode == 2, outcome(
+            tmp_path,
+            completed,
+            (arguments[index], completed.stderr),
         )
-    assert _calls(tmp_path) == [], (
-        f"a missing required option must stop {name} before any gh call"
+        assert f"{arguments[index]} is required" in completed.stderr, outcome(
+            tmp_path,
+            completed,
+            f"dropping {arguments[index]} must be reported as required: "
+            f"{completed.stderr}",
+        )
+    assert _calls(tmp_path) == [], outcome(
+        tmp_path,
+        completed,
+        f"a missing required option must stop {name} before any gh call",
     )
 
 
@@ -331,12 +361,16 @@ def test_invalid_options_are_usage_errors(
         SCRIPTS_DIR / "scrutineer-stream-wait", arguments, _environment(tmp_path)
     )
 
-    assert completed.returncode == 2, completed.stderr
-    assert message in completed.stderr, (
-        f"the usage error must name {message!r}: {completed.stderr}"
+    assert completed.returncode == 2, outcome(tmp_path, completed)
+    assert message in completed.stderr, outcome(
+        tmp_path,
+        completed,
+        f"the usage error must name {message!r}: {completed.stderr}",
     )
-    assert _calls(tmp_path) == [], (
-        "an invalid option must stop the script before any gh call"
+    assert _calls(tmp_path) == [], outcome(
+        tmp_path,
+        completed,
+        "an invalid option must stop the script before any gh call",
     )
 
 
@@ -348,10 +382,12 @@ def test_a_pr_scoped_step_needs_the_expected_base(tmp_path: Path, name: str) -> 
     arguments = [*_arguments(name, _bundle(tmp_path)), "--pr", "124"]
     completed = _run(SCRIPTS_DIR / name, arguments, _environment(tmp_path))
 
-    assert completed.returncode == 2, completed.stderr
-    assert "is required" in completed.stderr, (
+    assert completed.returncode == 2, outcome(tmp_path, completed)
+    assert "is required" in completed.stderr, outcome(
+        tmp_path,
+        completed,
         "a PR-scoped step without its expected base must be refused as required: "
-        f"{completed.stderr}"
+        f"{completed.stderr}",
     )
 
 
@@ -359,13 +395,13 @@ def test_the_environment_cannot_supply_an_input(tmp_path: Path) -> None:
     """Inputs come from options only, not from variables of the caller."""
     environment = _environment(tmp_path) | {"repo": "octo/example"}
     arguments = _arguments("scrutineer-resolve-pr-runs", _bundle(tmp_path))[2:]
-    completed = _run(
-        SCRIPTS_DIR / "scrutineer-resolve-pr-runs", arguments, environment
-    )
+    completed = _run(SCRIPTS_DIR / "scrutineer-resolve-pr-runs", arguments, environment)
 
-    assert completed.returncode == 2, completed.stderr
-    assert "--repo is required" in completed.stderr, (
-        f"--repo must come from an option, not the environment: {completed.stderr}"
+    assert completed.returncode == 2, outcome(tmp_path, completed)
+    assert "--repo is required" in completed.stderr, outcome(
+        tmp_path,
+        completed,
+        f"--repo must come from an option, not the environment: {completed.stderr}",
     )
 
 
@@ -377,13 +413,17 @@ def test_a_missing_library_is_status_three(tmp_path: Path, name: str) -> None:
     shutil.copy2(SCRIPTS_DIR / name, lonely / name)
     completed = _run(lonely / name, ["--help"], _environment(tmp_path))
 
-    assert completed.returncode == 3, completed.stderr
-    assert "scrutineer-common" in completed.stderr, (
-        f"a script without its library must name scrutineer-common: {completed.stderr}"
+    assert completed.returncode == 3, outcome(tmp_path, completed)
+    assert "scrutineer-common" in completed.stderr, outcome(
+        tmp_path,
+        completed,
+        f"a script without its library must name scrutineer-common: {completed.stderr}",
     )
-    assert "install-sub-agents" in completed.stderr, (
+    assert "install-sub-agents" in completed.stderr, outcome(
+        tmp_path,
+        completed,
         "a script without its library must name the install command: "
-        f"{completed.stderr}"
+        f"{completed.stderr}",
     )
 
 
@@ -406,9 +446,11 @@ def test_each_sourced_library_is_checked_for(
 
     completed = _run(installed / name, ["--help"], _environment(tmp_path))
 
-    assert completed.returncode == 3, completed.stderr
-    assert f"missing library {installed / library};" in completed.stderr, (
-        f"a missing {library} must be named with its path: {completed.stderr}"
+    assert completed.returncode == 3, outcome(tmp_path, completed)
+    assert f"missing library {installed / library};" in completed.stderr, outcome(
+        tmp_path,
+        completed,
+        f"a missing {library} must be named with its path: {completed.stderr}",
     )
 
 
@@ -418,7 +460,11 @@ def test_a_missing_command_is_status_three(tmp_path: Path) -> None:
     tools.mkdir()
     for tool in ("bash", "env", "dirname", "jq", "timeout"):
         found = shutil.which(tool)
-        assert found, tool
+        assert found, outcome(
+            tmp_path,
+            None,
+            tool,
+        )
         (tools / tool).symlink_to(found)
     completed = _run(
         SCRIPTS_DIR / "scrutineer-resolve-pr-runs",
@@ -426,9 +472,11 @@ def test_a_missing_command_is_status_three(tmp_path: Path) -> None:
         _environment(tmp_path, path=str(tools)),
     )
 
-    assert completed.returncode == 3, completed.stderr
-    assert "required command not found: gh" in completed.stderr, (
-        f"a host without gh must name gh as a missing command: {completed.stderr}"
+    assert completed.returncode == 3, outcome(tmp_path, completed)
+    assert "required command not found: gh" in completed.stderr, outcome(
+        tmp_path,
+        completed,
+        f"a host without gh must name gh as a missing command: {completed.stderr}",
     )
 
 
@@ -474,12 +522,16 @@ def test_an_installed_copy_finds_its_libraries_on_the_path(tmp_path: Path) -> No
         stdin=subprocess.DEVNULL,
     )
 
-    assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == "resolution=done\n", (
-        f"an installed copy must resolve its libraries and finish: {completed.stdout}"
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert completed.stdout == "resolution=done\n", outcome(
+        tmp_path,
+        completed,
+        f"an installed copy must resolve its libraries and finish: {completed.stdout}",
     )
-    assert (bundle / "candidate-runs.txt").read_text() == "7\n", (
-        "an installed copy must write candidate run 7 to candidate-runs.txt"
+    assert (bundle / "candidate-runs.txt").read_text() == "7\n", outcome(
+        tmp_path,
+        completed,
+        "an installed copy must write candidate run 7 to candidate-runs.txt",
     )
 
 
@@ -489,7 +541,7 @@ def test_an_installed_copy_shows_help(tmp_path: Path, name: str) -> None:
     installed = _install(tmp_path)
     completed = _run(installed / name, ["--help"], _environment(tmp_path))
 
-    assert completed.returncode == 0, completed.stderr
+    assert completed.returncode == 0, outcome(tmp_path, completed)
 
 
 # -- children and signals ---------------------------------------------------- #
@@ -572,14 +624,22 @@ def test_a_signal_stops_and_joins_the_child(
         child = int(_wait_for(tmp_path / "child.pid"))
         started = time.monotonic()
         process.send_signal(signum)
-        assert process.wait(timeout=20) == status, (
-            f"{name} must exit with status {status} when it is signalled"
+        assert process.wait(timeout=20) == status, outcome(
+            tmp_path,
+            None,
+            f"{name} must exit with status {status} when it is signalled",
         )
 
-    assert time.monotonic() - started < 15, (
-        f"{name} must stop within 15 seconds of the signal"
+    assert time.monotonic() - started < 15, outcome(
+        tmp_path,
+        None,
+        f"{name} must stop within 15 seconds of the signal",
     )
-    assert not _alive(child), f"{name} left its child running"
+    assert not _alive(child), outcome(
+        tmp_path,
+        None,
+        f"{name} left its child running",
+    )
 
 
 def test_a_signal_interrupts_a_status_wait_backoff(tmp_path: Path) -> None:
@@ -601,16 +661,26 @@ def test_a_signal_interrupts_a_status_wait_backoff(tmp_path: Path) -> None:
         children = Path(f"/proc/{process.pid}/task/{process.pid}/children")
         sleepers = [int(pid) for pid in children.read_text().split()]
         process.send_signal(signal.SIGTERM)
-        assert process.wait(timeout=10) == 143, (
-            "a SIGTERM during a status back-off must end the script with status 143"
+        assert process.wait(timeout=10) == 143, outcome(
+            tmp_path,
+            None,
+            "a SIGTERM during a status back-off must end the script with status 143",
         )
 
-    assert sleepers, "the wait must have been sleeping"
-    assert not any(_alive(pid) for pid in sleepers), (
-        "a signal must end the back-off sleep with its script: no sleeper may survive"
+    assert sleepers, outcome(
+        tmp_path,
+        None,
+        "the wait must have been sleeping",
     )
-    assert _calls(tmp_path) == [], (
-        "a signal during the status back-off must make no gh call"
+    assert not any(_alive(pid) for pid in sleepers), outcome(
+        tmp_path,
+        None,
+        "a signal must end the back-off sleep with its script: no sleeper may survive",
+    )
+    assert _calls(tmp_path) == [], outcome(
+        tmp_path,
+        None,
+        "a signal during the status back-off must make no gh call",
     )
 
 
@@ -705,44 +775,72 @@ def test_review_threads_page_each_connection_with_its_own_cursor(
         },
     )
 
-    assert completed.returncode == 0, completed.stderr
-    assert "collection=complete\nunresolved=2\n" in completed.stdout, (
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert "collection=complete\nunresolved=2\n" in completed.stdout, outcome(
+        tmp_path,
+        completed,
         "two unresolved threads must report collection=complete and unresolved=2: "
-        f"{completed.stdout}"
+        f"{completed.stdout}",
     )
-    threads = yaml.safe_load((_call_dir(bundle) / "unresolved-threads.json").read_text())
-    assert [thread["id"] for thread in threads] == ["T1", "T3"], (
-        "a resolved thread must be dropped and the unresolved threads kept in order"
+    threads = yaml.safe_load(
+        (_call_dir(bundle) / "unresolved-threads.json").read_text()
+    )
+    assert [thread["id"] for thread in threads] == ["T1", "T3"], outcome(
+        tmp_path,
+        completed,
+        "a resolved thread must be dropped and the unresolved threads kept in order",
     )
     assert [c["databaseId"] for c in threads[0]["comments"]["nodes"]] == [1, 11, 12], (
-        "a thread must gather its comments from every page of its connection"
+        outcome(
+            tmp_path,
+            completed,
+            "a thread must gather its comments from every page of its connection",
+        )
     )
-    assert threads[0]["originalLine"] == 3, (
-        "a thread must keep the originalLine that its page reports"
+    assert threads[0]["originalLine"] == 3, outcome(
+        tmp_path,
+        completed,
+        "a thread must keep the originalLine that its page reports",
     )
     calls = "\n".join(_calls(tmp_path))
-    assert "threadCursor=OUTER1" in calls, (
-        "the outer thread connection must be paged with its own cursor"
+    assert "threadCursor=OUTER1" in calls, outcome(
+        tmp_path,
+        completed,
+        "the outer thread connection must be paged with its own cursor",
     )
-    assert "threadId=T1" in calls and "commentsCursor=C2" in calls, (
-        "the nested comments of T1 must be paged with cursor C2"
+    assert "threadId=T1" in calls and "commentsCursor=C2" in calls, outcome(
+        tmp_path,
+        completed,
+        "the nested comments of T1 must be paged with cursor C2",
     )
-    assert "threadId=T2" not in calls, "a resolved thread needs no more pages"
-    assert "node(id: $threadId)" in calls, (
-        "the nested comment pages must be fetched through node(id: $threadId)"
+    assert "threadId=T2" not in calls, outcome(
+        tmp_path,
+        completed,
+        "a resolved thread needs no more pages",
     )
-    assert "comments(first: 100, after: $commentsCursor)" in calls, (
-        "the nested comment pages must use comments(first: 100, after: $commentsCursor)"
+    assert "node(id: $threadId)" in calls, outcome(
+        tmp_path,
+        completed,
+        "the nested comment pages must be fetched through node(id: $threadId)",
+    )
+    assert "comments(first: 100, after: $commentsCursor)" in calls, outcome(
+        tmp_path,
+        completed,
+        "the nested comment pages must use comments(first: 100, after: $commentsCursor)",
     )
 
 
 @pytest.mark.parametrize(
     "pages",
     [
-        {"first": _threads_page(_thread("T1", "false", 1, ""), "A"),
-         "A": _threads_page("", "A")},
-        {"first": _threads_page(_thread("T1", "false", 1, "C1"), ""),
-         "C1": _comments_page(2, "C1")},
+        {
+            "first": _threads_page(_thread("T1", "false", 1, ""), "A"),
+            "A": _threads_page("", "A"),
+        },
+        {
+            "first": _threads_page(_thread("T1", "false", 1, "C1"), ""),
+            "C1": _comments_page(2, "C1"),
+        },
         {"first": '{"errors":[{"message":"boom"}]}'},
         {"first": '{"data":{"repository":{"pullRequest":null}}}'},
     ],
@@ -755,12 +853,20 @@ def test_review_threads_report_an_incomplete_collection(
     """A page that cannot be followed is never read as the last one."""
     completed, bundle = _review_threads(tmp_path, pages)
 
-    assert completed.returncode == 5, completed.stdout + completed.stderr
-    assert "collection=incomplete" in completed.stdout, (
-        f"an unreadable page must make the collection incomplete: {completed.stdout}"
+    assert completed.returncode == 5, outcome(
+        tmp_path,
+        completed,
+        completed.stdout + completed.stderr,
     )
-    assert not (_call_dir(bundle) / "unresolved-threads.json").exists(), (
-        "an incomplete collection must write no unresolved-threads.json"
+    assert "collection=incomplete" in completed.stdout, outcome(
+        tmp_path,
+        completed,
+        f"an unreadable page must make the collection incomplete: {completed.stdout}",
+    )
+    assert not (_call_dir(bundle) / "unresolved-threads.json").exists(), outcome(
+        tmp_path,
+        completed,
+        "an incomplete collection must write no unresolved-threads.json",
     )
 
 
@@ -772,12 +878,16 @@ def test_review_threads_report_a_rate_limit(tmp_path: Path) -> None:
         failure="printf 'HTTP 429: API rate limit exceeded\\n' >&2\nexit 1\n",
     )
 
-    assert completed.returncode == 4, completed.stderr
-    assert "collection=rate-limited" in completed.stdout, (
-        f"a rate limit must be reported as collection=rate-limited: {completed.stdout}"
+    assert completed.returncode == 4, outcome(tmp_path, completed)
+    assert "collection=rate-limited" in completed.stdout, outcome(
+        tmp_path,
+        completed,
+        f"a rate limit must be reported as collection=rate-limited: {completed.stdout}",
     )
-    assert not (_call_dir(bundle) / "unresolved-threads.json").exists(), (
-        "a rate-limited collection must write no unresolved-threads.json"
+    assert not (_call_dir(bundle) / "unresolved-threads.json").exists(), outcome(
+        tmp_path,
+        completed,
+        "a rate-limited collection must write no unresolved-threads.json",
     )
 
 
@@ -805,10 +915,12 @@ def test_repeated_rate_limit_headers_do_not_end_a_script(tmp_path: Path) -> None
         timeout=60,
     )
 
-    assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == "60 99\n", (
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert completed.stdout == "60 99\n", outcome(
+        tmp_path,
+        completed,
         "a repeated Retry-After or reset header must still parse to 60 99: "
-        f"{completed.stdout!r}"
+        f"{completed.stdout!r}",
     )
 
 
@@ -821,9 +933,7 @@ def test_each_script_checks_for_every_command_it_runs(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)
-def test_each_script_checks_before_it_runs_anything(
-    tmp_path: Path, name: str
-) -> None:
+def test_each_script_checks_before_it_runs_anything(tmp_path: Path, name: str) -> None:
     """With ``gh`` missing, no other program has run by the time it says so."""
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -840,7 +950,13 @@ def test_each_script_checks_before_it_runs_anything(
         _environment(tmp_path, path=str(tools)),
     )
 
-    assert completed.returncode == 3, completed.stdout + completed.stderr
-    assert not (tmp_path / "ran").exists(), (
-        f"{name} must check for gh before it runs any other program"
+    assert completed.returncode == 3, outcome(
+        tmp_path,
+        completed,
+        completed.stdout + completed.stderr,
+    )
+    assert not (tmp_path / "ran").exists(), outcome(
+        tmp_path,
+        completed,
+        f"{name} must check for gh before it runs any other program",
     )

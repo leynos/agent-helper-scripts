@@ -13,6 +13,7 @@ import time
 import typing as typ
 
 import pytest
+from scrutineer_diagnostics import outcome
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
 from subagent_manifest import load_subagent_entry
@@ -67,23 +68,33 @@ def _by_command(**replies: str) -> str:
 
 def _assert_backed_off(tmp_path: Path) -> None:
     """Require the shared state to hold the rate limit that was just seen."""
-    assert int(_read(tmp_path, "status-check.backoff")) > time.time() + 50, (
-        "the shared back-off must run more than 50 seconds past now"
+    assert int(_read(tmp_path, "status-check.backoff")) > time.time() + 50, outcome(
+        tmp_path,
+        None,
+        "the shared back-off must run more than 50 seconds past now",
     )
 
 
 @pytest.mark.parametrize(
     ("name", "body", "extra"),
     [
-        ("scrutineer-resolve-pr-runs", _by_command(pr_view="echo '{}'",
-            pr_checks=_LIMITED), ()),
+        (
+            "scrutineer-resolve-pr-runs",
+            _by_command(pr_view="echo '{}'", pr_checks=_LIMITED),
+            (),
+        ),
         ("scrutineer-resolve-commit-runs", _LIMITED, ()),
         ("scrutineer-verify-run", _LIMITED, ()),
-        ("scrutineer-verify-run",
-            _by_command(run_view=_PR_RUN_VIEW, pr_view=_LIMITED), _PR),
-        ("scrutineer-recheck-attempt",
+        (
+            "scrutineer-verify-run",
+            _by_command(run_view=_PR_RUN_VIEW, pr_view=_LIMITED),
+            _PR,
+        ),
+        (
+            "scrutineer-recheck-attempt",
             _by_command(run_view="echo '{\"attempt\":1}'", pr_view=_LIMITED),
-            _PR_IDENTITY),
+            _PR_IDENTITY,
+        ),
         ("scrutineer-snapshot-attempt", _LIMITED, ()),
         ("scrutineer-failed-log", _LIMITED, ()),
     ],
@@ -104,7 +115,7 @@ def test_a_rate_limited_read_is_recorded_for_every_step(
     _failed_run(tmp_path)
     completed = _step(tmp_path, name, body, *extra)
 
-    assert completed.returncode == 0, completed.stderr
+    assert completed.returncode == 0, outcome(tmp_path, completed)
     _assert_backed_off(tmp_path)
 
 
@@ -123,12 +134,16 @@ def test_a_shared_back_off_defers_the_read(
     _write(tmp_path, "status-check.backoff", f"{int(time.time()) + 600}\n")
     completed = _step(tmp_path, name, "exit 1\n")
 
-    assert completed.returncode == 0, completed.stderr
-    assert _exists(tmp_path, marker), (
-        f"a shared back-off must defer the read and leave the {marker} marker"
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert _exists(tmp_path, marker), outcome(
+        tmp_path,
+        completed,
+        f"a shared back-off must defer the read and leave the {marker} marker",
     )
-    assert _calls(tmp_path) == [], (
-        "a shared back-off must defer the read without calling gh"
+    assert _calls(tmp_path) == [], outcome(
+        tmp_path,
+        completed,
+        "a shared back-off must defer the read without calling gh",
     )
 
 
@@ -140,20 +155,22 @@ def test_a_shared_back_off_defers_the_read(
         "scrutineer-failed-log",
     ],
 )
-def test_a_lapsed_deferral_does_not_hold_the_read(
-    tmp_path: Path, name: str
-) -> None:
+def test_a_lapsed_deferral_does_not_hold_the_read(tmp_path: Path, name: str) -> None:
     """A note left by a back-off that is over is cleared."""
     _failed_run(tmp_path)
     _write(tmp_path, "status-check.deferred", "backoff until 1\n")
     completed = _step(tmp_path, name, "echo '{\"attempt\":1}'\n")
 
-    assert completed.returncode == 0, completed.stderr
-    assert not _exists(tmp_path, "status-check.deferred"), (
-        "a lapsed deferral must not hold the read: status-check.deferred must be gone"
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert not _exists(tmp_path, "status-check.deferred"), outcome(
+        tmp_path,
+        completed,
+        "a lapsed deferral must not hold the read: status-check.deferred must be gone",
     )
-    assert len(_calls(tmp_path)) == 1, (
-        "a lapsed deferral must let the read run exactly once"
+    assert len(_calls(tmp_path)) == 1, outcome(
+        tmp_path,
+        completed,
+        "a lapsed deferral must let the read run exactly once",
     )
 
 
@@ -170,23 +187,36 @@ def test_the_reconcile_timeout_caps_a_read_under_a_distant_deadline(
     """The time left to the call does not widen one read."""
     started = time.monotonic()
     completed = _step(
-        tmp_path, name, _HANG,
-        "--deadline", "4102444800", "--reconcile-timeout", "1",
+        tmp_path,
+        name,
+        _HANG,
+        "--deadline",
+        "4102444800",
+        "--reconcile-timeout",
+        "1",
     )
 
-    assert completed.stdout.startswith(output), completed.stderr
-    assert time.monotonic() - started < 20, (
-        "the reconcile timeout must bound the read under a distant deadline"
+    assert completed.stdout.startswith(output), outcome(tmp_path, completed)
+    assert time.monotonic() - started < 20, outcome(
+        tmp_path,
+        completed,
+        "the reconcile timeout must bound the read under a distant deadline",
     )
 
 
 @pytest.mark.parametrize(
     ("view", "marker", "text"),
     [
-        ('echo \'{"headRefOid":"head1","baseRefOid":"base2"}\'',
-            "attempt.superseded", "live head1/base2"),
-        ('echo \'{"headRefOid":"head2","baseRefOid":"base1"}\'',
-            "attempt.superseded", "live head2/base1"),
+        (
+            'echo \'{"headRefOid":"head1","baseRefOid":"base2"}\'',
+            "attempt.superseded",
+            "live head1/base2",
+        ),
+        (
+            'echo \'{"headRefOid":"head2","baseRefOid":"base1"}\'',
+            "attempt.superseded",
+            "live head2/base1",
+        ),
         ("echo 'HTTP 502' >&2; exit 1", "verification.incomplete", "exit=1"),
     ],
     ids=("base-moved", "head-moved", "base-unread"),
@@ -198,9 +228,11 @@ def test_a_recheck_compares_the_live_pull_request(
     body = _by_command(run_view="echo '{\"attempt\":1}'", pr_view=view)
     completed = _step(tmp_path, "scrutineer-recheck-attempt", body, *_PR_IDENTITY)
 
-    assert completed.returncode == 0, completed.stderr
-    assert text in _read(tmp_path, marker), (
-        f"the recheck must record {text!r} in {marker}"
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert text in _read(tmp_path, marker), outcome(
+        tmp_path,
+        completed,
+        f"the recheck must record {text!r} in {marker}",
     )
 
 
@@ -210,19 +242,21 @@ def test_a_snapshot_without_a_watch_call_is_written_to_the_bundle(
     """A run that was never watched can still be snapshotted."""
     completed = _step(tmp_path, "scrutineer-snapshot-attempt", _RUN_VIEW + "\n")
 
-    assert completed.stdout.startswith("view_status=0\n"), completed.stderr
-    assert "head1" in _read(tmp_path, "run.json"), (
-        "a snapshot without a watch call must be written to run.json"
+    assert completed.stdout.startswith("view_status=0\n"), outcome(tmp_path, completed)
+    assert "head1" in _read(tmp_path, "run.json"), outcome(
+        tmp_path,
+        completed,
+        "a snapshot without a watch call must be written to run.json",
     )
-    assert _exists(tmp_path, "view.stderr"), (
-        "a snapshot without a watch call must keep the view's stderr"
+    assert _exists(tmp_path, "view.stderr"), outcome(
+        tmp_path,
+        completed,
+        "a snapshot without a watch call must keep the view's stderr",
     )
 
 
 @pytest.mark.parametrize("named", [True, False], ids=("option", "watch-latest"))
-def test_a_snapshot_is_filed_with_its_watch_call(
-    tmp_path: Path, named: bool
-) -> None:
+def test_a_snapshot_is_filed_with_its_watch_call(tmp_path: Path, named: bool) -> None:
     """The call directory and its deadline come from the option or the bundle."""
     call = _bundle(tmp_path) / "watch-call-1"
     call.mkdir()
@@ -234,15 +268,21 @@ def test_a_snapshot_is_filed_with_its_watch_call(
 
     completed = _step(tmp_path, "scrutineer-snapshot-attempt", body, *extra)
 
-    assert completed.stdout.startswith("view_status=0\n"), completed.stderr
-    assert "head1" in (call / "run.json").read_text(), (
-        "a snapshot must be filed in its watch call's directory"
+    assert completed.stdout.startswith("view_status=0\n"), outcome(tmp_path, completed)
+    assert "head1" in (call / "run.json").read_text(), outcome(
+        tmp_path,
+        completed,
+        "a snapshot must be filed in its watch call's directory",
     )
-    assert "head1" in _read(tmp_path, "run.json"), (
-        "a snapshot must also be written to the bundle's run.json"
+    assert "head1" in _read(tmp_path, "run.json"), outcome(
+        tmp_path,
+        completed,
+        "a snapshot must also be written to the bundle's run.json",
     )
-    assert _read(tmp_path, "view.stderr") == "note\n", (
-        "the view's stderr note must be kept verbatim"
+    assert _read(tmp_path, "view.stderr") == "note\n", outcome(
+        tmp_path,
+        completed,
+        "the view's stderr note must be kept verbatim",
     )
 
 
@@ -256,9 +296,11 @@ def test_the_watch_calls_deadline_bounds_the_later_steps(tmp_path: Path) -> None
 
     completed = _step(tmp_path, "scrutineer-failed-log", "echo log\n")
 
-    assert completed.stdout == "logs_status=124\n", completed.stderr
-    assert _calls(tmp_path) == [], (
-        "the watch call's deadline must stop the later steps from calling gh"
+    assert completed.stdout == "logs_status=124\n", outcome(tmp_path, completed)
+    assert _calls(tmp_path) == [], outcome(
+        tmp_path,
+        completed,
+        "the watch call's deadline must stop the later steps from calling gh",
     )
 
 
@@ -266,19 +308,25 @@ def test_a_failed_snapshot_is_marked_and_omits_the_log(tmp_path: Path) -> None:
     """An old run state must not choose whether to fetch a log."""
     _failed_run(tmp_path)
     _step(tmp_path, "scrutineer-snapshot-attempt", "exit 1\n")
-    assert _exists(tmp_path, "run.snapshot.failed"), (
-        "a failed snapshot must leave a run.snapshot.failed marker"
+    assert _exists(tmp_path, "run.snapshot.failed"), outcome(
+        tmp_path,
+        None,
+        "a failed snapshot must leave a run.snapshot.failed marker",
     )
     before = len(_calls(tmp_path))
 
     completed = _step(tmp_path, "scrutineer-failed-log", "echo log\n")
 
-    assert completed.returncode == 0, completed.stderr
-    assert "no current snapshot" in _read(tmp_path, "failed-log.omitted"), (
-        "a failed snapshot must omit the log and say there is no current snapshot"
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert "no current snapshot" in _read(tmp_path, "failed-log.omitted"), outcome(
+        tmp_path,
+        completed,
+        "a failed snapshot must omit the log and say there is no current snapshot",
     )
-    assert len(_calls(tmp_path)) == before, (
-        "a failed snapshot must make no log download call"
+    assert len(_calls(tmp_path)) == before, outcome(
+        tmp_path,
+        completed,
+        "a failed snapshot must make no log download call",
     )
 
 
@@ -298,12 +346,18 @@ def test_a_back_off_begun_meanwhile_defers_the_run_base(
     )
     completed = _step(tmp_path, "scrutineer-verify-run", body, *_PR)
 
-    assert completed.stdout == "candidate_state=base-unverified\n", completed.stderr
-    assert "deferred" in _read(tmp_path, "verification.incomplete"), (
-        "a back-off begun during the run must mark the verification deferred"
+    assert completed.stdout == "candidate_state=base-unverified\n", outcome(
+        tmp_path, completed
     )
-    assert not any(call.startswith("api repos/") for call in _calls(tmp_path)), (
-        "a back-off begun during the run must stop the run-base read"
+    assert "deferred" in _read(tmp_path, "verification.incomplete"), outcome(
+        tmp_path,
+        completed,
+        "a back-off begun during the run must mark the verification deferred",
+    )
+    assert not any(call.startswith("api repos/") for call in _calls(tmp_path)), outcome(
+        tmp_path,
+        completed,
+        "a back-off begun during the run must stop the run-base read",
     )
 
 
@@ -315,15 +369,25 @@ def test_the_run_base_is_read_from_the_repository_host(tmp_path: Path) -> None:
         api="""echo '{"pull_requests":[{"number":124,"base":{"sha":"base1"}}]}'""",
     )
     completed = _step(
-        tmp_path, "scrutineer-verify-run", body,
-        *_PR, "--repo", "ghe.example/octo/example",
+        tmp_path,
+        "scrutineer-verify-run",
+        body,
+        *_PR,
+        "--repo",
+        "ghe.example/octo/example",
     )
 
-    assert completed.stdout == "candidate_state=verified\n", completed.stderr
+    assert completed.stdout == "candidate_state=verified\n", outcome(
+        tmp_path, completed
+    )
     assert any(
         call.startswith("api repos/octo/example/actions/runs/7 --hostname ghe.example")
         for call in _calls(tmp_path)
-    ), "the run base must be read from the repository host ghe.example"
+    ), outcome(
+        tmp_path,
+        completed,
+        "the run base must be read from the repository host ghe.example",
+    )
 
 
 def test_an_attempt_directory_that_cannot_be_made_is_an_error(
@@ -341,9 +405,11 @@ def test_an_attempt_directory_that_cannot_be_made_is_an_error(
         SCRIPTS_DIR / "scrutineer-verify-run", arguments, _environment(tmp_path)
     )
 
-    assert completed.returncode == 1, completed.stdout
-    assert "cannot create" in completed.stderr, (
-        f"an attempt directory that cannot be made must be reported: {completed.stderr}"
+    assert completed.returncode == 1, outcome(tmp_path, completed)
+    assert "cannot create" in completed.stderr, outcome(
+        tmp_path,
+        completed,
+        f"an attempt directory that cannot be made must be reported: {completed.stderr}",
     )
 
 
@@ -356,9 +422,11 @@ def test_a_check_listing_with_an_unknown_status_is_not_resolved(
 
     completed = _step(tmp_path, "scrutineer-resolve-pr-runs", body)
 
-    assert completed.stdout == "resolution=incomplete\n", completed.stderr
-    assert not _exists(tmp_path, "candidate-runs.txt"), (
-        "a check listing with an unknown status must not be recorded as candidate runs"
+    assert completed.stdout == "resolution=incomplete\n", outcome(tmp_path, completed)
+    assert not _exists(tmp_path, "candidate-runs.txt"), outcome(
+        tmp_path,
+        completed,
+        "a check listing with an unknown status must not be recorded as candidate runs",
     )
 
 
@@ -371,9 +439,11 @@ def test_a_listing_that_reports_no_checks_names_none(tmp_path: Path) -> None:
 
     completed = _step(tmp_path, "scrutineer-resolve-pr-runs", body)
 
-    assert completed.stdout == "resolution=done\n", completed.stderr
-    assert _read(tmp_path, "non-actions-checks.txt") == "", (
-        "a listing that reports no checks must record an empty non-Actions list"
+    assert completed.stdout == "resolution=done\n", outcome(tmp_path, completed)
+    assert _read(tmp_path, "non-actions-checks.txt") == "", outcome(
+        tmp_path,
+        completed,
+        "a listing that reports no checks must record an empty non-Actions list",
     )
 
 
@@ -396,7 +466,11 @@ def test_a_graphql_error_reply_is_not_a_collection(
     """``gh`` can succeed and still carry the failure in the reply."""
     completed = _threads(tmp_path, reply)
 
-    assert completed.returncode == status, completed.stdout + completed.stderr
+    assert completed.returncode == status, outcome(
+        tmp_path,
+        completed,
+        completed.stdout + completed.stderr,
+    )
 
 
 def test_a_page_that_does_not_say_if_it_is_the_last_is_incomplete(
@@ -409,9 +483,17 @@ def test_a_page_that_does_not_say_if_it_is_the_last_is_incomplete(
         '{"nodes":[],"pageInfo":{"hasNextPage":"yes","endCursor":"c1"}}}}}}',
     )
 
-    assert completed.returncode == 5, completed.stdout + completed.stderr
+    assert completed.returncode == 5, outcome(
+        tmp_path,
+        completed,
+        completed.stdout + completed.stderr,
+    )
     requests = [line for line in _calls(tmp_path) if line.startswith("api graphql")]
-    assert len(requests) == 1, "an unreadable page must not be followed"
+    assert len(requests) == 1, outcome(
+        tmp_path,
+        completed,
+        "an unreadable page must not be followed",
+    )
 
 
 def test_review_threads_are_read_from_the_repository_host(tmp_path: Path) -> None:
@@ -422,16 +504,26 @@ def test_review_threads_are_read_from_the_repository_host(tmp_path: Path) -> Non
     completed = _run(
         SCRIPTS_DIR / "scrutineer-review-threads",
         [
-            "--repo", "ghe.example/octo/example", "--pr", "124",
-            "--bundle-dir", str(_bundle(tmp_path)),
+            "--repo",
+            "ghe.example/octo/example",
+            "--pr",
+            "124",
+            "--bundle-dir",
+            str(_bundle(tmp_path)),
         ],
         _environment(tmp_path),
     )
 
-    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert completed.returncode == 0, outcome(
+        tmp_path,
+        completed,
+        completed.stdout + completed.stderr,
+    )
     last = [line for line in _calls(tmp_path) if "--hostname" in line][-1]
-    assert "--hostname ghe.example " in last, (
-        f"review threads must be read from the repository host: {last!r}"
+    assert "--hostname ghe.example " in last, outcome(
+        tmp_path,
+        completed,
+        f"review threads must be read from the repository host: {last!r}",
     )
 
 
@@ -441,11 +533,17 @@ def test_a_script_refuses_an_option_it_does_not_take(tmp_path: Path) -> None:
         tmp_path, "scrutineer-resolve-commit-runs", "exit 1\n", "--pr", "1"
     )
 
-    assert completed.returncode == 2, completed.stderr
-    assert "unknown option: --pr" in completed.stderr, (
-        f"a script must refuse an option it does not take: {completed.stderr}"
+    assert completed.returncode == 2, outcome(tmp_path, completed)
+    assert "unknown option: --pr" in completed.stderr, outcome(
+        tmp_path,
+        completed,
+        f"a script must refuse an option it does not take: {completed.stderr}",
     )
-    assert _calls(tmp_path) == [], "a refused option must make no gh call"
+    assert _calls(tmp_path) == [], outcome(
+        tmp_path,
+        completed,
+        "a refused option must make no gh call",
+    )
 
 
 @pytest.mark.parametrize(
@@ -463,27 +561,35 @@ def test_a_snapshot_says_whether_run_json_is_this_read(
 ) -> None:
     """An earlier ``run.json`` is never presented as the current snapshot."""
     first = _step(tmp_path, "scrutineer-snapshot-attempt", _RUN_VIEW + "\n")
-    assert "\nsnapshot=current\n" in first.stdout, first.stderr
+    assert "\nsnapshot=current\n" in first.stdout, outcome(tmp_path, first)
     earlier = _read(tmp_path, "run.json")
     if gate:
         _write(tmp_path, "status-check.backoff", f"{int(time.time()) + 600}\n")
 
     completed = _step(tmp_path, "scrutineer-snapshot-attempt", second + "\n")
 
-    assert completed.returncode == 0, completed.stderr
-    assert f"\nsnapshot={token}\n" in completed.stdout, (
-        f"the snapshot state must be reported as snapshot={token}: {completed.stdout}"
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert f"\nsnapshot={token}\n" in completed.stdout, outcome(
+        tmp_path,
+        completed,
+        f"the snapshot state must be reported as snapshot={token}: {completed.stdout}",
     )
-    assert _exists(tmp_path, "run.snapshot.failed") == (token == "incomplete"), (
+    assert _exists(tmp_path, "run.snapshot.failed") == (token == "incomplete"), outcome(
+        tmp_path,
+        completed,
         "run.snapshot.failed must exist only for an incomplete snapshot: "
-        f"token={token!r}"
+        f"token={token!r}",
     )
-    assert _exists(tmp_path, "view.deferred") == (token == "deferred"), (
-        f"view.deferred must exist only for a deferred snapshot: token={token!r}"
+    assert _exists(tmp_path, "view.deferred") == (token == "deferred"), outcome(
+        tmp_path,
+        completed,
+        f"view.deferred must exist only for a deferred snapshot: token={token!r}",
     )
-    assert _read(tmp_path, "run.json") == earlier, (
+    assert _read(tmp_path, "run.json") == earlier, outcome(
+        tmp_path,
+        completed,
         "run.json must keep its earlier content unless the snapshot is current: "
-        f"token={token!r}"
+        f"token={token!r}",
     )
 
 
@@ -508,13 +614,13 @@ _FAILED_VIEW = (
 
 
 @pytest.mark.parametrize("later", ["deferred", "interrupted", "unrun"])
-def test_the_log_step_uses_only_a_current_snapshot(
-    tmp_path: Path, later: str
-) -> None:
+def test_the_log_step_uses_only_a_current_snapshot(tmp_path: Path, later: str) -> None:
     """A back-off that ends between the steps does not revive an old run.json."""
     _step(tmp_path, "scrutineer-snapshot-attempt", _FAILED_VIEW + "\n")
-    assert _read(tmp_path, "snapshot.state") == "current\n", (
-        "a current snapshot must be recorded as current"
+    assert _read(tmp_path, "snapshot.state") == "current\n", outcome(
+        tmp_path,
+        None,
+        "a current snapshot must be recorded as current",
     )
     if later == "deferred":
         _write(tmp_path, "status-check.backoff", f"{int(time.time()) + 600}\n")
@@ -529,19 +635,21 @@ def test_the_log_step_uses_only_a_current_snapshot(
 
     completed = _step(tmp_path, "scrutineer-failed-log", "echo log\n")
 
-    assert completed.returncode == 0, completed.stderr
-    assert "no current snapshot" in _read(tmp_path, "failed-log.omitted"), (
-        "the log step must omit the log when there is no current snapshot"
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert "no current snapshot" in _read(tmp_path, "failed-log.omitted"), outcome(
+        tmp_path,
+        completed,
+        "the log step must omit the log when there is no current snapshot",
     )
-    assert len(_calls(tmp_path)) == before, (
-        "the log step must make no download call without a current snapshot"
+    assert len(_calls(tmp_path)) == before, outcome(
+        tmp_path,
+        completed,
+        "the log step must make no download call without a current snapshot",
     )
 
 
 @pytest.mark.parametrize("name", ["scrutineer-snapshot-attempt"])
-def test_a_snapshot_without_jq_is_a_missing_command(
-    tmp_path: Path, name: str
-) -> None:
+def test_a_snapshot_without_jq_is_a_missing_command(tmp_path: Path, name: str) -> None:
     """A successful read must not be reported as an unusable reply."""
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -556,17 +664,25 @@ def test_a_snapshot_without_jq_is_a_missing_command(
         _environment(tmp_path, path=str(tools)),
     )
 
-    assert completed.returncode == 3, completed.stdout + completed.stderr
-    assert "required command not found: jq" in completed.stderr, (
-        f"a missing jq must be reported as a missing command: {completed.stderr}"
+    assert completed.returncode == 3, outcome(
+        tmp_path,
+        completed,
+        completed.stdout + completed.stderr,
+    )
+    assert "required command not found: jq" in completed.stderr, outcome(
+        tmp_path,
+        completed,
+        f"a missing jq must be reported as a missing command: {completed.stderr}",
     )
 
 
 def test_a_snapshot_missing_a_command_is_not_current(tmp_path: Path) -> None:
     """The state is rewritten before the command check, with builtins only."""
     _step(tmp_path, "scrutineer-snapshot-attempt", _FAILED_VIEW + "\n")
-    assert _read(tmp_path, "snapshot.state") == "current\n", (
-        "the state must be rewritten as current before the command check runs"
+    assert _read(tmp_path, "snapshot.state") == "current\n", outcome(
+        tmp_path,
+        None,
+        "the state must be rewritten as current before the command check runs",
     )
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -582,19 +698,29 @@ def test_a_snapshot_missing_a_command_is_not_current(tmp_path: Path) -> None:
         _arguments(name, _bundle(tmp_path)),
         _environment(tmp_path, path=str(tools)),
     )
-    assert completed.returncode == 3, completed.stdout + completed.stderr
-    assert "required command not found: mv" in completed.stderr, (
-        f"a missing mv must be reported as a missing command: {completed.stderr}"
+    assert completed.returncode == 3, outcome(
+        tmp_path,
+        completed,
+        completed.stdout + completed.stderr,
+    )
+    assert "required command not found: mv" in completed.stderr, outcome(
+        tmp_path,
+        completed,
+        f"a missing mv must be reported as a missing command: {completed.stderr}",
     )
     before = len(_calls(tmp_path))
     log = _step(tmp_path, "scrutineer-failed-log", "echo log\n")
 
-    assert log.returncode == 0, log.stderr
-    assert "no current snapshot" in _read(tmp_path, "failed-log.omitted"), (
-        "a snapshot missing a command must omit the log without a current snapshot"
+    assert log.returncode == 0, outcome(tmp_path, log)
+    assert "no current snapshot" in _read(tmp_path, "failed-log.omitted"), outcome(
+        tmp_path,
+        log,
+        "a snapshot missing a command must omit the log without a current snapshot",
     )
-    assert len(_calls(tmp_path)) == before, (
-        "a snapshot missing a command must make no download call"
+    assert len(_calls(tmp_path)) == before, outcome(
+        tmp_path,
+        log,
+        "a snapshot missing a command must make no download call",
     )
 
 
@@ -611,5 +737,5 @@ def test_a_read_without_a_deadline_gets_the_read_timeout(
     """With no deadline given or recorded, a slow reply is not cut to 1 s."""
     completed = _step(tmp_path, name, "sleep 2\n" + _FAILED_VIEW + "\n")
 
-    assert completed.returncode == 0, completed.stderr
-    assert "head1" in _read(tmp_path, kept), completed.stdout
+    assert completed.returncode == 0, outcome(tmp_path, completed)
+    assert "head1" in _read(tmp_path, kept), outcome(tmp_path, completed)

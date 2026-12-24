@@ -12,6 +12,11 @@
 # `live_candidate_matches` are pure predicates; `decide_checkpoint` and
 # `decide_confirmation` are pure decisions over the `dc_*` variables.
 #
+# `fetch_provider_rollup_to` writes the provider evidence into the directory it
+# is given, unlike other writes, which the entry scripts own (ADR 0010): the
+# files record the read itself, and both waits need the same ones.
+# `fetch_live_candidate` writes the files its caller names.
+#
 # These functions share their caller's variables on purpose (ADR 0010).
 # Inputs: `bundle_dir`, `repo`, `pr_number`, `expected_head` and
 # `reconcile_timeout_seconds` from the option parser, and the `dc_*`

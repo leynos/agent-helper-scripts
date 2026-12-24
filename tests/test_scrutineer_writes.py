@@ -18,6 +18,7 @@ import time
 import typing as typ
 
 import pytest
+from scrutineer_diagnostics import outcome
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
 from test_scrutineer_scripts import (
@@ -58,15 +59,16 @@ def _listed(name: str, heading: str) -> list[str]:
 def _matches(path: str, pattern: str) -> bool:
     """Match one path against a pattern, one directory level at a time."""
     parts, wanted = path.split("/"), pattern.split("/")
-    return len(parts) == len(wanted) and all(
-        map(fnmatch.fnmatchcase, parts, wanted)
-    )
+    return len(parts) == len(wanted) and all(map(fnmatch.fnmatchcase, parts, wanted))
 
 
 def _files(root: Path, label: str) -> dict[str, tuple[int, bytes]]:
     """Return every file below ``root`` with its change time and content."""
     return {
-        f"{label}/{path.relative_to(root)}": (path.stat().st_mtime_ns, path.read_bytes())
+        f"{label}/{path.relative_to(root)}": (
+            path.stat().st_mtime_ns,
+            path.read_bytes(),
+        )
         for path in root.rglob("*")
         if path.is_file()
     }
@@ -87,7 +89,7 @@ def _effects(tmp_path: Path, name: str, case: _Case) -> tuple[set[str], set[str]
     arguments = [*_BASE[name](bundle, state), *case.options]
     before = _files(bundle, "BUNDLE") | _files(state, "STATE")
     completed = _run(SCRIPTS_DIR / name, arguments, _environment(tmp_path))
-    assert completed.returncode in {0, 4, 5}, completed.stderr
+    assert completed.returncode in {0, 4, 5}, outcome(tmp_path, completed)
     after = _files(bundle, "BUNDLE") | _files(state, "STATE")
     written = {path for path, seen in after.items() if before.get(path) != seen}
     return written, before.keys() - after.keys()
@@ -99,8 +101,12 @@ _FUTURE = "4102444800"
 def _common(bundle: Path, state: Path) -> list[str]:
     """Return the options every bundle-writing step takes."""
     return [
-        "--repo", "octo/example", "--bundle-dir", str(bundle),
-        "--state-dir", str(state),
+        "--repo",
+        "octo/example",
+        "--bundle-dir",
+        str(bundle),
+        "--state-dir",
+        str(state),
     ]
 
 
@@ -112,40 +118,87 @@ def _attempt(bundle: Path, state: Path) -> list[str]:
 def _wait(bundle: Path, state: Path) -> list[str]:
     """Return the options of the two wait scripts."""
     return [
-        *_common(bundle, state), "--pr", "124", "--deadline", _FUTURE,
-        "--expected-head", "head1", "--expected-base", "base1",
-        "--allowance", "4", "--checkpoint", "1", "--reconcile-timeout", "2",
+        *_common(bundle, state),
+        "--pr",
+        "124",
+        "--deadline",
+        _FUTURE,
+        "--expected-head",
+        "head1",
+        "--expected-base",
+        "base1",
+        "--allowance",
+        "4",
+        "--checkpoint",
+        "1",
+        "--reconcile-timeout",
+        "2",
     ]
 
 
 _BASE: dict[str, typ.Callable[[Path, Path], list[str]]] = {
     "scrutineer-failed-log": _attempt,
     "scrutineer-recheck-attempt": lambda b, s: [
-        *_attempt(b, s), "--pr", "124",
-        "--expected-head", "head1", "--expected-base", "base1",
+        *_attempt(b, s),
+        "--pr",
+        "124",
+        "--expected-head",
+        "head1",
+        "--expected-base",
+        "base1",
     ],
     "scrutineer-resolve-commit-runs": lambda b, s: [
-        *_common(b, s), "--expected-sha", "head1",
+        *_common(b, s),
+        "--expected-sha",
+        "head1",
     ],
     "scrutineer-resolve-pr-runs": lambda b, s: [*_common(b, s), "--pr", "124"],
     "scrutineer-review-threads": lambda b, _: [
-        "--repo", "octo/example", "--pr", "124", "--bundle-dir", str(b),
+        "--repo",
+        "octo/example",
+        "--pr",
+        "124",
+        "--bundle-dir",
+        str(b),
     ],
     "scrutineer-snapshot-attempt": _attempt,
     "scrutineer-status-wait": _wait,
     "scrutineer-stream-wait": _wait,
     "scrutineer-verify-run": lambda b, s: [
-        *_common(b, s), "--run-id", "7", "--expected-sha", "head1",
-        "--pr", "124", "--expected-base", "base1",
+        *_common(b, s),
+        "--run-id",
+        "7",
+        "--expected-sha",
+        "head1",
+        "--pr",
+        "124",
+        "--expected-base",
+        "base1",
     ],
     "scrutineer-vk-watch": lambda b, _: [
-        "--pr-url", "https://github.com/octo/example/pull/124",
-        "--expected-head", "head1", "--expected-base", "0" * 40,
-        "--bundle-dir", str(b), "--deadline", _FUTURE,
+        "--pr-url",
+        "https://github.com/octo/example/pull/124",
+        "--expected-head",
+        "head1",
+        "--expected-base",
+        "0" * 40,
+        "--bundle-dir",
+        str(b),
+        "--deadline",
+        _FUTURE,
     ],
     "scrutineer-watch-run": lambda b, s: [
-        *_common(b, s), "--run-id", "7", "--deadline", _FUTURE, "--pr", "124",
-        "--checkpoint", "1", "--allowance", "4",
+        *_common(b, s),
+        "--run-id",
+        "7",
+        "--deadline",
+        _FUTURE,
+        "--pr",
+        "124",
+        "--checkpoint",
+        "1",
+        "--allowance",
+        "4",
     ],
 }
 
@@ -184,7 +237,9 @@ def _github(
     **replace: str,
 ) -> str:
     """Return a ``gh`` that answers every read; ``replace`` overrides one."""
-    view = f'{{"headRefOid":"head1","baseRefOid":"{base}","statusCheckRollup":{rollup}}}'
+    view = (
+        f'{{"headRefOid":"head1","baseRefOid":"{base}","statusCheckRollup":{rollup}}}'
+    )
     replies = {
         "listen": "echo 'Listening for events' >&2; echo '{}'; exec sleep 2",
         "url": "echo https://github.com/octo/example/pull/124",
@@ -199,9 +254,7 @@ def _github(
             """'"conclusion":"failure","attempt":1,"databaseId":7}'"""
         ),
         "list": "echo '[{\"databaseId\":7}]'",
-        "api": (
-            """echo '{"pull_requests":[{"number":124,"base":{"sha":"base1"}}]}'"""
-        ),
+        "api": ("""echo '{"pull_requests":[{"number":124,"base":{"sha":"base1"}}]}'"""),
     } | replace
     patterns = {
         "listen": '"event listen"*',
@@ -236,9 +289,14 @@ _WATCH_CALL = (
 _LEFT_BEHIND = tuple(
     (name, "earlier\n")
     for name in (
-        "candidate-runs.txt", "candidates.missing", "failed-log.incomplete",
-        "resolution.failed", "run-list.failed", "run.json.next",
-        "run.snapshot.failed", "watch-call-1/run.json.next",
+        "candidate-runs.txt",
+        "candidates.missing",
+        "failed-log.incomplete",
+        "resolution.failed",
+        "run-list.failed",
+        "run.json.next",
+        "run.snapshot.failed",
+        "watch-call-1/run.json.next",
     )
 )
 _LEFT_STATE = (
@@ -317,25 +375,33 @@ def _wait_cases() -> list[_Case]:
 
 _CASES: dict[str, typ.Callable[[], list[_Case]]] = {
     "scrutineer-failed-log": lambda: _attempt_cases(
-        "log", _Case(_github()), _Case(options=("--call-deadline", "1"),
-        bundle=_FAILED_RUN),
+        "log",
+        _Case(_github()),
+        _Case(options=("--call-deadline", "1"), bundle=_FAILED_RUN),
     ),
     "scrutineer-recheck-attempt": lambda: _attempt_cases(
         "run",
         _Case(_github(base="base2")),
         _Case(_github(view=_TIMED)),
         _Case(_github(run="echo '{}'")),
-        _Case(_github(run="""echo '{"attempt":1}'; echo 4102444800 > STATE/status-check.backoff""")),
+        _Case(
+            _github(
+                run="""echo '{"attempt":1}'; echo 4102444800 > STATE/status-check.backoff"""
+            )
+        ),
     ),
     "scrutineer-resolve-commit-runs": lambda: [
-        *_resolution_cases("list"), _Case(_github(list="echo '[]'")),
+        *_resolution_cases("list"),
+        _Case(_github(list="echo '[]'")),
     ],
     "scrutineer-resolve-pr-runs": lambda: [
-        *_resolution_cases("checks"), _Case(_github(view=_TIMED)),
+        *_resolution_cases("checks"),
+        _Case(_github(view=_TIMED)),
     ],
     "scrutineer-review-threads": lambda: [_Case(_github(graphql=_THREADS))],
     "scrutineer-snapshot-attempt": lambda: _attempt_cases(
-        "run", _Case(_github(run="echo '{}'")),
+        "run",
+        _Case(_github(run="echo '{}'")),
         _Case(_github(run="echo note >&2; echo '{}'"), bundle=_WATCH_CALL),
         _Case(
             _github(run="""echo note >&2; echo '{"status":"completed","attempt":1}'"""),
@@ -419,8 +485,10 @@ def test_a_script_changes_exactly_what_it_lists(tmp_path: Path, name: str) -> No
             path for path in seen if not any(_matches(path, p) for p in listed)
         )
         unseen = [p for p in listed if not any(_matches(path, p) for path in seen)]
-        assert (unlisted, unseen) == ([], []), (
-            f"{heading}: unlisted={unlisted} unseen={unseen}"
+        assert (unlisted, unseen) == ([], []), outcome(
+            tmp_path,
+            None,
+            f"{heading}: unlisted={unlisted} unseen={unseen}",
         )
 
 

@@ -47,6 +47,12 @@ for the same reason.
   keep their names, and rate-limit recovery stays inside the steps that need
   it: a separate step would be one more thing for the agent to remember or skip.
 
+One write sits in a library: `fetch_provider_rollup_to` in `scrutineer-checks`
+writes the provider evidence (`provider-pages.jsonl`, `provider.json`,
+`provider-graphql.headers` and `provider-graphql.stderr`). That evidence is a
+record of the read itself, both waits need the same files, and moving the
+writes into the entry scripts would copy the code into each.
+
 ## Shared variables
 
 The library functions share their caller's variables on purpose. The moved

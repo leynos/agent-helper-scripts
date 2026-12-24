@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from scrutineer_diagnostics import outcome
 from scrutineer_harness import MISSING_PREREQUISITES
 from test_scrutineer_scripts import _review_threads
 
@@ -68,7 +69,9 @@ def _chains(draw: st.DrawFn) -> _Chain:
 
 
 #: Each thread is its ``isResolved`` value and its comment connection.
-_THREADS = st.tuples(st.sampled_from([False, False, False, True, "false", None]), _chains())
+_THREADS = st.tuples(
+    st.sampled_from([False, False, False, True, "false", None]), _chains()
+)
 
 
 def _nodes(name: str, chain: _Chain, page: int) -> dict[str, object]:
@@ -79,9 +82,7 @@ def _nodes(name: str, chain: _Chain, page: int) -> dict[str, object]:
     }
 
 
-def _pages(
-    outer: _Chain, threads: list[tuple[object, _Chain]]
-) -> dict[str, str]:
+def _pages(outer: _Chain, threads: list[tuple[object, _Chain]]) -> dict[str, str]:
     """Return every page, keyed by the cursor that asks for it."""
     pages = {}
     nodes = []
@@ -137,24 +138,39 @@ def test_a_collection_is_complete_only_when_every_connection_ends(
             json.loads(result.read_text(encoding="utf-8")) if result.exists() else None
         )
 
-    assert completed.returncode == (0 if sound else 5), completed.stdout
-    if not sound:
-        assert "collection=incomplete" in completed.stdout, (
-            "an unsound collection must report collection=incomplete: "
-            f"{completed.stdout}"
+        assert completed.returncode == (0 if sound else 5), outcome(
+            Path(directory), completed
         )
-        assert collected is None, (
-            "an unsound collection must not write unresolved-threads.json"
+        if not sound:
+            assert "collection=incomplete" in completed.stdout, outcome(
+                Path(directory),
+                completed,
+                "an unsound collection must report collection=incomplete: "
+                f"{completed.stdout}",
+            )
+            assert collected is None, outcome(
+                Path(directory),
+                completed,
+                "an unsound collection must not write unresolved-threads.json",
+            )
+            return
+        assert "collection=complete" in completed.stdout, outcome(
+            Path(directory),
+            completed,
+            f"a sound collection must report collection=complete: {completed.stdout}",
         )
-        return
-    assert "collection=complete" in completed.stdout, (
-        f"a sound collection must report collection=complete: {completed.stdout}"
-    )
-    assert [
-        (thread["id"], [c["body"] for c in thread["comments"]["nodes"]])
-        for thread in collected
-    ] == [
-        (f"T{number}", [f"T{number}-{p}-{n}" for p in range(chain.pages) for n in (0, 1)])
-        for number, (resolved, chain) in ordered
-        if resolved is False
-    ], f"unresolved threads must come out whole and in order: {collected!r}"
+        assert [
+            (thread["id"], [c["body"] for c in thread["comments"]["nodes"]])
+            for thread in collected
+        ] == [
+            (
+                f"T{number}",
+                [f"T{number}-{p}-{n}" for p in range(chain.pages) for n in (0, 1)],
+            )
+            for number, (resolved, chain) in ordered
+            if resolved is False
+        ], outcome(
+            Path(directory),
+            completed,
+            f"unresolved threads must come out whole and in order: {collected!r}",
+        )

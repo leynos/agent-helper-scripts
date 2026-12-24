@@ -13,6 +13,7 @@ from __future__ import annotations
 import typing as typ
 
 import pytest
+from scrutineer_diagnostics import outcome
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
 from test_scrutineer_scripts import (
@@ -90,7 +91,7 @@ def _wait(
         [*_arguments(name, bundle), "--allowance", "8", "--checkpoint", "1"],
         _environment(tmp_path),
     )
-    assert completed.returncode == 0, completed.stderr
+    assert completed.returncode == 0, outcome(tmp_path, completed)
     key = "stop_reason" if name.endswith("stream-wait") else "status_only_stop"
     fields = dict(
         line.split("=", 1) for line in completed.stdout.splitlines() if "=" in line
@@ -107,13 +108,13 @@ def test_unreadable_expected_checks_are_not_an_empty_list(
     tmp_path: Path, readable: bool, stop: str
 ) -> None:
     """A stream wait that cannot read the names cannot say they all passed."""
-    observed = _wait(
-        tmp_path, "scrutineer-stream-wait", _gh(), "CI", readable=readable
-    )
+    observed = _wait(tmp_path, "scrutineer-stream-wait", _gh(), "CI", readable=readable)
 
-    assert observed == stop, (
+    assert observed == stop, outcome(
+        observed.tmp_path,
+        observed.completed,
         f"unreadable expected checks must not pass: readable={readable!r}, got "
-        f"{observed!r}"
+        f"{observed!r}",
     )
 
 
@@ -128,9 +129,11 @@ def test_the_confirming_read_must_hold_every_expected_check(
     """A check that drops out before confirmation holds the status wait."""
     observed = _wait(tmp_path, "scrutineer-status-wait", _gh(confirm), "CI")
 
-    assert observed == stop, (
+    assert observed == stop, outcome(
+        observed.tmp_path,
+        observed.completed,
         f"the confirming read must hold a missing check: got {observed!r}, want "
-        f"{stop!r}"
+        f"{stop!r}",
     )
 
 
@@ -147,7 +150,9 @@ def test_an_incomplete_provider_read_holds_the_confirmation(
 
     observed = _wait(tmp_path, "scrutineer-status-wait", body, "app-a::CI")
 
-    assert observed == stop, (
+    assert observed == stop, outcome(
+        observed.tmp_path,
+        observed.completed,
         f"an incomplete provider read must hold the confirmation: got {observed!r}, "
-        f"want {stop!r}"
+        f"want {stop!r}",
     )
