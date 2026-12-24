@@ -147,11 +147,47 @@ strings.
 
 ### A queued comenq request has left the queue
 
-Run `comenq isdone --help` before registering, and register this template only
-when it succeeds; the predicate does not check for support, and against a
-release without `isdone` it throws. It exits `0` once the request is no longer
-queued and prints how it ended, `1` while it is queued, and `2` when it cannot
-tell.
+`comenq isdone QUEUE_ID` asks the daemon once, without waiting and without
+changing the queue. Read both its exit status and its standard output:
+
+| Exit | Standard output                        | Meaning                |
+| ---- | -------------------------------------- | ---------------------- |
+| `0`  | `posted`, then the comment URL if any  | the comment was posted |
+| `0`  | `removed`                              | removed, not posted    |
+| `0`  | `removed, but it may have been posted` | removed, post unknown  |
+| `1`  | `queued (…)` or `removal pending: …`   | still queued           |
+| `2`  | nothing; the reason is on stderr       | could not tell         |
+
+_Table: `comenq isdone` results._
+
+Exit `0` alone does not mean a comment was posted, because a removed request
+exits `0` too. Exit `2` is neither done nor not done: never resume on it as a
+completion, and never treat it as a request that is still queued. It includes
+an unknown identifier (never queued, or removed too long ago for the daemon to
+tell), an unreachable or unresponsive daemon, and a malformed command line.
+"Done" means that GitHub accepted the comment, not that CodeRabbit has reviewed
+anything; follow this wait with a review wait.
+
+`isdone` needs both `comenq` and `comenqd` to be built from a comenq revision
+that has it, as comenq's
+[v0.4.0 to v0.5.0 migration guide](https://github.com/leynos/comenq/blob/main/docs/migration-0.5.0.md)
+describes. The version number does not tell them apart, and older builds are
+still in use, so run `comenq isdone QUEUE_ID --socket SOCKET_PATH` once before
+registering and act on the result:
+
+- exit `0`: read the outcome above; there is nothing to wait for.
+- exit `1`: register the `isdone` template.
+- exit `2` with `unrecognized subcommand 'isdone'` on stderr (an older
+  `comenq`) or `comenqd is too old for isdone` (an older `comenqd`): register
+  the `comenq list` template instead. `comenq isdone --help` also exits `2` on
+  an older client, but succeeds against an older daemon, so it is not a
+  sufficient check.
+- any other exit `2`: the state is unknown. Report the message and resolve it
+  before registering either template.
+
+The `isdone` predicate does not fall back by itself. It throws on exit `2`, so
+a daemon that stops answering fails the wait after five checks and wakes the
+session with the error.
 
 ```js
 async ({ ctx }) => {
@@ -162,18 +198,29 @@ async ({ ctx }) => {
   if (r.exitCode === 1) return false;
   if (r.exitCode !== 0) {
     throw new Error(
-      `comenq isdone failed (${r.exitCode ?? r.signal}): ${r.stderr.slice(0, 200)}`
+      `comenq isdone could not tell (${r.exitCode ?? r.signal}): ${r.stderr.slice(0, 200)}`
     );
   }
-  return {
-    resumeText:
-      `comenq request QUEUE_ID has left the queue: ${r.stdout.trim()}. ` +
-      'Confirm how it ended, then observe the review on the intended head.',
-  };
+  const outcome = r.stdout.trim();
+  if (outcome === 'posted' || outcome.startsWith('posted ')) {
+    return {
+      resumeText:
+        `comenq request QUEUE_ID is done: ${outcome}. The comment was posted; ` +
+        'that is not a review. Observe the review on the intended head.',
+    };
+  }
+  if (outcome.startsWith('removed')) {
+    return {
+      resumeText:
+        `comenq request QUEUE_ID left the queue without a confirmed post: ${outcome}. ` +
+        'Check the pull request for the comment before queueing it again.',
+    };
+  }
+  throw new Error(`comenq isdone printed an unrecognized outcome: ${outcome.slice(0, 200)}`);
 }
 ```
 
-When `comenq isdone --help` fails, register this template instead: read the
+For an older `comenq` or `comenqd`, register this template instead: read the
 queue and match the identifier column exactly. This cannot tell a posted
 request from a removed one, so confirm the outcome with `comenq hist` on the
 wake.

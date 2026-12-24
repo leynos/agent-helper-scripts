@@ -1714,11 +1714,14 @@ as proof of a clean review.
 The Lody handoff detects Lody from `LODY_SESSION_ID` (or the `lody_automation`
 tool, for an agent that has it). The templates run on the Lody host with a
 limited environment, so they need `gh` logged in under `HOME` without a token,
-and `comenq` with an explicit `--socket`; the `isdone` predicate does not test
-for support or fall back itself. The agent runs `comenq isdone --help` before
-registering and selects the `isdone` template when it succeeds, or the
-`comenq list` template, which matches the identifier exactly, when it fails; an
-`isdone` predicate registered against a release that lacks the command throws.
+and `comenq` with an explicit `--socket`. The `isdone` predicate reads both the
+exit status and standard output: a `posted` line and a `removed` line both exit
+`0` and resume with different instructions, `1` keeps waiting, and `2` throws,
+as does an unrecognized outcome. It does not test for support or fall back
+itself. The agent runs `comenq isdone` once before registering and selects the
+`comenq list` template, which matches the identifier exactly, when the client
+does not know the subcommand or the daemon is too old for it. `--help` is not a
+sufficient probe, because it succeeds against an older daemon.
 
 Actions monitoring requires an authenticated `gh` CLI and `jq`. For a
 github.com pull request the scrutineer first tries `vk watch`, which is
