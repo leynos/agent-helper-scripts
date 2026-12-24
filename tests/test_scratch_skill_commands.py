@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import tomllib
 
+from hypothesis import example, given, settings, strategies as st
 import pytest
 
 from scratch_skill_support import (
@@ -337,41 +338,112 @@ def _obstacles(command: str, result: subprocess.CompletedProcess[str]) -> list[s
     return _inspection_reasons(command, result)
 
 
-def _run_reviewed(
-    checkout: Checkout, command: str, reviewed: set[int]
-) -> subprocess.CompletedProcess[str]:
+def _retry_reviewed(
+    run: Callable[[str], subprocess.CompletedProcess[str]],
+    read: Callable[[int], Process | None],
+    user: int,
+    command: str,
+    reviewed: set[int],
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run a command, reviewing what may be, until inspection stops nothing.
 
     The user's systemd processes cannot be inspected, so they are added to
     ``reviewed`` and passed to the command, as the skill says. It is run again
-    while only processes that have gone stand in the way. Anything else fails a
-    required run at once and is otherwise returned as it is.
+    while only processes that have gone stand in the way, and returns its last
+    result with the reasons it is still blocked, if any.
     """
-    held: list[str] = []
+    blockers: list[str] = []
     for _ in range(ATTEMPTS):
         shown = command + _flags(reviewed)
-        result = checkout.run(shown)
+        result = run(shown)
         blockers = _obstacles(shown, result)
         if not blockers:
-            return result
+            return result, []
         for blocker in blockers:
             assert UNINSPECTED.fullmatch(blocker), (
                 f"only process inspection may block {shown}: {blockers}"
             )
         pids = [int(blocker.rsplit(" ", 1)[-1]) for blocker in blockers]
         added, held = review_processes(
-            {pid: _read_process(pid) for pid in pids}, os.getuid(), frozenset(reviewed)
+            {pid: read(pid) for pid in pids}, user, frozenset(reviewed)
         )
         reviewed |= added
         if held:
-            break
-    if checkout.required:
-        reasons = held or [f"still changing after {ATTEMPTS} attempts: {blockers}"]
+            return result, held
+    return result, [f"still changing after {ATTEMPTS} attempts: {blockers}"]
+
+
+def _run_reviewed(
+    checkout: Checkout, command: str, reviewed: set[int]
+) -> subprocess.CompletedProcess[str]:
+    """Run a reviewed command here; a required run must not stay blocked."""
+    result, held = _retry_reviewed(
+        checkout.run, _read_process, os.getuid(), command, reviewed
+    )
+    if held and checkout.required:
         pytest.fail(
-            f"REQUIRE_GIT_SCRATCH is set but {command} is blocked:\n"
-            + "\n".join(reasons)
+            f"REQUIRE_GIT_SCRATCH is set but {command} is blocked:\n" + "\n".join(held)
         )
     return result
+
+
+def _refusal_for(pid: int, command: str) -> subprocess.CompletedProcess[str]:
+    """Stand in for a command refused over one uninspected process."""
+    refusal = {
+        "error": f"Process inspection incomplete for PID {pid}",
+        "error_kind": "refusal",
+    }
+    return subprocess.CompletedProcess(command, 1, "", json.dumps(refusal))
+
+
+def test_a_process_that_has_gone_leads_to_another_run() -> None:
+    """Nothing is left to review, so the command is simply run again."""
+    shown: list[str] = []
+
+    def run(command: str) -> subprocess.CompletedProcess[str]:
+        """Refuse the first run over one process, then succeed."""
+        shown.append(command)
+        if len(shown) == 1:
+            return _refusal_for(7, command)
+        return subprocess.CompletedProcess(command, 0, "{}", "")
+
+    result, held = _retry_reviewed(run, lambda _: None, 1000, "probe", set())
+
+    assert (result.returncode, held) == (0, []), "the second run must be accepted"
+    assert shown == ["probe", "probe"], "it must run again, reviewing nothing"
+
+
+def test_a_held_process_stops_at_once() -> None:
+    """Another user's process cannot be reviewed away by trying again."""
+    shown: list[str] = []
+
+    def run(command: str) -> subprocess.CompletedProcess[str]:
+        """Refuse every run over the same process."""
+        shown.append(command)
+        return _refusal_for(7, command)
+
+    stranger = Process(1001, "S", b"(sd-pam)\0")
+    _, held = _retry_reviewed(run, lambda _: stranger, 1000, "probe", set())
+
+    assert shown == ["probe"], "a held process must end the attempts"
+    assert held == ["PID 7: uid 1001, command '(sd-pam)'"], "it must be named"
+
+
+def test_the_attempts_are_bounded() -> None:
+    """A new departed process every time ends after ``ATTEMPTS`` runs."""
+    shown: list[str] = []
+
+    def run(command: str) -> subprocess.CompletedProcess[str]:
+        """Refuse every run over a process not named before."""
+        shown.append(command)
+        return _refusal_for(len(shown), command)
+
+    _, held = _retry_reviewed(run, lambda _: None, 1000, "probe", set())
+
+    assert len(shown) == ATTEMPTS, "the command must not be run without limit"
+    assert held[0].startswith(f"still changing after {ATTEMPTS} attempts"), (
+        "an exhausted run must say why it stayed blocked"
+    )
 
 
 def _promotion() -> str:
@@ -459,10 +531,10 @@ def test_a_handwritten_manifest_is_audited_renewed_and_previewed(
     checkout: Checkout,
 ) -> None:
     """The fallback manifest is one the command accepts once it is installed."""
-    example = manifest_example_text().replace(
+    manifest_text = manifest_example_text().replace(
         "2026-10-04T12:00:00Z", "2999-01-01T00:00:00Z"
     )
-    task = _write_by_hand(checkout, "recovery", "pr-123-rebase", example)
+    task = _write_by_hand(checkout, "recovery", "pr-123-rebase", manifest_text)
     before = tomllib.loads((task / "scratch.toml").read_text(encoding="utf-8"))
 
     report = _read_only(
@@ -487,23 +559,20 @@ def test_a_handwritten_manifest_is_audited_renewed_and_previewed(
     _assert_only_unexpired_or_uninspected(preview)
 
 
-def test_an_expired_handwritten_task_is_removed_only_with_its_token(
+def _previewed_expired_task(
     checkout: Checkout,
-) -> None:
-    """A wrong or absent token keeps the task; the preview's token removes it.
+) -> tuple[Path, str, str | None, set[int]]:
+    """Write an expired experiment by hand and preview its removal.
 
-    The user's systemd processes cannot be inspected, so they are passed as
-    reviewed, to the preview and to every confirmation, as the skill says. A
-    host where something else blocks issues no token. That is accepted unless
-    ``REQUIRE_GIT_SCRATCH`` is set, as in CI, where removal must happen.
+    Returns the task, the documented command, the token issued and the processes
+    passed as reviewed.
     """
-    example = (
+    manifest_text = (
         manifest_example_text()
         .replace('retention = "recovery"', 'retention = "experiment"')
         .replace("2026-10-04T12:00:00Z", "2026-09-21T12:00:00Z")
     )
-    task = _write_by_hand(checkout, "experiments", "old-probe", example)
-    manifest = (task / "scratch.toml").read_text(encoding="utf-8")
+    task = _write_by_hand(checkout, "experiments", "old-probe", manifest_text)
     clean = _documented("clean", CATEGORY="experiments", TASK="old-probe")
 
     reviewed: set[int] = set()
@@ -515,6 +584,21 @@ def test_an_expired_handwritten_task_is_removed_only_with_its_token(
     assert (token is None) is bool(preview["blockers"]), (
         "a token must be issued exactly when nothing blocks"
     )
+    return task, clean, token, reviewed
+
+
+def test_an_expired_handwritten_task_is_removed_only_with_its_token(
+    checkout: Checkout,
+) -> None:
+    """A wrong or absent token keeps the task; the preview's token removes it.
+
+    The user's systemd processes cannot be inspected, so they are passed as
+    reviewed, to the preview and to every confirmation, as the skill says. A
+    host where something else blocks issues no token. That is accepted unless
+    ``REQUIRE_GIT_SCRATCH`` is set, as in CI, where removal must happen.
+    """
+    task, clean, token, reviewed = _previewed_expired_task(checkout)
+    manifest = (task / "scratch.toml").read_text(encoding="utf-8")
 
     for wrong in ("0" * 64, ""):
         confirm = f"{clean} --confirm {shlex.quote(wrong)}"
@@ -544,3 +628,36 @@ def test_an_expired_handwritten_task_is_removed_only_with_its_token(
         assert task.is_dir(), "a refused confirmation must keep the task"
         return
     assert not task.exists(), "the preview's token must remove the task"
+
+
+def test_no_other_token_removes_the_task(checkout: Checkout) -> None:
+    """Arbitrary text and near misses of the issued token are all refused."""
+    task, clean, token, reviewed = _previewed_expired_task(checkout)
+    if token is None:
+        pytest.skip("this host's processes block the preview, so no token exists")
+    manifest = (task / "scratch.toml").read_bytes()
+    changed = ("0" if token[0] != "0" else "1") + token[1:]
+    near_misses = [token[:-1], changed, token.upper(), f" {token}", f"{token} "]
+
+    @settings(max_examples=10, deadline=None, database=None)
+    @given(
+        wrong=st.text(
+            st.characters(exclude_characters="\0", exclude_categories=["Cs"]),
+            max_size=80,
+        ).filter(lambda text: text != token)
+    )
+    def refused(wrong: str) -> None:
+        """Require one token to be refused and to change nothing."""
+        # The ``=`` form keeps a value that starts with ``-`` a value.
+        command = f"{clean} --confirm={shlex.quote(wrong)}"
+        result = _run_reviewed(checkout, command, set(reviewed))
+        assert result.returncode == 1, f"the token {wrong!r} must be refused"
+        assert task.is_dir(), f"the token {wrong!r} must not remove the task"
+        assert (task / "scratch.toml").read_bytes() == manifest, (
+            f"the token {wrong!r} must leave the manifest as it was"
+        )
+
+    for near_miss in near_misses:
+        assert near_miss != token, "a near miss must differ from the issued token"
+        refused = example(wrong=near_miss)(refused)
+    refused()

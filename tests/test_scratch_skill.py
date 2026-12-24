@@ -338,6 +338,25 @@ def test_manifest_contract_names_required_optional_and_conditional_rules() -> No
     assert "Reproducible data should name the command or source needed to rebuild it." in layout
 
 
+def _paragraph(opening: str) -> str:
+    """Return the layout contract's one paragraph that starts with ``opening``."""
+    paragraphs = [_normalize(block) for block in _read(LAYOUT_PATH).split("\n\n")]
+    matches = [block for block in paragraphs if block.startswith(opening)]
+    assert len(matches) == 1, f"the contract needs one paragraph opening {opening!r}"
+    return matches[0]
+
+
+def test_manifest_contract_states_the_timestamp_and_provenance_rules() -> None:
+    """The rules the parsed checks assume are the ones the contract states."""
+    fields = _paragraph("Required fields are")
+    assert "UTC timestamps, ending in `Z` or `+00:00`;" in fields, (
+        "the field rules must say how a UTC timestamp ends"
+    )
+    recovery = _paragraph('For `retention = "recovery"`')
+    optional = "The `source_ref`, `source_commit` and `capture` fields are optional."
+    assert optional in recovery, "the recovery rules must list the optional fields"
+
+
 def test_retention_and_cleanup_preserve_owned_and_unique_recovery_data() -> None:
     """Deletion decisions check safety before expiry and require exact approval."""
     _, skill = _frontmatter_and_body()

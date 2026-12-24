@@ -1,4 +1,13 @@
-"""Read the commands and examples the scratch skill publishes, for its tests."""
+"""Read the commands and examples the scratch skill publishes, for its tests.
+
+The commands come from ``skills/scratch/SKILL.md`` and the manifest example
+from ``skills/scratch/references/layout.md``. The module also builds the linked
+worktree the tests run in and the cleaned environment for it, and decides which
+uninspected processes may be passed as reviewed.
+
+``test_scratch_skill.py``, ``test_scratch_skill_commands.py`` and
+``test_scratch_skill_review.py`` import it. It holds no tests.
+"""
 
 from __future__ import annotations
 
