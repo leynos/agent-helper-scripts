@@ -24,6 +24,7 @@ from pathlib import Path
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 import pytest
+from scrutineer_diagnostics import outcome
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "agents" / "scripts"
 BASH = shutil.which("bash")
@@ -125,9 +126,13 @@ def run_batch(body: str, cases: list[tuple], names: str) -> list[list[str]]:
             check=False,
             timeout=60,
         )
-    assert (completed.returncode, completed.stderr) == (0, ""), completed.stderr
-    lines = completed.stdout.split("\n")[:-1]
-    assert len(lines) == len(cases), "every case prints one line"
+        assert (completed.returncode, completed.stderr) == (0, ""), outcome(
+            Path(work), completed
+        )
+        lines = completed.stdout.split("\n")[:-1]
+        assert len(lines) == len(cases), outcome(
+            Path(work), completed, "every case prints one line"
+        )
     return [line.split(SEP) for line in lines]
 
 
@@ -151,15 +156,15 @@ def test_the_policy_never_shortens_a_known_back_off(cases: list[tuple]) -> None:
     for case, (chosen,) in zip(cases, results, strict=True):
         now, retry, reset, quota, existing = case
         backoff = int(chosen)
-        assert backoff >= existing, case
+        assert backoff >= existing, (case, chosen)
         if retry:
-            assert backoff >= now + int(retry), case
+            assert backoff >= now + int(retry), (case, chosen)
         if reset and int(reset) > now:
-            assert backoff >= int(reset), case
+            assert backoff >= int(reset), (case, chosen)
         if quota:
             remaining, reset_at = map(int, quota.split())
             if remaining == 0 and reset_at > 0:
-                assert backoff >= max(now + 60, reset_at), case
+                assert backoff >= max(now + 60, reset_at), (case, chosen)
 
 
 @SETTINGS
@@ -234,16 +239,16 @@ def test_the_quota_is_probed_only_when_no_header_or_state_bounds_the_wait(
         future_reset = int(reset) if reset and int(reset) > now else 0
         wanted = not retry and not future_reset and existing <= now
         out_of_time = wanted and 0 < deadline <= now
-        assert probed == str(int(wanted and not out_of_time)), case
+        assert probed == str(int(wanted and not out_of_time)), (case, result)
         if out_of_time:
-            assert due.split() == ["core", str(now + 60)], case
-            assert (int(backoff), blocked) == (existing, "0"), case
+            assert due.split() == ["core", str(now + 60)], (case, result)
+            assert (int(backoff), blocked) == (existing, "0"), (case, result)
             continue
-        assert due == "0", case
+        assert due == "0", (case, result)
         known = [existing, future_reset, now + int(retry) if retry else 0]
-        assert int(backoff) >= max(known), case
+        assert int(backoff) >= max(known), (case, result)
         if probed != "1":
-            assert blocked == str(int(max(known) <= now)), case
+            assert blocked == str(int(max(known) <= now)), (case, result)
 
 
 # -- fetch_rate_limit_state -------------------------------------------------------- #
@@ -271,10 +276,10 @@ def test_the_probe_never_outlasts_the_deadline(cases: list[tuple]) -> None:
     for case, (state, due) in zip(cases, results, strict=True):
         deadline, now, _repo, host = case
         if 0 < deadline <= now:
-            assert (state, due) == ("", "1"), case
+            assert (state, due) == ("", "1"), (case, (state, due))
             continue
         bound = min(5, deadline - now) if deadline else 5
-        assert (state, due) == (f"{bound}s {host}", "0"), case
+        assert (state, due) == (f"{bound}s {host}", "0"), (case, (state, due))
 
 
 # -- recovery and clock ------------------------------------------------------ #
@@ -323,14 +328,20 @@ def test_recovery_takes_the_latest_known_bound_or_blocks(cases: list[tuple]) -> 
         status, asked, backoff, blocked, kept = result
         if not_before == "" or budget == 0:
             expected = "0" if not_before == "" else "1"
-            assert (status, asked, blocked) == (expected, "", "0"), case
-            assert (int(backoff), kept) == (existing, str(int(not_before != ""))), case
+            assert (status, asked, blocked) == (expected, "", "0"), (case, result)
+            assert (int(backoff), kept) == (existing, str(int(not_before != ""))), (
+                case,
+                result,
+            )
             continue
         usable = answer not in {"", "0"}
         expected = "2" if usable else "3"
-        assert (status, asked, kept) == (expected, f"{min(budget, 5)}s {host}", "0"), case
+        assert (status, asked, kept) == (expected, f"{min(budget, 5)}s {host}", "0"), (
+            case,
+            result,
+        )
         latest = max(int(answer), not_before, existing) if usable else existing
-        assert (int(backoff), blocked) == (latest, str(int(not usable))), case
+        assert (int(backoff), blocked) == (latest, str(int(not usable))), (case, result)
 
 
 @SETTINGS
@@ -408,7 +419,7 @@ def test_a_checkpoint_confirms_only_clean_current_evidence(
             expected = "confirm"
         else:
             expected = "continue"
-        assert decision == expected, case
+        assert decision == expected, (case, decision)
 
 
 @SETTINGS
@@ -438,4 +449,4 @@ def test_a_confirmation_is_terminal_only_for_clean_current_evidence(
             expected = "terminal"
         else:
             expected = "continue"
-        assert decision == expected, case
+        assert decision == expected, (case, decision)

@@ -391,8 +391,9 @@ def test_no_time_left_for_the_url_read_starts_none(tmp_path: Path) -> None:
     )
 
 
+#: The listener outlives a slow poll; the script stops it at the deadline.
 _EVENT_AND_NOTICE = (
-    "sleep 0.3; echo '{}'; echo 'Listening for events' >&2; exec sleep 2"
+    "sleep 0.3; echo '{}'; echo 'Listening for events' >&2; exec sleep 20"
 )
 
 

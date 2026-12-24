@@ -1507,7 +1507,7 @@ review-thread collector.
 
 ### Scrutineer test helpers
 
-Five modules under `tests/` support the Scrutineer procedure tests, one per
+Six modules under `tests/` support the Scrutineer procedure tests, one per
 concern:
 
 - `scrutineer_gh_fixtures.py`: canned `gh` output, `Assignment` and the option
@@ -1522,6 +1522,9 @@ concern:
   when a script or a library function it reaches starts to use one.
 - `scrutineer_harness.py`: prerequisites, the isolated child environment, the
   guard against a real `gh`, `preamble()` and `run_script()`.
+- `scrutineer_diagnostics.py`: `outcome()`, the message for an assertion on a
+  script's result. It reports the exit status, both output streams and the
+  files left in the test's directory.
 
 - `Assignment` names the expected candidate. `base_oid` is the commit ID
   compared with the live base, distinct from the `base_ref` branch name.
