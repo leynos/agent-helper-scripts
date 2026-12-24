@@ -458,7 +458,10 @@ def test_concurrent_example_generated_batches_keep_order_and_bounds(
         )
         assert [result.stdout.strip() for result in aggregate.results] == [
             f"result-{index}" for index in range(len(exit_codes))
-        ], "generated completion orders must not reorder the results"
+        ], (
+            "generated completion orders must not reorder the results: "
+            f"{[(r.exit_code, r.stdout, r.stderr) for r in aggregate.results]}"
+        )
         assert aggregate.failures == expected_failures, (
             "failure positions must match the generated non-zero outcomes"
         )
