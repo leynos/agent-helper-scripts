@@ -1934,9 +1934,10 @@ between the manifest, the instructions and the shipped files.
 `tests/test_scrutineer_library.py` covers option parsing and child bookkeeping
 in `scrutineer-common`, and `tests/test_scrutineer_rate_limit_properties.py`
 states the rate-limit and checkpoint rules as properties.
-`tests/test_vk_watch_procedure.py` runs `scrutineer-vk-watch` against a stub
-`vk`, `gh` and `date`, and covers every exit code, the rerun, the deadline
-arithmetic, the evidence numbering and the live head and base check.
+`tests/test_scrutineer_terminal_guards.py` holds both waits back from a wrong
+success. `tests/test_vk_watch_procedure.py` runs `scrutineer-vk-watch` against
+a stub `vk`, `gh` and `date`, and covers every exit code, the rerun, the
+deadline arithmetic, the evidence numbering and the live head and base check.
 `tests/test_subagent_definitions.py` pins the Scrutineer models and
 load-bearing instruction requirements, including foreground-only monitoring and
 the PR review workflow; update those contract assertions when the authoritative

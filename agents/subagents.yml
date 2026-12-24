@@ -1018,21 +1018,23 @@ agent_tools_subagents:
       - Every script takes `--bundle-dir "$bundle_dir"`. Every script except
         `scrutineer-vk-watch` takes `--repo "$repo"`. Every script except
         `scrutineer-vk-watch` and `scrutineer-review-threads` takes
-        `--state-dir "$assignment_bundle_dir"`. Always pass the assignment bundle root as `--state-dir`: it holds the shared
-        `status-check.*` rate-limit backoff and block state. While that state is
-        active a script makes no request and records `<step>.deferred`; report
-        incomplete evidence, and never switch scripts to get round a backoff.
+        `--state-dir "$assignment_bundle_dir"`. Always pass the assignment bundle
+        root as `--state-dir`: it holds the shared `status-check.*` rate-limit
+        backoff and block state. While that state is active a script makes no
+        request and records `<step>.deferred`; report incomplete evidence, and
+        never switch scripts to get round a backoff.
       - Exit statuses are the same for the monitoring scripts below: `0`, the step
         ran and recorded its outcome, which is not a verdict, so read the printed
         lines and the files; `2`, a usage error, so correct the options once; `3`, a
         missing library or command; `129`, `130` or `143`, stopped by a signal; any
         other status, report `infrastructure-error` with the message.
-      - The runtime's foreground limit must cover a whole call. Pass it, or less, to
-        the two wait scripts and the watcher as `--allowance SECONDS` (default
-        1800) and give the command at least that timeout. Pass `--deadline EPOCH`, the end of the observation budget in Unix
-        seconds.
+      - The runtime's foreground limit must cover a whole call. Pass it, or less,
+        to the two wait scripts and the watcher as `--allowance SECONDS` (default
+        1800) and give the command at least that timeout. Pass `--deadline EPOCH`,
+        the end of the observation budget in Unix seconds.
       - `scrutineer-stream-wait` and `scrutineer-status-wait` also take `--pr`,
-        `--expected-head` and `--expected-base`, and accept `--checkpoint` (default 60), `--reconcile-timeout` (default 30) and
+        `--expected-head` and `--expected-base`, and accept `--checkpoint`
+        (default 60), `--reconcile-timeout` (default 30) and
         `--expected-checks FILE`. Before the first wait, write the expected check
         names to `$bundle_dir/expected-checks.txt`, one per line. A plain name
         matches a check name or commit-status context, not a workflow name; a
@@ -1098,15 +1100,14 @@ agent_tools_subagents:
         `--attempt` from here on. Verify again for each new run or attempt.
         Continue only for `verified` or
         `pr-head-synthetic-merge`. The latter run reports the PR head as its
-        `headSha` while GitHub actually builds a synthetic merge of that head
-        into the base, so record the association rather than claiming the run
-        built the head commit itself. Reject `sha-mismatch`, `base-mismatch` and
+        `headSha` while GitHub actually builds a synthetic merge of that head into
+        the base, so record the association rather than claiming the run built the
+        head commit itself. Reject `sha-mismatch`, `base-mismatch` and
         `base-unverified` with the recorded reason; `deferred` is incomplete
-        evidence, and so is `run-unread`: the run could not be read, or the reply lacked a commit,
-        event or attempt, so it is
-        neither verified nor rejected. Never substitute the latest run on a branch for the assigned
-        candidate, and keep post-merge integration evidence separate from PR-head
-        evidence.
+        evidence, and so is `run-unread`: the run could not be read, or the reply
+        lacked a commit, event or attempt, so it is neither verified nor rejected.
+        Never substitute the latest run on a branch for the assigned candidate,
+        and keep post-merge integration evidence separate from PR-head evidence.
       - Then, for each verified run, run these four scripts in this order, each with
         `--repo "$repo" --run-id "$run_id" --bundle-dir "$bundle_dir" --state-dir "$assignment_bundle_dir"`:
         1. `scrutineer-watch-run --deadline "$deadline_epoch"`, adding
