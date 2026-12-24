@@ -12,10 +12,11 @@
 # `live_candidate_matches` are pure predicates; `decide_checkpoint` and
 # `decide_confirmation` are pure decisions over the `dc_*` variables.
 #
-# `fetch_provider_rollup_to` writes the provider evidence into the directory it
-# is given, unlike other writes, which the entry scripts own (ADR 0010): the
+# Three functions here write files (ADR 0010). `fetch_provider_rollup_to` owns
+# the shared provider evidence and writes it into the directory it is given: the
 # files record the read itself, and both waits need the same ones.
-# `fetch_live_candidate` writes the files its caller names.
+# `fetch_live_candidate` writes the files its caller names, and
+# `record_superseded` writes `attempt.superseded`.
 #
 # These functions share their caller's variables on purpose (ADR 0010).
 # Inputs: `bundle_dir`, `repo`, `pr_number`, `expected_head` and

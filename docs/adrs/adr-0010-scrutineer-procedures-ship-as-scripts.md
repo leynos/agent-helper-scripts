@@ -39,19 +39,26 @@ for the same reason.
   contract of `scrutineer-vk-watch` rather than its source.
 - Each entry script still owns the reads and writes of one procedure, so that
   the order of requests and evidence can be read in one place; the libraries
-  hold the rules they share. Options are set only by the option parser, never
-  taken from the caller's environment.
+  hold the rules they share, and the shared writes listed below. Options are
+  set only by the option parser, never taken from the caller's environment.
 - Writing evidence is what every entry script is for, including shared
   rate-limit state when a read meets a limit. Each script's usage lists what it
   writes and removes, and a test runs every script and compares. The scripts
   keep their names, and rate-limit recovery stays inside the steps that need
   it: a separate step would be one more thing for the agent to remember or skip.
 
-One write sits in a library: `fetch_provider_rollup_to` in `scrutineer-checks`
-writes the provider evidence (`provider-pages.jsonl`, `provider.json`,
-`provider-graphql.headers` and `provider-graphql.stderr`). That evidence is a
-record of the read itself, both waits need the same files, and moving the
-writes into the entry scripts would copy the code into each.
+Some writes sit in the libraries, because more than one entry script needs the
+same files:
+
+- `fetch_provider_rollup_to` in `scrutineer-checks` owns the shared provider
+  evidence: `provider-pages.jsonl`, `provider.json`, `provider-graphql.headers`
+  and `provider-graphql.stderr`. That evidence is a record of the read itself,
+  both waits need the same files, and moving the writes into the entry scripts
+  would copy the code into each.
+- `fetch_live_candidate` in `scrutineer-checks` writes the files its caller
+  names, and `record_superseded` writes `attempt.superseded`.
+- `scrutineer-rate-limit` writes and removes the shared rate-limit state,
+  `status-check.*`.
 
 ## Shared variables
 
