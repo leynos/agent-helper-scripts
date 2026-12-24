@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Latest-attempt and candidate recheck.
+#
+# `gh run watch` does not pin an attempt and a stream event does not identify
+# one. A changed identity marks the old evidence superseded; its verdict is
+# never transferred to the new one.
+#
+# The variables the code reads are set by scrutineer_parse_options.
+# shellcheck disable=SC2154,SC2043
+set -euo pipefail
+
+scrutineer_script=${0##*/}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+for library in scrutineer-common scrutineer-rate-limit scrutineer-checks; do
+  if [ ! -r "$script_dir/$library" ]; then
+    printf '%s: missing library %s; install it with install-sub-agents\n' \
+      "$scrutineer_script" "$script_dir/$library" >&2
+    exit 3
+  fi
+done
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-checks"
+
+usage() {
+  cat <<'USAGE'
+Usage: scrutineer-recheck-attempt [options]
+
+Recheck the latest attempt and candidate identity before hand-off.
+
+Required:
+  --repo [HOST/]OWNER/REPO     repository
+  --run-id ID                  Actions run ID
+  --attempt NUMBER             run attempt the evidence is for
+  --bundle-dir DIR             existing evidence directory to write into
+  --state-dir DIR              assignment bundle root holding the shared status-check.* state
+Optional:
+  --pr NUMBER                  pull request number
+  --expected-head SHA          PR head the assignment names
+  --expected-base SHA          PR base commit the assignment names
+  --deadline EPOCH             end of the observation budget, in Unix seconds
+  --call-deadline EPOCH        bound of this call (default: recorded in the watch call)
+  --watch-call DIR             watch-call-* directory (default: named by BUNDLE/watch-latest)
+  --reconcile-timeout SECONDS  bound on each status read (default 30)
+  --help                       show this help
+
+Writes:
+  BUNDLE/recheck.json
+  BUNDLE/recheck.stderr
+  BUNDLE/recheck.deferred
+  BUNDLE/recheck-base.stderr
+  BUNDLE/recheck-base.deferred
+  BUNDLE/verification.incomplete
+  BUNDLE/attempt.superseded
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  STATE/status-check.recovery-due
+  attempt.superseded: the attempt, head or base moved.
+  verification.incomplete: a failed read or a reply with no usable attempt.
+  The .deferred files: a backoff or block. STATE files: on a rate limit.
+
+Removes:
+  STATE/status-check.deferred
+
+Prints:
+  recheck_status= and latest_attempt= lines
+
+Exit status:
+  0    the step ran and recorded its outcome; read stdout and the files
+  2    usage error; nothing was requested
+  3    a library or required command is missing
+  129, 130, 143  stopped by HUP, INT or TERM; children are stopped and joined
+  other          the script failed; report infrastructure-error
+USAGE
+}
+
+scrutineer_parse_options "repo run-id attempt bundle-dir state-dir pr expected-head expected-base deadline call-deadline watch-call reconcile-timeout" "$@"
+scrutineer_require_options --repo "$repo" --run-id "$run_id" \
+  --attempt "$attempt" --bundle-dir "$bundle_dir" \
+  --state-dir "$status_state_dir"
+if [ -n "$pr_number" ]; then
+  scrutineer_require_options --expected-head "$expected_head" \
+    --expected-base "$expected_base"
+fi
+scrutineer_require_commands gh jq timeout cat date grep head rm sed
+scrutineer_trap_children
+scrutineer_load_watch_call
+recheck_status=0
+latest_attempt=""
+deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
+clear_expired_deferral
+live_deferred=0
+if status_gate_active; then
+  live_deferred=1
+fi
+if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
+  {
+    printf 'recheck deferred: '
+    cat "$deferred_file" 2>/dev/null || true
+  } > "$bundle_dir/recheck.deferred"
+else
+  recheck_seconds=$(read_seconds "${reconcile_timeout_seconds:-30}" \
+    "${call_deadline:-$deadline_epoch}")
+  timeout "${recheck_seconds}s" \
+    gh run view "$run_id" --repo "$repo" \
+      --json attempt,status,conclusion,headSha \
+    > "$bundle_dir/recheck.json" 2> "$bundle_dir/recheck.stderr" \
+    || recheck_status=$?
+  if [ "$recheck_status" -ne 0 ]; then
+    printf 'recheck read incomplete: exit=%s\n' "$recheck_status" \
+      > "$bundle_dir/verification.incomplete"
+    if rate_limit_reported "$bundle_dir/recheck.stderr"; then
+      probe_and_record_rate_limit "$bundle_dir/recheck.stderr"
+    fi
+  fi
+  recheck_base_skipped=0
+  if [ -n "${pr_number:-}" ] && status_gate_active; then
+    printf 'recheck base read deferred: backoff or block\n' \
+      > "$bundle_dir/recheck-base.deferred"
+    recheck_base_skipped=1
+  fi
+  if [ -n "${pr_number:-}" ] && [ "$recheck_base_skipped" -eq 0 ]; then
+    recheck_base_status=0
+    recheck_base_json=$(timeout "${recheck_seconds}s" \
+      gh pr view "$pr_number" \
+      --repo "$repo" --json headRefOid,baseRefOid \
+      2> "$bundle_dir/recheck-base.stderr") \
+      || recheck_base_status=$?
+    if [ "$recheck_base_status" -ne 0 ] \
+      && rate_limit_reported \
+        "$bundle_dir/recheck-base.stderr"; then
+      probe_and_record_rate_limit "$bundle_dir/recheck-base.stderr" graphql
+    fi
+    recheck_head=$(printf '%s' "$recheck_base_json" \
+      | jq -r '.headRefOid // ""' 2>/dev/null) || recheck_head=""
+    recheck_base=$(printf '%s' "$recheck_base_json" \
+      | jq -r '.baseRefOid // ""' 2>/dev/null) || recheck_base=""
+    case $(compare_identity "$recheck_base_status" \
+      "$recheck_head" "$expected_head" "$recheck_base" "$expected_base") in
+      unread)
+        printf 'recheck base read incomplete: exit=%s\n' \
+          "$recheck_base_status" \
+          > "$bundle_dir/verification.incomplete"
+        ;;
+      moved)
+        record_superseded \
+          "live $recheck_head/$recheck_base, expected $expected_head/$expected_base"
+        ;;
+    esac
+  fi
+  if [ "$recheck_status" -eq 0 ] \
+    && [ -s "$bundle_dir/recheck.json" ]; then
+    latest_attempt=$(jq -r '.attempt
+        | if type == "number" and . >= 1 and . == floor then tostring
+          else empty end' \
+      "$bundle_dir/recheck.json" 2>/dev/null) || latest_attempt=""
+  fi
+  if [ "$recheck_status" -eq 0 ] && [ -z "$latest_attempt" ]; then
+    printf 'recheck read incomplete: exit=0\n' \
+      > "$bundle_dir/verification.incomplete"
+  fi
+fi
+if [ -n "$latest_attempt" ] && [ "$latest_attempt" != "$attempt" ]; then
+  record_superseded \
+    "latest attempt $latest_attempt, evidence is attempt $attempt"
+fi
+printf 'recheck_status=%s\nlatest_attempt=%s\n' \
+  "$recheck_status" "$latest_attempt"

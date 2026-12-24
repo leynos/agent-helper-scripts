@@ -70,136 +70,59 @@ Use it for a github.com pull request only when `vk watch --help` succeeds and
 lists `--required`; do not decide from the `vk` version, because the subcommand
 is newer than some releases. Without it, use the paths below.
 
-Set `head_sha` and `base_sha` (the candidate's full 40-character head and base
-SHAs), `pr_url`, `evidence_dir` and `vk_deadline`, then run this block.
-`vk_deadline` is the time the observation must end, as Unix seconds, for example
-`vk_deadline=$(( $(date +%s) + 600 ))`. The block works out the time left
+Run the wait with the `scrutineer-vk-watch` script, which `install-sub-agents`
+installs in `~/.local/bin`. Set `head_sha` and `base_sha` (the candidate's full
+40-character head and base SHAs), `pr_url`, `evidence_dir` (an existing
+directory) and `vk_deadline`, then run it. `vk_deadline` is the time the
+observation must end, as Unix seconds, for example
+`vk_deadline=$(( $(date +%s) + 600 ))`. The script works out the time left
 before every invocation, including the rerun, and gives `vk watch` that much as
 `--timeout`, in whole seconds and never more than 24 hours, the longest
 `vk watch` accepts. It keeps stdout, stderr and the exit status of every
-invocation in `evidence_dir`, works under `set -e`, reruns once without
-`--required` when the base requires no checks, and, because `vk watch` pins the
-head but not the base, reads the live head and base once after a pass and
-reports `superseded` if either differs from `head_sha` or `base_sha` (an
-unreadable identity reports `pass-incomplete`). It ends by printing
-`vk_outcome`, `vk_status` and `vk_run`, the number in the last invocation's
-file names (`vk_status` is `none` when no watch ran). Running the block again
-continues the numbering after the highest number in any earlier file, so a
-restart keeps the earlier evidence. It needs `jq`.
+invocation in `evidence_dir`, reruns once without `--required` when the base
+requires no checks, and, because `vk watch` pins the head but not the base,
+reads the live head and base once after a pass, within what is left of the
+budget, and reports `superseded` if either differs from `head_sha` or
+`base_sha` (an unreadable identity reports `pass-incomplete`, as does a budget
+with no time left for the read). It ends by printing `vk_outcome`, `vk_status`
+and `vk_run`, the number in the last invocation's file names (`vk_status` is
+`none` when no watch ran). Running it again continues the numbering after the
+highest number in any earlier file, so a restart keeps the earlier evidence. It
+needs `jq`, and it stops and joins `vk watch` when a signal stops it.
 
 ```bash
-vk_run=0
-for vk_file in "$evidence_dir"/vk-watch-*; do
-  vk_n=${vk_file##*/vk-watch-}
-  vk_n=${vk_n%%.*}
-  case $vk_n in
-    ''|*[!0-9]*) ;;
-    *) if [ "${#vk_n}" -le 9 ] && [ "$((10#$vk_n))" -gt "$vk_run" ]; then
-         vk_run=$((10#$vk_n))
-       fi ;;
-  esac
-done
-vk_status=none
-vk_code=
-vk_spent=no
-vk_watch() {
-  vk_left=$((vk_deadline - $(date +%s)))
-  if [ "$vk_left" -lt 1 ]; then vk_spent=yes; return 0; fi
-  if [ "$vk_left" -gt 86400 ]; then vk_left=86400; fi
-  vk_run=$((vk_run + 1))
-  vk_prefix="$evidence_dir/vk-watch-$vk_run"
-  vk_status=0
-  vk watch "$@" --expect-head "$head_sha" --timeout "${vk_left}s" --json "$pr_url" \
-    >"$vk_prefix.json" 2>"$vk_prefix.err" || vk_status=$?
-  printf '%s\n' "$vk_status" >"$vk_prefix.status"
-  vk_code=$(jq -r '.code // empty' "$vk_prefix.err" 2>/dev/null || true)
-}
-vk_bad=
-case ${vk_deadline:-} in
-  ''|*[!0-9]*|????????????????*)
-    echo "set vk_deadline to a Unix time in seconds, such as" \
-      '$(( $(date +%s) + 600 ))' >&2
-    vk_bad=vk_deadline ;;
-esac
-case ${base_sha:-} in
-  *[!0-9a-f]*) vk_base_ok=no ;;
-  *) [ "${#base_sha}" -eq 40 ] && vk_base_ok=yes || vk_base_ok=no ;;
-esac
-if [ "$vk_base_ok" = no ]; then
-  echo "set base_sha to the full 40-character base SHA of the candidate" >&2
-  vk_bad=${vk_bad:-base_sha}
-fi
-if [ -n "$vk_bad" ]; then
-  vk_outcome=bad-input
-else
-  vk_outcome=
-  vk_watch --required
-  if [ "$vk_status" -eq 5 ] && [ "$vk_code" = no_required_checks ]; then
-    vk_watch
-  fi
-fi
-if [ "$vk_spent" = yes ]; then
-  vk_outcome=no-budget
-elif [ -z "$vk_outcome" ]; then
-  case $vk_status in
-    0) vk_outcome=pass
-       jq -e '.evidence_complete != false and .requirements_complete != false' \
-         "$vk_prefix.json" >/dev/null 2>&1 || vk_outcome=pass-incomplete ;;
-    1) vk_outcome=failed ;;
-    2) case $vk_code in
-         host_config_*|no_config_directory) vk_outcome=fallback ;;
-         *) vk_outcome=usage ;;
-       esac ;;
-    3|5) vk_outcome=fallback ;;
-    4) vk_outcome=superseded ;;
-    8) vk_outcome=timeout ;;
-    130) vk_outcome=interrupted ;;
-    *) vk_outcome=unexpected ;;
-  esac
-fi
-# `vk watch` pins the head but not the base, so a pass is the candidate's only
-# if the pull request still has the candidate's head and base. The identity is
-# read once, after the last watch, and kept beside that watch's files.
-if [ "$vk_outcome" = pass ] || [ "$vk_outcome" = pass-incomplete ]; then
-  vk_live="$evidence_dir/vk-watch-$vk_run.live"
-  vk_live_status=0
-  timeout 30s gh pr view "$pr_url" --json headRefOid,baseRefOid \
-    >"$vk_live.json" 2>"$vk_live.err" || vk_live_status=$?
-  vk_live_head=$(jq -r '.headRefOid // empty' "$vk_live.json" 2>/dev/null || true)
-  vk_live_base=$(jq -r '.baseRefOid // empty' "$vk_live.json" 2>/dev/null || true)
-  if [ "$vk_live_status" -ne 0 ] || [ -z "$vk_live_head" ] || [ -z "$vk_live_base" ]; then
-    vk_outcome=pass-incomplete
-  elif [ "$vk_live_head" != "$head_sha" ] || [ "$vk_live_base" != "$base_sha" ]; then
-    vk_outcome=superseded
-  fi
-fi
-printf 'vk_outcome=%s vk_status=%s vk_run=%s\n' "$vk_outcome" "$vk_status" "$vk_run"
+"$HOME/.local/bin/scrutineer-vk-watch" --pr-url "$pr_url" \
+  --expected-head "$head_sha" --expected-base "$base_sha" \
+  --bundle-dir "$evidence_dir" --deadline "$vk_deadline"
 ```
+
+The script exits 0 whenever it reported an outcome, whatever that outcome is;
+read `vk_outcome`, not the exit status. It exits 2 on a usage error, which
+includes a missing or malformed `--deadline` or `--expected-base`: the message
+names the option, no watch ran, so correct it once. It exits 3 when a command
+it needs is missing; use the fallbacks and record the code.
 
 Act on `vk_outcome` as the exit-code list below states: `pass` is a verdict to
 accept; `pass-incomplete` means read the live check set; `failed` is a verdict
 whose failure logs are captured; `fallback` means use the Event Streams or
 bounded polling paths, which stay with the agent; `usage` means correct the
 invocation once; `superseded`, `timeout`, `interrupted` and `unexpected` are
-reported. Two outcomes come from the inputs, not from `vk`: `no-budget` means
-no time was left to start the watch or its rerun, so the CI evidence is
-incomplete, report it as such and start no watch; `bad-input` means
-`vk_deadline` (Unix seconds) or `base_sha` was missing or malformed, the
-message names it, and no watch ran; correct it once. A `superseded` that
-follows exit 0 (`vk_status=0`) is the live head or base check: the pass belongs
-to an earlier candidate, so reassess the new one. Only a timeout may be
-followed by a new watch, as described below.
+reported. `no-budget` means no time was left to start the watch or its rerun,
+so the CI evidence is incomplete: report it as such and start no watch. A
+`superseded` that follows exit 0 (`vk_status=0`) is the live head or base
+check: the pass belongs to an earlier candidate, so reassess the new one. Only
+a timeout may be followed by a new watch, as described below.
 
-Pass the deadline of the assignment's observation budget as `vk_deadline` and
-run the block as published: it sets `--timeout` from the time left, never above
-24 hours, so do not edit the timeout, and never wrap the block in a shorter
-`timeout`. Run it as one foreground call that stays open until the command
-exits, or as a background task when the runtime reports the task's completion;
-an agent restricted to foreground work, such as the scrutineer, uses the first.
-A runtime that can do neither for that long passes an earlier `vk_deadline` and
-runs the block again after exit 8 while budget remains; the new run takes the
-next evidence number. Stop a watch only through the task or process ID started
-for this wait; never kill by pattern.
+Pass the deadline of the assignment's observation budget as `vk_deadline`: the
+script sets `--timeout` from the time left, never above 24 hours, so never wrap
+it in a shorter `timeout`. Run it as one foreground call that stays open until
+the command exits, or as a background task when the runtime reports the task's
+completion; an agent restricted to foreground work, such as the scrutineer,
+uses the first. A runtime that can do neither for that long passes an earlier
+`vk_deadline` and runs the script again after `vk_outcome=timeout`
+(`vk_status=8`) while budget remains; the new run takes the next evidence
+number. Stop a watch only through the task or process ID started for this wait;
+never kill by pattern.
 
 `vk` authenticates only as a GitHub App installation, so its reads spend the
 App's request allowance, not the caller's REST quota. `--required` decides on
@@ -266,50 +189,50 @@ Record the live PR URL, base, head, and the complete applicable check set
 before listening. The set includes non-required, skipped, and non-Actions
 checks; do not reduce it to `gh pr checks --required`.
 
-The executable observer, including its bounded preflight, shared-backoff gate,
-listener lifecycle, reconciliation, rate-limit persistence, and per-call
-evidence, is published once in
-[`agents/subagents.yml`](https://github.com/leynos/agent-helper-scripts/blob/main/agents/subagents.yml)
-under the scrutineer instructions. This section defines the contract it must
-satisfy rather than restating the script.
+The observer, including its bounded preflight, shared-backoff gate, listener
+lifecycle, reconciliation, rate-limit persistence, and per-call evidence, is the
+`scrutineer-stream-wait` script, published once under
+[`agents/scripts`](https://github.com/leynos/agent-helper-scripts/tree/main/agents/scripts)
+and installed to `~/.local/bin`. Run it, with `--help` for its options and
+exit statuses; do not retype it. This section defines the contract it satisfies.
 
-Record `execution_allowance_seconds` from the runtime's foreground limit
-(default 1800), `status_checkpoint_seconds` from the assignment (default 60),
-and `reconcile_timeout_seconds` (default 30). Record the expected check names
-for this candidate in `$bundle_dir/expected-checks.txt`, one per line, and
-capture the expected head and base. A plain entry matches a check name or
-commit-status context, not a workflow name. Check the shared
-`status-check.backoff` and `status-check.blocked` state before resolving the
-URL; while it is active, record `stop_reason=backoff` and start no listener. A
-rate-limited URL read records the shared state too. A failed copy of a
-non-empty expected-checks input is an observation error, not an empty list. Run
-the listener as a joined background child of one foreground observer call; the
-call does not return until that child is joined. The observer reads the child's
-local logs, reconciles after every attach or reconnect notice and every event,
-and performs an independent status checkpoint at each interval. Each call
-writes to its own `stream-call-*` directory. The listener's own timeout leaves
-a five-second cleanup margin inside the selected bound. Each reconciliation
-reads the complete `statusCheckRollup` from `gh pr view`, not the deduplicated
-`gh pr checks` view, so duplicate names from different providers and optional
-failures remain visible. If `$bundle_dir/expected-checks.txt` is non-empty,
-every named check or context must appear before the set can be terminal. A
-`workflow::name` entry additionally requires a check-suite app slug/name or a
-status creator login from one bounded GraphQL query over the commit's
-`statusCheckRollup.contexts` when the rollup row omits provider identity. That
-query must be complete: an absent connection, a missing cursor, a cursor that
-does not advance, or more than ten pages is incomplete evidence, not a missing
-check, and is left for the next checkpoint. Each read is bounded by
-`reconcile_timeout_seconds` and the remaining call deadline. A failed or
-timed-out `gh pr view` records `observation-error`, as does a `gh pr checks`
-exit other than `0`, `1`, `8`, or `124` or a rate-limit response named on its
-standard error. A `124` is the bounded read itself, not a transport failure. A
-rate-limited `gh pr view` skips the `gh pr checks` request for that checkpoint
-and records the shared backoff or block; a rate-limited `gh pr checks` records
-the same. A `gh pr checks` exit `8` or `124`, or an empty table, keeps the wait
-open until the next complete read, because a rerun can start between the two
-reads. Before a terminal stop, one bounded `gh pr view` read revalidates the
-live head and base; a change records `superseded`. A changed head or base
-records `superseded`, never `terminal`.
+Pass `--allowance` from the runtime's foreground limit (default 1800),
+`--checkpoint` from the assignment (default 60), and `--reconcile-timeout`
+(default 30), all in seconds. Record the expected check names for this
+candidate in `$bundle_dir/expected-checks.txt`, one per line, and capture the
+expected head and base. A plain entry matches a check name or commit-status
+context, not a workflow name. Check the shared `status-check.backoff` and
+`status-check.blocked` state before resolving the URL; while it is active,
+record `stop_reason=backoff` and start no listener. A rate-limited URL read
+records the shared state too. A failed copy of a non-empty expected-checks
+input is an observation error, not an empty list. Run the listener as a joined
+background child of one foreground observer call; the call does not return
+until that child is joined. The observer reads the child's local logs,
+reconciles after every attach or reconnect notice and every event, and performs
+an independent status checkpoint at each interval. Each call writes to its own
+`stream-call-*` directory. The listener's own timeout leaves a five-second
+cleanup margin inside the selected bound. Each reconciliation reads the complete
+`statusCheckRollup` from `gh pr view`, not the deduplicated `gh pr checks`
+view, so duplicate names from different providers and optional failures remain
+visible. If `$bundle_dir/expected-checks.txt` is non-empty, every named check
+or context must appear before the set can be terminal. A `workflow::name` entry
+additionally requires a check-suite app slug/name or a status creator login
+from one bounded GraphQL query over the commit's `statusCheckRollup.contexts`
+when the rollup row omits provider identity. That query must be complete: an
+absent connection, a missing cursor, a cursor that does not advance, or more
+than ten pages is incomplete evidence, not a missing check, and is left for the
+next checkpoint. Each read is bounded by `reconcile_timeout_seconds` and the
+remaining call deadline. A failed or timed-out `gh pr view` records
+`observation-error`, as does a `gh pr checks` exit other than `0`, `1`, `8`, or
+`124` or a rate-limit response named on its standard error. A `124` is the
+bounded read itself, not a transport failure. A rate-limited `gh pr view` skips
+the `gh pr checks` request for that checkpoint and records the shared backoff
+or block; a rate-limited `gh pr checks` records the same. A `gh pr checks` exit
+`8` or `124`, or an empty table, keeps the wait open until the next complete
+read, because a rerun can start between the two reads. Before a terminal stop,
+one bounded `gh pr view` read revalidates the live head and base; a change
+records `superseded`. A changed head or base records `superseded`, never
+`terminal`.
 
 The observer polls only local log files between GitHub reads; the independent
 status checkpoint is the only periodic API read. Each call writes its own
@@ -362,15 +285,21 @@ event does not mean every check completed.
 
 ### Bounded CI polling fallback
 
-Use the scrutineer's published Actions monitoring procedure in
-[`agents/subagents.yml`](https://github.com/leynos/agent-helper-scripts/blob/main/agents/subagents.yml)
+Use the scrutineer's scripts, published under
+[`agents/scripts`](https://github.com/leynos/agent-helper-scripts/tree/main/agents/scripts),
 when the stream does not apply, and to capture run and attempt evidence after
-a stream event. That procedure resolves candidates, verifies every run
-identity, watches with `gh run watch --exit-status`, snapshots the observed
-attempt, and captures private failure logs. When a pull request has no
-candidate Actions run, it reads the complete `statusCheckRollup` directly on
-the same bounded schedule, without a watcher, revalidates the live head and
-base, requires every expected check, and stops on a terminal observation,
+a stream event: `scrutineer-resolve-pr-runs` or
+`scrutineer-resolve-commit-runs`, then for each run `scrutineer-verify-run`,
+`scrutineer-watch-run`, `scrutineer-snapshot-attempt`,
+`scrutineer-recheck-attempt` and `scrutineer-failed-log`;
+`scrutineer-status-wait` covers a pull request with no Actions run. They
+resolve candidates, verify every run identity, watch with
+`gh run watch --exit-status`, snapshot the observed attempt (`run.json` is
+usable only when the snapshot step prints `snapshot=current`), and capture
+private failure logs. When a pull request has no candidate Actions run,
+`scrutineer-status-wait` reads the complete `statusCheckRollup` directly on the
+same bounded schedule, without a watcher, revalidates the live head and base,
+requires every expected check, and stops on a terminal observation,
 supersession, a block, or the call bound. It preserves `status-check.last`
 across calls so the next read is due no more often than every 60 seconds,
 refreshes the Actions run links before a terminal stop so a newly started run
@@ -389,32 +318,32 @@ counts as a completed read; exit `1` is a failed check, not a read error. Any
 other failure preserves a `status-check-<call>-*.error`, leaves
 `status-check.due` set, and records `status-check.backoff` from the later of
 `x-ratelimit-reset` and `Retry-After`. If a rate-limit response names neither,
-the recorder probes the applicable quota's reset within the call bound; a
-usable reset writes a timed backoff, and only when no usable reset is available
-does `status-check.blocked` stop further API calls. A read that fails without
-rate-limit evidence keeps `status-check.due` and its error file without
-starting a backoff. The same shared state gates candidate resolution and
-verification, so a limit observed for one run is not bypassed by switching to
-another; a deferred step records `<step>.deferred` and reports incomplete
-evidence. A call under an active backoff or block skips the watcher and records
-the bounded-call checkpoint; it also writes `status-check.deferred`, which
-defers the attempt snapshot, latest-attempt recheck, and failure-log read so no
-further GitHub request is made until the backoff expires or a reset is
-available. Those deferred reads record `view.deferred`, `recheck.deferred`, or
-`failed-log.deferred` and leave the evidence incomplete. A post-watcher refresh
-runs only when the watcher did not time out and the status checkpoint has
-elapsed again. A watcher that reaches the status checkpoint returns `124` and
-the refresh is deferred to the start of the next call, before the next watcher.
-If all work is terminal, stop rather than restarting the watcher. Each call
-writes its own `watch-call-*` directory, so a later checkpoint cannot overwrite
-an earlier watcher log or bound. Read those statuses no more often than every
-60 seconds while pending, and use the same observation budget. For a PR with
-both an eligible check-suite stream and uncovered commit statuses, keep the
-stream for the covered CI and give only the uncovered statuses their own
-bounded refresh checkpoints; do not switch the whole wait to polling. Respect
-`Retry-After` and rate-limit reset; do not switch transports to bypass backoff.
-If the wait extends past the deadline, record incomplete evidence rather than a
-pass.
+or only a reset that has already passed, the recorder probes the applicable
+quota's reset within the call bound; a usable reset writes a timed backoff, and
+only when no usable reset is available does `status-check.blocked` stop further
+API calls. A read that fails without rate-limit evidence keeps
+`status-check.due` and its error file without starting a backoff. The same
+shared state gates candidate resolution and verification, so a limit observed
+for one run is not bypassed by switching to another; a deferred step records
+`<step>.deferred` and reports incomplete evidence. A call under an active
+backoff or block skips the watcher and records the bounded-call checkpoint; it
+also writes `status-check.deferred`, which defers the attempt snapshot,
+latest-attempt recheck, and failure-log read so no further GitHub request is
+made until the backoff expires or a reset is available. Those deferred reads
+record `view.deferred`, `recheck.deferred`, or `failed-log.deferred` and leave
+the evidence incomplete. A post-watcher refresh runs only when the watcher did
+not time out and the status checkpoint has elapsed again. A watcher that
+reaches the status checkpoint returns `124` and the refresh is deferred to the
+start of the next call, before the next watcher. If all work is terminal, stop
+rather than restarting the watcher. Each call writes its own `watch-call-*`
+directory, so a later checkpoint cannot overwrite an earlier watcher log or
+bound. Read those statuses no more often than every 60 seconds while pending,
+and use the same observation budget. For a PR with both an eligible check-suite
+stream and uncovered commit statuses, keep the stream for the covered CI and
+give only the uncovered statuses their own bounded refresh checkpoints; do not
+switch the whole wait to polling. Respect `Retry-After` and rate-limit reset;
+do not switch transports to bypass backoff. If the wait extends past the
+deadline, record incomplete evidence rather than a pass.
 
 The fallback preserves the exact run ID, attempt, tested commit, workflow
 event, conclusion, and failure logs. A PR-level suite event is transport
@@ -438,17 +367,15 @@ watcher/API failures separately from actual CI failures. Preserve the evidence
 bundle and identify the next observation or supervisor decision needed.
 ```
 
-Fallback watcher operations:
+Fallback watcher operations, each a foreground command that takes `--help`:
 
 ```bash
-# watch_seconds is a positive remaining bound from the scrutineer procedure.
-if [ "${watch_seconds:-0}" -gt 0 ]; then
-  timeout "${watch_seconds}s" gh run watch RUN_ID --repo OWNER/REPO \
-    --exit-status --interval 30
-fi
-# Retrieve failed-step logs only through the scrutineer's gated step: it
-# requires no active shared backoff and a current completed non-success
-# attempt snapshot.
+scrutineer-watch-run --repo OWNER/REPO --run-id RUN_ID --pr PR_NUMBER \
+  --bundle-dir BUNDLE --state-dir ASSIGNMENT_BUNDLE --deadline EPOCH
+# Failed-step logs come only through the gated step: it requires no active
+# shared backoff and a current completed non-success attempt snapshot.
+scrutineer-failed-log --repo OWNER/REPO --run-id RUN_ID --attempt ATTEMPT \
+  --bundle-dir BUNDLE --state-dir ASSIGNMENT_BUNDLE
 ```
 
 If failed-step logs are unavailable, preserve that error and obtain the

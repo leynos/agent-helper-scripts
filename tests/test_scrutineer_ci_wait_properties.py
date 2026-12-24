@@ -1,8 +1,7 @@
 """Property checks for the published stream-wait decision logic.
 
-Each property executes the Scrutineer stream snippet verbatim from
-`agents/subagents.yml` against the streaming fake `gh`. The generated inputs
-vary the rollup, the expected-check set, candidate movement, transport
+Each property runs `scrutineer-stream-wait` against the streaming fake `gh`.
+The generated inputs vary the rollup, the expected-check set, candidate movement, transport
 failures, and the shared gate state, so the assertions test the shipped
 procedure rather than a separate model.
 """
@@ -17,7 +16,7 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from scrutineer_actions_support import MISSING_PREREQUISITES
+from scrutineer_harness import MISSING_PREREQUISITES
 from test_scrutineer_stream_observer import ObserverOptions, _run_observer
 
 pytestmark = pytest.mark.skipif(

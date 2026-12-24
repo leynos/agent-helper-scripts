@@ -64,3 +64,12 @@ subagent.
 - It refuses a Codex `config.toml` that is not valid TOML. Earlier releases
   could produce one, by appending a second `[features]` table; the installer
   removes that block before parsing, but only if the block is unedited.
+
+## Addendum (2026-12-24): the role's scripts are now compared
+
+The parity pin moved to `d8a8db7476570274443dd2b8f3ea8a6c76242d5f`, whose role
+installs declared scripts. The statement above that the pinned role predates
+the scripts step, so that the parity gate does not compare the two, no longer
+applies. The installer now reserves the names of the executables the role owns.
+The parity gate compares the files in `~/.local/bin`, their modes and the
+retired ones, and checks the reserved names against the role's own lists.

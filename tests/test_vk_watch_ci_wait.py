@@ -35,6 +35,7 @@ MIGRATION_GUIDE = (ROOT / "docs/v0-3-0-migration-guide.md").read_text(
 )
 
 VK_GUIDE = "https://github.com/leynos/vk/blob/main/docs/users-guide.md"
+VK_SCRIPT = (ROOT / "agents/scripts/scrutineer-vk-watch").read_text(encoding="utf-8")
 PREFER_VK_WATCH_URL = (
     "https://github.com/leynos/agent-helper-scripts/blob/main/"
     "skills/pr-babysitting/references/operations.md#prefer-vk-watch"
@@ -123,25 +124,31 @@ def test_contract_is_optional_and_probed_by_help_not_version() -> None:
 
 
 def test_contract_names_the_invocation() -> None:
-    """The block must pin the head and wait for the required set."""
+    """The section must run the script, which pins the head and the required set."""
     contract = _contract()
 
-    assert "vk_watch --required" in contract, (
-        "the block must start with the required-set watch"
+    assert (
+        'scrutineer-vk-watch" --pr-url "$pr_url" \\ --expected-head "$head_sha" '
+        '--expected-base "$base_sha" \\ --bundle-dir "$evidence_dir" '
+        '--deadline "$vk_deadline"'
+    ) in contract, "the section must publish the script's invocation"
+    assert "vk_watch --required" in VK_SCRIPT, (
+        "the script must start with the required-set watch"
     )
-    assert '--expect-head "$head_sha" --timeout "${vk_left}s" --json "$pr_url"' in (
-        contract
-    ), "the block must pin the head, ask for JSON and set the timeout from the budget"
+    assert (
+        '--expect-head "$expected_head" --timeout "${vk_left}s" --json "$pr_url"'
+        in VK_SCRIPT
+    ), "the script must pin the head, ask for JSON and set the timeout from the budget"
     assert "full 40-character head and base SHAs" in contract, (
         "the contract must demand the full head and base SHAs"
     )
-    assert "never wrap the block in a shorter `timeout`" in contract, (
+    assert "never wrap it in a shorter `timeout`" in contract, (
         "the contract must forbid a shorter outer timeout"
     )
 
 
 def test_contract_takes_the_deadline_from_its_caller() -> None:
-    """The timeout comes from the caller's deadline, not from a number in the block."""
+    """The timeout comes from the caller's deadline, not from a fixed number."""
     contract = _contract()
 
     for phrase in (
@@ -149,27 +156,29 @@ def test_contract_takes_the_deadline_from_its_caller() -> None:
         "works out the time left before every invocation, including the rerun",
         "never more than 24 hours",
         "`no-budget` means no time was left",
-        "`bad-input` means `vk_deadline` (Unix seconds) or `base_sha` was missing",
+        "exits 2 on a usage error, which includes a missing or malformed "
+        "`--deadline` or `--expected-base`",
+        "exits 0 whenever it reported an outcome",
         "reads the live head and base once after a pass",
         "reports `superseded` if either differs from `head_sha` or `base_sha`",
-        "do not edit the timeout",
     ):
         assert phrase in contract, f"the contract must state: {phrase}"
-    assert "--timeout 45m" not in contract, "the block must not hard-code a timeout"
+    assert "--timeout 45m" not in VK_SCRIPT, "the script must not hard-code a timeout"
 
 
 def test_the_scrutineer_passes_its_deadline_and_reports_missing_budget() -> None:
-    """The scrutineer rule must match the block: deadline in, no watch without time."""
+    """The scrutineer rule must match the script: deadline in, no watch without time."""
     bullet = _scrutineer_vk_bullet()
 
     for phrase in (
         "`vk_deadline`",
         "remaining observation budget",
-        "without editing its timeout",
         "starts no watch when no time is left",
         "`no-budget` is reported as incomplete CI evidence",
-        "`base_sha` (the assigned head and base)",
+        "with the assigned head and base",
         "reports `superseded` if either differs from the assignment",
+        "a usage error (exit 2, such as a malformed base or deadline) is "
+        "corrected once",
     ):
         assert phrase in bullet, f"the scrutineer rule must state: {phrase}"
 
@@ -338,12 +347,13 @@ def test_scrutineer_refers_to_the_contract_and_stays_foreground() -> None:
     )
 
 
-def test_scrutineer_runs_the_block_and_names_its_files() -> None:
-    """The bullet points to the block and says where its files go."""
+def test_scrutineer_runs_the_script_and_names_its_files() -> None:
+    """The bullet runs the script and says where its files go."""
     bullet = _scrutineer_vk_bullet()
 
     for phrase in (
-        'evidence_dir="$bundle_dir"',
+        'scrutineer-vk-watch --pr-url "$pr_url"',
+        '--bundle-dir "$bundle_dir"',
         "vk-watch-N.json",
         "vk-watch-N.err",
         "vk-watch-N.status",
@@ -351,7 +361,7 @@ def test_scrutineer_runs_the_block_and_names_its_files() -> None:
     ):
         assert phrase in bullet, f"the bullet must say {phrase!r}"
     assert "vk_status=$?" not in bullet, (
-        "the capture steps live in the block, not in the bullet"
+        "the capture steps live in the script, not in the bullet"
     )
 
 

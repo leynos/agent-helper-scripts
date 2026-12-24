@@ -1,7 +1,7 @@
 """Error handling for the fallback commit-status checkpoint.
 
-The fallback publishes a `gh run watch` snippet that refreshes commit statuses
-around each bounded watcher call. These tests execute that snippet against the
+The fallback ships `scrutineer-watch-run`, which refreshes commit statuses
+around each bounded watcher call. These tests execute it against the
 argument-validating `gh` double with failed reads, failing checks, and
 rate-limit responses, so a missing status result cannot be recorded as a
 completed checkpoint and a complete failed-check table is not mistaken for one.
@@ -18,20 +18,24 @@ from pathlib import Path
 
 import pytest
 from cmd_mox import CmdMox, EnvironmentManager, skip_if_unsupported
-from scrutineer_actions_support import (
-    MISSING_PREREQUISITES,
+from scrutineer_gh_double import GhDouble
+from scrutineer_gh_fixtures import (
     PENDING_ROLLUP,
     PR_CHECKS_TSV,
     TERMINAL_ROLLUP,
     Assignment,
-    GhDouble,
     GhDoubleOptions,
+)
+from scrutineer_harness import (
+    MISSING_PREREQUISITES,
     assert_gh_is_doubled,
     child_environment,
     preamble,
     run_script,
-    shared_rate_limit_snippet,
-    snippet_containing,
+)
+from scrutineer_script_steps import (
+    shared_libraries,
+    script_step,
 )
 
 skip_if_unsupported()
@@ -57,13 +61,13 @@ def _run_fallback(
     *,
     bundle: Path | None = None,
     budget: int = 300,
-    snippets: typ.Sequence[str] = ("gh run watch",),
+    steps: typ.Sequence[str] = ("scrutineer-watch-run",),
     bindings: str = "",
     assignment: Assignment | None = None,
     expected_exit: int = 0,
     environment_extra: dict[str, str] | None = None,
 ) -> tuple[GhDouble, Path]:
-    """Run the selected published fallback snippets once, in order."""
+    """Run the selected fallback scripts once, in order."""
     assignment = assignment or Assignment()
     bundle = bundle or (tmp_path / "bundle")
     bundle.mkdir(parents=True, exist_ok=True)
@@ -83,9 +87,9 @@ def _run_fallback(
         completed = run_script(
             bindings
             + preamble(assignment, deadline_offset=budget)
-            + shared_rate_limit_snippet()
+            + shared_libraries()
             + "\n"
-            + "\n".join(snippet_containing(name) for name in snippets),
+            + "\n".join(script_step(name) for name in steps),
             bundle_dir=bundle,
             environment=environment,
         )
@@ -183,11 +187,11 @@ def test_primary_rate_limit_uses_the_reset(tmp_path: Path) -> None:
                 f"x-ratelimit-reset: {reset_at}\n"
             ),
         },
-        snippets=(
-            "gh run watch",
-            "--json status,conclusion",
-            "--json attempt,status,conclusion,headSha",
-            "--log-failed",
+        steps=(
+            "scrutineer-watch-run",
+            "scrutineer-snapshot-attempt",
+            "scrutineer-recheck-attempt",
+            "scrutineer-failed-log",
         ),
     )
 
@@ -254,11 +258,11 @@ def test_rate_limit_without_reset_blocks_retries(tmp_path: Path) -> None:
             "pr_checks_exit": 8,
             "pr_checks_stderr": "HTTP 403: API rate limit exceeded.\n",
         },
-        snippets=(
-            "gh run watch",
-            "--json status,conclusion",
-            "--json attempt,status,conclusion,headSha",
-            "--log-failed",
+        steps=(
+            "scrutineer-watch-run",
+            "scrutineer-snapshot-attempt",
+            "scrutineer-recheck-attempt",
+            "scrutineer-failed-log",
         ),
     )
 
@@ -336,7 +340,7 @@ def test_status_only_refresh_reconciles_the_complete_rollup(
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -362,7 +366,7 @@ def test_status_only_refresh_requires_the_expected_check(
         },
         bundle=bundle,
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"
@@ -386,7 +390,7 @@ def test_status_only_refresh_records_supersession(tmp_path: Path) -> None:
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -405,7 +409,7 @@ def test_status_only_refresh_stops_on_a_block(tmp_path: Path) -> None:
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=30,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
     )
 
     assert len(double.calls("pr", "view")) == 1
@@ -430,7 +434,7 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
         tmp_path,
         options,
         budget=300,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="execution_allowance_seconds=2\nstatus_checkpoint_seconds=5\n",
     )
 
@@ -448,7 +452,7 @@ def test_status_only_refresh_preserves_the_interval_across_calls(
         options,
         bundle=bundle,
         budget=300,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="execution_allowance_seconds=10\nstatus_checkpoint_seconds=5\n",
     )
     elapsed = time.monotonic() - started
@@ -475,7 +479,7 @@ def test_status_only_refresh_discovers_new_actions_runs(tmp_path: Path) -> None:
             "pr_checks": PR_CHECKS_TSV,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
     )
 
     assert len(double.calls("pr", "checks")) == 1
@@ -493,7 +497,7 @@ def test_status_only_refresh_records_a_bounded_call(tmp_path: Path) -> None:
             "pr_checks": _STATUS_ONLY_CHECKS,
         },
         budget=300,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="execution_allowance_seconds=2\n",
     )
 
@@ -510,7 +514,7 @@ def test_status_only_link_refresh_failure_is_incomplete(tmp_path: Path) -> None:
             "pr_checks_exit": 2,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
     )
 
     assert (bundle / "status-only.stop").read_text().strip() == "observation-error"
@@ -528,7 +532,7 @@ def test_status_only_pending_row_keeps_the_wait_open(tmp_path: Path) -> None:
             ],
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -546,7 +550,7 @@ def test_watcher_rate_limit_defers_the_snapshot(tmp_path: Path) -> None:
             "pr_checks_output": "Makefile gates\tpass\t1s\t\t\n",
             "pr_checks_exit": 8,
         },
-        snippets=("gh run watch", "--json status,conclusion"),
+        steps=("scrutineer-watch-run", "scrutineer-snapshot-attempt"),
     )
 
     assert (bundle / "status-check.backoff").is_file()
@@ -566,7 +570,7 @@ def test_status_only_revalidates_the_candidate_before_stopping(
             "pr_view_head_sequence": [Assignment().expected_sha, "head2"],
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
     )
 
     assert (bundle / "status-only.stop").read_text().strip() == "superseded"
@@ -585,7 +589,7 @@ def test_status_only_confirmation_rate_limit_is_recorded(
             "pr_view_rate_limit_after": 1,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -603,7 +607,7 @@ def test_status_only_confirmation_requires_both_ids(tmp_path: Path) -> None:
             "pr_view_omit_base_after": 1,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -628,7 +632,7 @@ def test_status_only_discovers_a_pending_new_run(tmp_path: Path) -> None:
             "pr_checks_exit": 8,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -670,7 +674,7 @@ def test_status_only_confirmation_discovers_a_new_run(tmp_path: Path) -> None:
             "pr_checks_exit": 8,
         },
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -711,7 +715,7 @@ def test_status_only_discovered_run_is_verified(
         tmp_path,
         options,
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings="status_checkpoint_seconds=1\n",
     )
 
@@ -729,12 +733,12 @@ def test_status_only_discovered_run_is_verified(
         {"watch_exit": 1},
         bundle=bundle,
         budget=10,
-        snippets=(
-            "candidate_state=",
-            "gh run watch",
-            "--json status,conclusion",
-            "--json attempt,status,conclusion,headSha",
-            "--log-failed",
+        steps=(
+            "scrutineer-verify-run",
+            "scrutineer-watch-run",
+            "scrutineer-snapshot-attempt",
+            "scrutineer-recheck-attempt",
+            "scrutineer-failed-log",
         ),
         assignment=dc.replace(Assignment(), run_id=discovered),
     )
@@ -793,12 +797,13 @@ def test_blocked_state_defers_failure_logs(tmp_path: Path) -> None:
         json.dumps({"status": "completed", "conclusion": "failure"}),
         encoding="utf-8",
     )
+    (bundle / "snapshot.state").write_text("current\n", encoding="utf-8")
     (bundle / "status-check.blocked").touch()
     double, _ = _run_fallback(
         tmp_path,
         {},
         bundle=bundle,
-        snippets=("--log-failed",),
+        steps=("scrutineer-failed-log",),
     )
 
     assert double.calls("run", "view") == []
@@ -813,7 +818,7 @@ def test_verification_rejects_a_run_built_for_another_base(
         tmp_path,
         {"run_base": "older-base"},
         budget=10,
-        snippets=("candidate_state=",),
+        steps=("scrutineer-verify-run",),
     )
 
     superseded = (bundle / "attempt.superseded").read_text()
@@ -828,7 +833,7 @@ def test_verification_rejects_a_run_without_a_bound_base(
         tmp_path,
         {"run_base": ""},
         budget=10,
-        snippets=("candidate_state=",),
+        steps=("scrutineer-verify-run",),
     )
 
     reason = (bundle / "verification.incomplete").read_text()
@@ -843,7 +848,7 @@ def test_verification_run_base_rate_limit_is_incomplete(
         tmp_path,
         {"run_base_rate_limit": True},
         budget=10,
-        snippets=("candidate_state=",),
+        steps=("scrutineer-verify-run",),
     )
 
     assert (bundle / "verification.incomplete").is_file()
@@ -856,7 +861,7 @@ def test_verification_records_a_base_mismatch(tmp_path: Path) -> None:
         tmp_path,
         {"pr_view_base": "release"},
         budget=10,
-        snippets=("candidate_state=",),
+        steps=("scrutineer-verify-run",),
     )
 
     assert (bundle / "attempt.superseded").is_file()
@@ -897,7 +902,7 @@ def test_recheck_timed_backoff_skips_the_base_read(tmp_path: Path) -> None:
             ),
         },
         budget=10,
-        snippets=("--json attempt,status,conclusion,headSha",),
+        steps=("scrutineer-recheck-attempt",),
     )
 
     assert (bundle / "status-check.backoff").is_file()
@@ -935,11 +940,11 @@ def test_recheck_block_skips_the_base_read(tmp_path: Path) -> None:
             "recheck_exit": 1,
             "recheck_stderr": "HTTP 403: API rate limit exceeded.\n",
         },
-        snippets=(
-            "gh run watch",
-            "--json status,conclusion",
-            "--json attempt,status,conclusion,headSha",
-            "--log-failed",
+        steps=(
+            "scrutineer-watch-run",
+            "scrutineer-snapshot-attempt",
+            "scrutineer-recheck-attempt",
+            "scrutineer-failed-log",
         ),
     )
 
@@ -988,7 +993,7 @@ def test_status_only_provider_pending_run_keeps_the_wait_open(
         },
         bundle=bundle,
         budget=5,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"
@@ -1039,7 +1044,7 @@ def test_status_only_provider_rate_limit_holds(
         },
         bundle=bundle,
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"
@@ -1081,7 +1086,7 @@ def test_status_only_provider_present_run_matches(tmp_path: Path) -> None:
         },
         bundle=bundle,
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"
@@ -1130,7 +1135,7 @@ def _run_status_only_provider(
         options,
         bundle=bundle,
         budget=10,
-        snippets=("Status-only pull requests",),
+        steps=("scrutineer-status-wait",),
         bindings=(
             "status_checkpoint_seconds=1\n"
             f"expected_checks_file={shlex.quote(str(expected))}\n"

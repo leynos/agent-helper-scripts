@@ -1,7 +1,7 @@
 """Behavioural tests for the published foreground stream observer.
 
-The scrutineer manifest publishes the stream wait as one foreground shell
-procedure. These tests extract that procedure verbatim and run it against a
+The stream wait ships as `scrutineer-stream-wait`, one foreground script. These
+tests run it against a
 fake `gh` that streams an attach notice before sleeping, so reconciliation must
 happen while the listener is still attached. The fake also exercises the
 complete check rollup, expected-check validation, candidate changes, read
@@ -22,11 +22,13 @@ import time
 from pathlib import Path
 
 import pytest
-from scrutineer_actions_support import (
+from scrutineer_harness import (
     MISSING_PREREQUISITES,
     assert_gh_is_doubled,
-    shared_rate_limit_snippet,
-    snippet_containing,
+)
+from scrutineer_script_steps import (
+    shared_libraries,
+    script_step,
 )
 
 BASH = shutil.which("bash")
@@ -241,7 +243,7 @@ def _run_observer(
     """Run the published observer against the streaming fake `gh`."""
     return _run_composed(
         tmp_path,
-        ("gh event listen",),
+        ("scrutineer-stream-wait",),
         options or ObserverOptions(),
     )
 
@@ -251,7 +253,7 @@ def _run_composed(
     needles: tuple[str, ...],
     options: ObserverOptions,
 ) -> Outcome:
-    """Run published snippets in order in one shell."""
+    """Run the scripts in order in one shell."""
     bundle = options.bundle or (tmp_path / "bundle")
     bundle.mkdir(parents=True, exist_ok=True)
     if options.expected_checks is not None:
@@ -267,9 +269,9 @@ def _run_composed(
             BASH,
             "-c",
             _preamble(options)
-            + shared_rate_limit_snippet()
+            + shared_libraries()
             + "\n"
-            + "\n".join(snippet_containing(needle) for needle in needles),
+            + "".join(script_step(needle) for needle in needles),
         ],
         env=environment,
         text=True,
@@ -930,7 +932,7 @@ def test_preview_denial_falls_through_to_the_status_only_fallback(
     """A preview denial leaves the composed fallback runnable."""
     outcome = _run_composed(
         tmp_path,
-        ("gh event listen", "Status-only pull requests"),
+        ("scrutineer-stream-wait", "scrutineer-status-wait"),
         ObserverOptions(
             notice="Listening for events.",
             preview_denied=True,
@@ -948,8 +950,8 @@ def test_preview_denial_falls_through_to_the_status_only_fallback(
 @pytest.mark.parametrize(
     "needles",
     [
-        ("gh event listen", "Status-only pull requests"),
-        ("Status-only pull requests", "gh event listen"),
+        ("scrutineer-stream-wait", "scrutineer-status-wait"),
+        ("scrutineer-status-wait", "scrutineer-stream-wait"),
     ],
     ids=("stream-then-status-only", "status-only-then-stream"),
 )

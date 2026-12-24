@@ -105,3 +105,9 @@ agent_tools_subagents:
     providers:
       claude:
         enabled: false
+agent_tools_subagent_scripts:
+  - name: fixture-tool
+  - name: fixture-library
+    kind: library
+  - name: fixture-retired
+    state: absent
