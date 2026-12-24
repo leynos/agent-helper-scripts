@@ -15,6 +15,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+from hypothesis import given, settings, strategies as st
 import pytest
 import yaml
 
@@ -23,8 +24,9 @@ from scratch_skill_support import (
     REPO_ROOT,
     SKILL_PATH,
     SKILL_ROOT,
+    clean_environment,
     make_linked_worktree,
-    root_assignment,
+    probe_root,
     shell_commands,
 )
 
@@ -181,7 +183,9 @@ def test_sidecars_keep_worktrees_scratch_categories_and_system_temp_separate() -
         assert f"<repository>.scratch/{category}/" in skill
     for category in ("active", "recovery", "evidence", "experiments", "cache"):
         assert f"|-- {category}/" in layout or f"`-- {category}/" in layout
-    assert "system temporary directory" in " ".join(skill.split())
+    assert "system temporary directory" in " ".join(skill.split()), (
+        "session-only data must be sent to the system temporary directory"
+    )
 
 
 def test_manifest_example_is_a_complete_recovery_task(tmp_path: Path) -> None:
@@ -286,6 +290,34 @@ def test_manifest_timestamps_reject_other_iso8601_forms(value: str) -> None:
         _assert_rfc3339_utc(value, "created_at")
 
 
+@settings(max_examples=200, deadline=None)
+@given(
+    moment=st.datetimes(),
+    fraction=st.text(alphabet="0123456789", max_size=9),
+    suffix=st.one_of(
+        st.sampled_from(["Z", "+00:00", "-00:00"]),
+        st.builds(
+            "{}{:02d}:{:02d}".format,
+            st.sampled_from("+-"),
+            st.integers(0, 23),
+            st.integers(0, 59),
+        ),
+    ),
+)
+def test_manifest_timestamps_accept_only_a_zero_utc_offset(
+    moment: datetime, fraction: str, suffix: str
+) -> None:
+    """Any fraction is allowed; of all offsets only ``Z`` and ``+00:00`` are."""
+    value = moment.replace(microsecond=0).isoformat()
+    value += (f".{fraction}" if fraction else "") + suffix
+
+    if suffix in {"Z", "+00:00"}:
+        _assert_rfc3339_utc(value, "created_at")
+    else:
+        with pytest.raises(AssertionError, match="RFC 3339 UTC form"):
+            _assert_rfc3339_utc(value, "created_at")
+
+
 def test_manifest_contract_names_required_optional_and_conditional_rules() -> None:
     """The prose retains the schema boundaries that the parsed example exercises."""
     layout = _normalize(_read(LAYOUT_PATH))
@@ -346,7 +378,10 @@ def test_every_shown_command_names_the_sidecar() -> None:
     """A linked worktree's default root is wrong, so examples pass ``--root``."""
     commands = [line for line in shell_commands() if line.startswith("git scratch ")]
 
-    assert {"create", "update", "audit"} <= {line.split()[2] for line in commands}
+    shown = {line.split()[2] for line in commands}
+    assert {"create", "update", "audit"} <= shown, (
+        "the shell block must show create, update and audit"
+    )
     for command in commands:
         assert command.split()[2] in SUBCOMMANDS, command
         assert '--root "$root"' in command, command
@@ -356,39 +391,86 @@ def test_every_shown_command_names_the_sidecar() -> None:
         assert name in SUBCOMMANDS, inline
         if name in {"audit", "clean", "migrate"}:
             assert '--root "$root"' in inline, inline
-    assert "with the wrong root an empty audit looks like a clean one" in _normalize(
-        skill
-    )
+    warning = "with the wrong root an empty audit looks like a clean one"
+    assert warning in _normalize(skill), "the skill must warn about the wrong root"
+
+
+def _documented_root_case(tmp_path: Path, name: str, *, bare: bool) -> None:
+    """Require the documented lines to name the first entry's sidecar."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = clean_environment(home)
+    main = tmp_path / "My Projects" / name
+    linked = tmp_path / "My Projects" / f"{name}.worktrees" / "topic"
+    make_linked_worktree(main, linked, env=env, bare=bare)
+
+    for shell in ("bash", "zsh"):
+        if shutil.which(shell) is None:
+            continue
+        found = probe_root(linked, env, shell)
+        assert found.returncode == 0, f"{shell} must run the lines\n{found.stderr}"
+        assert found.stdout == f"{main}.scratch", (
+            f"{shell} must select the sidecar beside the first worktree entry"
+        )
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
 @pytest.mark.parametrize(
     ("name", "bare"),
-    [("Example", False), ("My Example", False), ("Example.git", True)],
+    [
+        ("Example", False),
+        ("My Example", False),
+        ("Example\nTwo", False),
+        ("Example.git", True),
+    ],
 )
 def test_the_documented_root_follows_the_first_worktree_entry(
     tmp_path: Path, name: str, bare: bool
 ) -> None:
-    """The snippet names a sidecar beside the first entry Git lists.
+    """The lines name a sidecar beside the first entry Git lists.
 
     For a bare repository that entry is not a checkout and the sidecar keeps its
     ``.git`` suffix, which is why the text says to check the name.
     """
-    main = tmp_path / "My Projects" / name
-    linked = tmp_path / "My Projects" / f"{name}.worktrees" / "topic"
-    make_linked_worktree(main, linked, bare=bare)
-
-    found = subprocess.run(
-        ["bash", "-c", f'{root_assignment()}\nprintf %s "$root"'],
-        cwd=linked,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-
-    assert found == f"{main}.scratch"
+    _documented_root_case(tmp_path, name, bare=bare)
     _, skill = _frontmatter_and_body()
-    assert "check the name if that entry is a bare repository" in _normalize(skill)
+    assert "check the name if that entry is a bare repository" in _normalize(skill), (
+        "the skill must warn about a bare first entry"
+    )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_repository_variables_do_not_reach_the_temporary_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller's index or common directory must not leak into the fixtures."""
+    index = tmp_path / "hostile-index"
+    index.write_bytes(b"not an index")
+    monkeypatch.setenv("GIT_INDEX_FILE", str(index))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(tmp_path / "nowhere"))
+
+    _documented_root_case(tmp_path, "Example", bare=False)
+
+    assert index.read_bytes() == b"not an index", "the caller's index must be untouched"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_the_documented_root_fails_outside_a_repository(
+    tmp_path: Path, shell: str
+) -> None:
+    """Outside a repository the lines stop instead of naming ``.scratch``."""
+    if shutil.which(shell) is None:
+        pytest.skip(f"{shell} is not installed")
+    env = clean_environment(tmp_path) | {"GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    found = probe_root(outside, env, shell)
+
+    assert found.returncode != 0, "the lines must fail outside a repository"
+    assert found.stdout == "", "no sidecar may be named outside a repository"
+    assert "not in a Git repository" in found.stderr, "the failure must say why"
 
 
 def test_removal_by_hand_defers_to_the_unmount_procedure() -> None:
@@ -396,8 +478,12 @@ def test_removal_by_hand_defers_to_the_unmount_procedure() -> None:
     _, skill = _frontmatter_and_body()
     prose = _normalize(skill)
 
-    assert "unmount every mount inside it" in prose
-    assert "docs/users-guide.md#retiring-a-task-that-holds-links" in prose
+    assert "unmount every mount inside it" in prose, (
+        "removal by hand must unmount first"
+    )
+    assert "docs/users-guide.md#retiring-a-task-that-holds-links" in prose, (
+        "removal by hand must link git-donkey's procedure"
+    )
     assert "findmnt" not in prose, "Refer to the procedure instead of copying it"
 
 
@@ -405,7 +491,15 @@ def test_hosts_without_the_command_have_a_manual_fallback() -> None:
     """The fallback says how to tell, and keeps the authorization rules."""
     layout = _normalize(_read(LAYOUT_PATH))
 
-    assert "## Hosts without a current `git scratch`" in layout
-    assert "git scratch update --help" in layout
-    assert "write the manifest above by hand" in layout
-    assert "follow the same review and authorization rules" in layout
+    assert "## Hosts without a current `git scratch`" in layout, (
+        "the contract must have a fallback section"
+    )
+    assert "git scratch update --help" in layout, (
+        "the fallback must say how to tell a current command"
+    )
+    assert "write the manifest above by hand" in layout, (
+        "the fallback must give the manual way to create a task"
+    )
+    assert "follow the same review and authorization rules" in layout, (
+        "the fallback must keep the authorization rules"
+    )

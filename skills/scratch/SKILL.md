@@ -33,7 +33,9 @@ sidecar there; Git lists the main checkout first (check the name if that entry
 is a bare repository):
 
 ```shell
-root="$(git worktree list --porcelain | sed -n '1s/^worktree //p').scratch"
+IFS= read -r -d '' first < <(git worktree list --porcelain -z)
+root="${first:?not in a Git repository}"
+root="${root#worktree }.scratch"
 git scratch create experiments issue-42-probe --root "$root" \
   --purpose "Reproduce issue 42" --issue 42
 git scratch create cache issue-42-deps --root "$root" \
