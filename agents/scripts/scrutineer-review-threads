@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# Review-thread collection for GitHub PR agent review monitoring.
+#
+# `isResolved` lives only on GraphQL `PullRequest.reviewThreads`. Two
+# connections page independently:
+#
+# - the outer `reviewThreads` connection advances with `$threadCursor`, taken
+#   from that page's `reviewThreads.pageInfo.endCursor`;
+# - each thread's nested `comments` connection advances with its own
+#   `$commentsCursor`, through a node lookup by thread ID. The outer cursor
+#   cannot advance a nested connection.
+#
+# Every response is kept as it was received. A failed read, a GraphQL error, or
+# a cursor that is missing or does not advance leaves the collection
+# incomplete; it is never read as "no more threads".
+#
+# The variables the code reads are set by scrutineer_parse_options.
+# shellcheck disable=SC2154,SC2016,SC2043,SC2329
+set -euo pipefail
+
+scrutineer_script=${0##*/}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+for library in scrutineer-common scrutineer-rate-limit; do
+  if [ ! -r "$script_dir/$library" ]; then
+    printf '%s: missing library %s; install it with install-sub-agents\n' \
+      "$scrutineer_script" "$script_dir/$library" >&2
+    exit 3
+  fi
+done
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
+
+usage() {
+  cat <<'USAGE'
+Usage: scrutineer-review-threads [options]
+
+Fetch every review thread of a pull request, with every comment, over GraphQL.
+
+Required:
+  --repo [HOST/]OWNER/REPO     repository
+  --pr NUMBER                  pull request number
+  --bundle-dir DIR             existing evidence directory to write into
+Optional:
+  --reconcile-timeout SECONDS  bound on each read (default 30)
+  --help                       show this help
+
+Writes:
+  BUNDLE/review-threads-latest
+  BUNDLE/review-threads-*/threads-*.json
+  BUNDLE/review-threads-*/threads-*.stderr
+  BUNDLE/review-threads-*/thread-*.jsonl
+  BUNDLE/review-threads-*/thread-*-comments-*.json
+  BUNDLE/review-threads-*/thread-*-comments-*.stderr
+  BUNDLE/review-threads-*/all-threads.jsonl
+  BUNDLE/review-threads-*/unresolved.jsonl
+  BUNDLE/review-threads-*/unresolved-threads.json
+  Each call makes a new review-threads-* directory, named by
+  review-threads-latest. unresolved-threads.json is written only when the
+  collection is complete.
+
+Prints:
+  collection=, unresolved= and call_dir= lines
+
+Exit status:
+  0    complete
+  2    usage error; nothing was requested
+  3    a library or required command is missing
+  4    rate limited; apply the rate-limit rule, then retry at most once
+  5    incomplete: a read failed or a page cannot be followed
+  129, 130, 143  stopped by HUP, INT or TERM; children are stopped and joined
+  other          the script failed; report infrastructure-error
+USAGE
+}
+
+scrutineer_parse_options "repo pr bundle-dir reconcile-timeout" "$@"
+scrutineer_require_options --repo "$repo" --pr "$pr_number" \
+  --bundle-dir "$bundle_dir"
+scrutineer_require_commands gh jq timeout cat grep mktemp
+scrutineer_trap_children
+
+scrutineer_resolve_repository "$repo"
+
+threads_query='query($owner: String!, $name: String!, $number: Int!, $threadCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $threadCursor) {
+        nodes {
+          id
+          isResolved
+          path
+          line
+          originalLine
+          comments(first: 100) {
+            nodes {
+              databaseId
+              author { login }
+              body
+              commit { oid }
+              originalCommit { oid }
+              path
+              line
+              originalLine
+              url
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}'
+
+comments_query='query($threadId: ID!, $commentsCursor: String) {
+  node(id: $threadId) {
+    ... on PullRequestReviewThread {
+      id
+      comments(first: 100, after: $commentsCursor) {
+        nodes {
+          databaseId
+          author { login }
+          body
+          commit { oid }
+          originalCommit { oid }
+          path
+          line
+          originalLine
+          url
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}'
+
+call_dir=$(mktemp -d "$bundle_dir/review-threads-XXXXXX")
+printf '%s\n' "$call_dir" > "$bundle_dir/review-threads-latest"
+
+finish() {
+  # finish STATUS COLLECTION UNRESOLVED
+  printf 'collection=%s\nunresolved=%s\ncall_dir=%s\n' "$2" "$3" "$call_dir"
+  exit "$1"
+}
+
+read_page() {
+  # read_page OUTPUT QUERY [gh field arguments...]
+  local output=$1 query=$2
+  local stderr=${output%.json}.stderr
+  shift 2
+  if ! scrutineer_bounded "${reconcile_timeout_seconds:-30}" \
+    gh api graphql --hostname "$repo_host" -f query="$query" "$@" \
+    > "$output" 2> "$stderr"; then
+    if rate_limit_reported  "$stderr" "$output" ; then
+      finish 4 rate-limited unknown
+    fi
+    finish 5 incomplete unknown
+  fi
+  if ! jq -e '(.errors // []) | length == 0' "$output" >/dev/null 2>&1; then
+    if grep -qiE 'rate.?limit' "$output" 2>/dev/null; then
+      finish 4 rate-limited unknown
+    fi
+    finish 5 incomplete unknown
+  fi
+}
+
+# Print the next cursor of the connection at JQ-PATH, or nothing on its last
+# page. Fail when the page cannot be followed, which includes a cursor this
+# connection has given before: following it would never end.
+next_cursor() {
+  # next_cursor FILE JQ-PATH EARLIER-CURSORS, each ending in a newline
+  local has_next cursor
+  # Only a boolean says whether a page is the last.
+  has_next=$(jq -r "$2.pageInfo.hasNextPage
+    | if type == \"boolean\" then tostring else \"unknown\" end" \
+    "$1" 2>/dev/null) || return 1
+  case "$has_next" in
+    false) return 0 ;;
+    true) ;;
+    *) return 1 ;;
+  esac
+  cursor=$(jq -r "$2.pageInfo.endCursor // empty" "$1") || return 1
+  [ -n "$cursor" ] || return 1
+  case $'\n'"$3" in
+    *$'\n'"$cursor"$'\n'*) return 1 ;;
+  esac
+  printf '%s\n' "$cursor"
+}
+
+threads='.data.repository.pullRequest.reviewThreads'
+all="$call_dir/all-threads.jsonl"
+: > "$all"
+thread_cursor=""
+thread_seen=""
+page=0
+while :; do
+  output="$call_dir/threads-$page.json"
+  fields=(-f owner="${repo_path%%/*}" -f name="${repo_path#*/}" -F number="$pr_number")
+  if [ -n "$thread_cursor" ]; then
+    fields+=(-f threadCursor="$thread_cursor")
+  fi
+  read_page "$output" "$threads_query" "${fields[@]}"
+  jq -c "$threads.nodes[]" "$output" >> "$all" 2>/dev/null \
+    || finish 5 incomplete unknown
+  thread_cursor=$(next_cursor "$output" "$threads" "$thread_seen") \
+    || finish 5 incomplete unknown
+  [ -n "$thread_cursor" ] || break
+  thread_seen+=$thread_cursor$'\n'
+  page=$(( page + 1 ))
+done
+
+unresolved="$call_dir/unresolved.jsonl"
+: > "$unresolved"
+index=0
+while IFS= read -r thread; do
+  # Only a boolean says whether a thread is resolved.
+  resolved=$(jq -r \
+    '.isResolved | if type == "boolean" then tostring else "unknown" end' \
+    <<<"$thread" 2>/dev/null) || resolved=unknown
+  case $resolved in
+    true) continue ;;
+    false) ;;
+    *) finish 5 incomplete unknown ;;
+  esac
+  thread_id=$(jq -r '.id' <<<"$thread")
+  thread_file="$call_dir/thread-$index.jsonl"
+  jq -c '.comments.nodes[]' <<<"$thread" > "$thread_file"
+  first="$call_dir/thread-$index-comments-0.json"
+  jq -c '{data: {node: {comments: .comments}}}' <<<"$thread" > "$first"
+  comments='.data.node.comments'
+  cursor=$(next_cursor "$first" "$comments" "") || finish 5 incomplete unknown
+  comment_seen=$cursor$'\n'
+  comment_page=1
+  while [ -n "$cursor" ]; do
+    output="$call_dir/thread-$index-comments-$comment_page.json"
+    read_page "$output" "$comments_query" \
+      -f threadId="$thread_id" -f commentsCursor="$cursor"
+    jq -c "$comments.nodes[]" "$output" >> "$thread_file" 2>/dev/null \
+      || finish 5 incomplete unknown
+    cursor=$(next_cursor "$output" "$comments" "$comment_seen") \
+      || finish 5 incomplete unknown
+    comment_seen+=$cursor$'\n'
+    comment_page=$(( comment_page + 1 ))
+  done
+  jq -c --slurpfile all_comments "$thread_file" \
+    '.comments = {nodes: $all_comments}' <<<"$thread" >> "$unresolved"
+  index=$(( index + 1 ))
+done < "$all"
+
+jq -s '.' "$unresolved" > "$call_dir/unresolved-threads.json"
+finish 0 complete "$index"

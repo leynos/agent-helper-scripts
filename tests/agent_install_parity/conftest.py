@@ -11,9 +11,11 @@ skips.
 from __future__ import annotations
 
 import collections.abc as cabc
+import getpass
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -29,12 +31,26 @@ import df12_ansible_checkout  # noqa: E402
 _ROLE = "ansible/ansible_collections/df12/workstation/roles/agent_tools/tasks"
 _TASKS = (
     "Load agent_tools subagent manifest",
+    "Check the manifest's subagent scripts",
+    "Check the subagent script paths",
+    "Check the subagent script sources stay in the checkout",
+    "Ensure ~/.local/bin directory exists for helper executables",
+    "Install the manifest's subagent scripts",
     "Configure Codex CLI subagents",
     "Configure Claude Code subagents",
     "Configure Factory Droid subagents",
+    "Remove retired subagent scripts",
 )
+_ROLE_ROOT = "ansible/ansible_collections/df12/workstation/roles/agent_tools"
+#: The variables of the role that name executables a script may not replace.
+_NAME_LISTS = ("agent_tools_helper_executables", "agent_tools_reserved_executables")
+_LAUNCHER_PATHS = (
+    "agent_tools_codegraph_launcher_path",
+    "agent_tools_playwright_wrapper_path",
+)
+_FIXTURE_SCRIPTS = Path(__file__).with_name("scripts")
 
-Playbook = cabc.Callable[[str, Path], subprocess.CompletedProcess[str]]
+Playbook = cabc.Callable[..., subprocess.CompletedProcess[str]]
 
 
 @pytest.fixture(scope="session")
@@ -50,25 +66,60 @@ def role_tasks() -> tuple[Path, list[dict[str, object]]]:
     missing = [name for name in _TASKS if name not in by_name]
     assert not missing, f"the pinned role no longer has these tasks: {missing}"
     selected = [by_name[name] for name in _TASKS]
-    selected[0]["ansible.builtin.include_tasks"] = str(
-        root / _ROLE / "subagent_manifest.yml"
-    )
+    for task in selected:
+        if included := task.get("ansible.builtin.include_tasks"):
+            task["ansible.builtin.include_tasks"] = str(root / _ROLE / included)
     return root, selected
+
+
+@pytest.fixture(scope="session")
+def role_names(
+    role_tasks: tuple[Path, list[dict[str, object]]],
+) -> dict[str, object]:
+    """Return the role's own variables that reserve script names.
+
+    Parameters
+    ----------
+    role_tasks : tuple of (Path, list of dict)
+        Checkout root and the role's selected tasks, from the ``role_tasks`` fixture.
+
+    Returns
+    -------
+    dict[str, object]
+        The ``agent_tools_helper_executables`` and ``agent_tools_reserved_executables``
+        lists from ``vars/main.yml``, and the ``agent_tools_codegraph_launcher_path``
+        and ``agent_tools_playwright_wrapper_path`` values from ``defaults/main.yml``,
+        keyed by variable name.
+    """
+    role = role_tasks[0] / _ROLE_ROOT
+    declared = yaml.safe_load((role / "vars/main.yml").read_text(encoding="utf-8"))
+    defaults = yaml.safe_load(
+        (role / "defaults/main.yml").read_text(encoding="utf-8")
+    )
+    return {key: declared[key] for key in _NAME_LISTS} | {
+        key: defaults[key] for key in _LAUNCHER_PATHS
+    }
 
 
 @pytest.fixture
 def playbook(
-    tmp_path: Path, role_tasks: tuple[Path, list[dict[str, object]]]
+    tmp_path: Path,
+    role_tasks: tuple[Path, list[dict[str, object]]],
+    role_names: dict[str, object],
 ) -> Playbook:
     """Return a function that provisions a manifest into a home directory."""
     root, tasks = role_tasks
     work = tmp_path / "ansible"
 
-    def run(manifest: str, home: Path) -> subprocess.CompletedProcess[str]:
+    def run(
+        manifest: str, home: Path, scripts: Path = _FIXTURE_SCRIPTS
+    ) -> subprocess.CompletedProcess[str]:
         """Provision ``manifest`` for the user whose home is ``home``."""
         (work / "helper/agents").mkdir(parents=True, exist_ok=True)
         (work / "helper/agents/subagents.yml").write_text(manifest, encoding="utf-8")
-        play = [{"hosts": "localhost", "gather_facts": False, "tasks": tasks}]
+        shutil.rmtree(work / "helper/agents/scripts", ignore_errors=True)
+        shutil.copytree(scripts, work / "helper/agents/scripts")
+        play = [{"hosts": "localhost", "gather_facts": True, "tasks": tasks}]
         (work / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
         variables = {
             "ansible_connection": "local",
@@ -77,6 +128,10 @@ def playbook(
             "agent_tools_run_runtime_config": True,
             "agent_tools_factory_droid_requested": True,
             "agent_tools_configure_factory_droid_runtime": True,
+            "agent_tools_local_bin_available": True,
+            "agent_tools_subagent_manifest_deferred": False,
+            "agent_tools_user": getpass.getuser(),
+            **role_names,
         }
         env = {
             **os.environ,

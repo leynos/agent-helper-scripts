@@ -8,6 +8,7 @@ rather than silently degrading the provisioned agents.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import cast
 
 import re
@@ -22,6 +23,8 @@ from subagent_manifest import (
 # Every managed subagent that ships a Claude Code provider block. The shared
 # enabled/model contract is asserted once, parametrized over these cases; the
 # per-subagent tool grants are pinned by the dedicated tests below.
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "agents" / "scripts"
+
 CLAUDE_SUBAGENT_MODELS = (
     ("wyvern", "haiku", None),
     ("scribe", "haiku", None),
@@ -493,25 +496,28 @@ def test_scrutineer_initializes_bundle_before_either_monitoring_flow() -> None:
 
 
 def test_scrutineer_paginates_each_review_thread_comment_connection() -> None:
-    """Nested review comments need a cursor independent of reviewThreads."""
-    instructions = _normalized(_scrutineer_instructions())
+    """Nested review comments need a cursor independent of reviewThreads.
 
+    The collector script does the paging; `tests/test_scrutineer_scripts.py`
+    runs it against several pages of both connections.
+    """
+    instructions = _normalized(_scrutineer_instructions())
+    collector = _normalized(_source("scrutineer-review-threads"))
+
+    assert "scrutineer-review-threads --repo" in instructions, (
+        "the Scrutineer instructions must call scrutineer-review-threads with --repo"
+    )
+    assert "each thread's comments connection to the end" in instructions, (
+        "the Scrutineer instructions must page each thread's comments connection to "
+        "the end"
+    )
     for required in (
         "`$threadCursor`",
-        "pass that response's `reviewThreads.pageInfo.endCursor` as `"
-        "$threadCursor` for the next outer page",
-        "separate node lookup for that thread using its ID",
-        "passing the initial thread result's `comments.pageInfo.endCursor` "
-        "as `$commentsCursor` to start the next page",
         "`$commentsCursor`",
-        "pass that same thread's returned `comments.pageInfo.endCursor` as `"
-        "$commentsCursor` in the next node lookup for that thread",
-        "repeating until `comments.pageInfo.hasNextPage` is false",
         "node(id: $threadId)",
         "comments(first: 100, after: $commentsCursor)",
-        "Keep the thread ID with every fetched comment page",
     ):
-        assert required in instructions, (
+        assert required in collector, (
             "Scrutineer must retain independent per-thread pagination: "
             f"{required!r}"
         )
@@ -607,36 +613,56 @@ def test_scrutineer_description_names_stream_default_and_polling_fallback() -> N
     ), "gh run watch must not be presented as the default"
 
 
-@pytest.mark.parametrize(
-    "required",
-    [
-        'gh run watch "$run_id" --repo "$repo" --exit-status',
-        "--interval 30",
-        'timeout "${watch_seconds}s"',
+#: Where each command or evidence name must appear: a script that runs it, or
+#: the instructions that tell the agent about it.
+ACTIONS_EVIDENCE = (
+    ("scrutineer-watch-run", 'gh run watch "$run_id" --repo "$repo" --exit-status'),
+    ("scrutineer-watch-run", "--interval 30"),
+    ("scrutineer-watch-run", 'timeout "${watch_seconds}s"'),
+    (
+        "scrutineer-watch-run",
         "remaining_assignment=$(( deadline_epoch - fallback_start ))",
+    ),
+    (
+        "scrutineer-snapshot-attempt",
         'gh run view "$run_id" --repo "$repo" --attempt "$attempt"',
-        "--json status,conclusion,headSha,attempt,jobs,url",
-        "--log-failed",
-        'gh run view --job "$job_id" --repo "$repo" --log',
-        "watch_status=$?",
-        "Never use `&&` to gate failure-log collection",
-        'run_status=$(jq -r \'.status // "unknown"\'',
-        'if [ "$run_status" = "completed" ]',
-        '[ "$run_conclusion" != "success" ]',
-        "failed-log.omitted",
-        "candidate-runs.txt",
-        "non-actions-checks.txt",
-        "candidates.missing",
-        "candidate-identity.txt",
-        "attempt.superseded",
-        "pr-head-synthetic-merge",
-    ],
+    ),
+    ("scrutineer-snapshot-attempt", "--json status,conclusion,headSha,attempt,jobs,url"),
+    ("scrutineer-failed-log", "--log-failed"),
+    ("instructions", 'gh run view --job "$job_id" --repo "$repo" --log'),
+    ("scrutineer-watch-run", "watch_status=$?"),
+    ("instructions", "Never use `&&` to gate failure-log collection"),
+    ("scrutineer-failed-log", 'run_status=$(jq -r \'.status // "unknown"\''),
+    ("scrutineer-failed-log", 'if [ "$run_status" = "completed" ]'),
+    ("scrutineer-failed-log", '[ "$run_conclusion" != "success" ]'),
+    ("instructions", "failed-log.omitted"),
+    ("instructions", "candidate-runs.txt"),
+    ("instructions", "non-actions-checks.txt"),
+    ("instructions", "candidates.missing"),
+    ("instructions", "candidate-identity.txt"),
+    ("instructions", "attempt.superseded"),
+    ("instructions", "pr-head-synthetic-merge"),
+)
+
+
+def _source(location: str) -> str:
+    """Return the instructions, or the source of one installed script."""
+    if location == "instructions":
+        return _scrutineer_instructions()
+    return (SCRIPTS_DIR / location).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("location", "required"),
+    ACTIONS_EVIDENCE,
+    ids=[required for _, required in ACTIONS_EVIDENCE],
 )
 def test_scrutineer_actions_commands_preserve_failure_evidence(
+    location: str,
     required: str,
 ) -> None:
     """Watching and log collection must retain explicit run and exit identities."""
-    instructions = _normalized(_scrutineer_instructions())
+    instructions = _normalized(_source(location))
 
     assert required in instructions, (
         f"Scrutineer's Actions instructions must retain {required!r}"

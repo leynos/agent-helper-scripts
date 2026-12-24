@@ -1,0 +1,238 @@
+# shellcheck shell=bash
+# Shared code for the scrutineer-* scripts: option parsing, repository names,
+# prerequisite checks, watch-call loading and child-process cleanup.
+#
+# Source this file; it is not executable. Sourcing it only defines functions
+# and the `scrutineer_children` array, and changes no shell options.
+#
+# These functions share their caller's variables on purpose (ADR 0010).
+# Inputs: `scrutineer_script`, set by each entry script; `bundle_dir`, set by
+# the option parser. Outputs: the parser sets every option variable, among
+# them `status_state_dir` and `reconcile_timeout_seconds`;
+# `scrutineer_resolve_repository` sets `repo_host` and `repo_path`;
+# `scrutineer_load_watch_call` sets `watch_call`, `call_deadline` and
+# `active_deadline`; `scrutineer_track` and `scrutineer_forget` keep
+# `scrutineer_children`.
+# shellcheck disable=SC2034,SC2154
+
+# -- Options ----------------------------------------------------------------- #
+
+scrutineer_usage_error() {
+  printf '%s: %s\n' "$scrutineer_script" "$1" >&2
+  printf "Try '%s --help' for the options.\n" "$scrutineer_script" >&2
+  exit 2
+}
+
+# Set every input a procedure reads, so that nothing leaks in from the
+# environment, then parse the options the calling script accepts.
+# Usage: scrutineer_parse_options "<accepted> <names>" "$@"
+scrutineer_parse_options() {
+  local accepted=" $1 " option value
+  shift
+  repo="" pr_number="" pr_url="" run_id="" attempt=""
+  expected_sha="" expected_head="" expected_base=""
+  bundle_dir="" assignment_bundle_dir="" status_state_dir=""
+  deadline_epoch="" execution_allowance_seconds=""
+  status_checkpoint_seconds="" reconcile_timeout_seconds=""
+  log_timeout_seconds="" attempt_root=""
+  expected_checks_file="" watch_call="" call_deadline="" active_deadline=""
+  while [ "$#" -gt 0 ]; do
+    option=$1
+    case "$option" in
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      --*=*)
+        value=${option#*=}
+        option=${option%%=*}
+        shift
+        ;;
+      --*)
+        [ "$#" -ge 2 ] || scrutineer_usage_error "$option needs a value"
+        value=$2
+        shift 2
+        ;;
+      *) scrutineer_usage_error "unexpected argument: $option" ;;
+    esac
+    case "$accepted" in
+      *" ${option#--} "*) ;;
+      *) scrutineer_usage_error "unknown option: $option" ;;
+    esac
+    [ -n "$value" ] || scrutineer_usage_error "$option needs a value"
+    scrutineer_set_option "$option" "$value"
+  done
+}
+
+scrutineer_set_option() {
+  local option=$1 value=$2
+  case "$option" in
+    --repo)
+      [[ $value =~ ^([^/[:space:]]+/){1,2}[^/[:space:]]+$ ]] \
+        || scrutineer_usage_error "--repo must be [HOST/]OWNER/REPO: $value"
+      repo=$value
+      ;;
+    --pr) scrutineer_number "$option" "$value"; pr_number=$value ;;
+    --pr-url) scrutineer_word "$option" "$value"; pr_url=$value ;;
+    --run-id) scrutineer_number "$option" "$value"; run_id=$value ;;
+    --attempt) scrutineer_number "$option" "$value"; attempt=$value ;;
+    --expected-sha) scrutineer_word "$option" "$value"; expected_sha=$value ;;
+    --expected-head) scrutineer_word "$option" "$value"; expected_head=$value ;;
+    --expected-base) scrutineer_word "$option" "$value"; expected_base=$value ;;
+    --bundle-dir) scrutineer_directory "$option" "$value"; bundle_dir=$value ;;
+    --state-dir)
+      scrutineer_directory "$option" "$value"
+      status_state_dir=$value
+      ;;
+    --attempt-root)
+      scrutineer_directory "$option" "$value"
+      attempt_root=$value
+      ;;
+    --watch-call) scrutineer_directory "$option" "$value"; watch_call=$value ;;
+    --deadline) scrutineer_number "$option" "$value"; deadline_epoch=$value ;;
+    --call-deadline)
+      scrutineer_number "$option" "$value"
+      call_deadline=$value
+      ;;
+    --allowance)
+      scrutineer_number "$option" "$value"
+      execution_allowance_seconds=$value
+      ;;
+    --checkpoint)
+      scrutineer_number "$option" "$value"
+      status_checkpoint_seconds=$value
+      ;;
+    --reconcile-timeout)
+      scrutineer_number "$option" "$value"
+      reconcile_timeout_seconds=$value
+      ;;
+    --log-timeout)
+      scrutineer_number "$option" "$value"
+      log_timeout_seconds=$value
+      ;;
+    --expected-checks) expected_checks_file=$value ;;
+    *) scrutineer_usage_error "unknown option: $option" ;;
+  esac
+}
+
+scrutineer_number() {
+  [[ $2 =~ ^[0-9]+$ ]] \
+    || scrutineer_usage_error "$1 must be a whole number: $2"
+}
+
+scrutineer_word() {
+  [[ $2 =~ ^[^[:space:]]+$ ]] \
+    || scrutineer_usage_error "$1 must not contain spaces: $2"
+}
+
+scrutineer_directory() {
+  [ -d "$2" ] || scrutineer_usage_error "$1 is not a directory: $2"
+}
+
+# Usage: scrutineer_require_options --repo "$repo" --pr "$pr_number" ...
+scrutineer_require_options() {
+  while [ "$#" -ge 2 ]; do
+    [ -n "$2" ] || scrutineer_usage_error "$1 is required"
+    shift 2
+  done
+}
+
+scrutineer_require_commands() {
+  local name
+  for name in "$@"; do
+    if ! command -v "$name" >/dev/null 2>&1; then
+      printf '%s: required command not found: %s\n' \
+        "$scrutineer_script" "$name" >&2
+      exit 3
+    fi
+  done
+}
+
+# Set repo_host and repo_path from [HOST/]OWNER/REPO.
+scrutineer_resolve_repository() {
+  repo_host=${GH_HOST:-github.com}
+  repo_path=$1
+  case "$1" in
+    */*/*)
+      repo_host=${1%%/*}
+      repo_path=${1#*/}
+      ;;
+  esac
+}
+
+# A later step of the fallback reads the bound of the last bounded watcher
+# call from the bundle, unless an option names it.
+scrutineer_load_watch_call() {
+  if [ -z "$watch_call" ] && [ -f "$bundle_dir/watch-latest" ]; then
+    watch_call=$(cat "$bundle_dir/watch-latest" 2>/dev/null) || watch_call=""
+  fi
+  if [ -z "$call_deadline" ] && [ -n "$watch_call" ] \
+    && [ -f "$watch_call/call.deadline" ]; then
+    call_deadline=$(cat "$watch_call/call.deadline" 2>/dev/null) \
+      || call_deadline=""
+  fi
+  active_deadline=$call_deadline
+}
+
+# -- Child processes --------------------------------------------------------- #
+# Every script stops and joins any child it starts, on every exit path. A child
+# started with `&` is tracked here until it has been waited for.
+
+scrutineer_children=()
+
+scrutineer_track() {
+  scrutineer_children+=("$1")
+}
+
+scrutineer_forget() {
+  local pid kept=()
+  for pid in ${scrutineer_children[@]+"${scrutineer_children[@]}"}; do
+    [ "$pid" = "$1" ] || kept+=("$pid")
+  done
+  scrutineer_children=(${kept[@]+"${kept[@]}"})
+}
+
+scrutineer_cleanup() {
+  local pid
+  for pid in ${scrutineer_children[@]+"${scrutineer_children[@]}"}; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  scrutineer_children=()
+}
+
+# Install the exit and signal traps. A signal ends the script through `exit`,
+# so the EXIT trap stops and joins the tracked children.
+scrutineer_trap_children() {
+  trap scrutineer_cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+# Run a command under `timeout`, in the background so that a signal is not held
+# until it ends. Status 124 means the bound was reached.
+# Usage: scrutineer_bounded SECONDS command...
+scrutineer_bounded() {
+  local seconds=$1 child status=0
+  shift
+  # `timeout 0` would remove the bound.
+  if [ "$seconds" -lt 1 ]; then seconds=1; fi
+  timeout "${seconds}s" "$@" &
+  child=$!
+  scrutineer_track "$child"
+  wait "$child" || status=$?
+  scrutineer_forget "$child"
+  return "$status"
+}
+
+# `sleep` that a signal can interrupt: bash defers a trap until a foreground
+# command ends, but not while it is in `wait`.
+scrutineer_sleep() {
+  local sleeper
+  sleep "$1" &
+  sleeper=$!
+  scrutineer_track "$sleeper"
+  wait "$sleeper" || true
+  scrutineer_forget "$sleeper"
+}
