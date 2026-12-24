@@ -27,6 +27,7 @@ from scratch_skill_support import (
     clean_environment,
     make_linked_worktree,
     probe_root,
+    root_assignment,
     shell_commands,
 )
 
@@ -437,6 +438,34 @@ def test_the_documented_root_follows_the_first_worktree_entry(
     assert "check the name if that entry is a bare repository" in _normalize(skill), (
         "the skill must warn about a bare first entry"
     )
+
+
+@pytest.mark.skipif(
+    not Path("/proc/self/task").is_dir() or shutil.which("git") is None,
+    reason="git and Linux procfs are required",
+)
+def test_the_documented_root_leaves_no_child_process(tmp_path: Path) -> None:
+    """A command run next must not inherit a child it cannot inspect.
+
+    A shell replaces itself with its last command, which would then own any
+    process the ``$root`` lines had left behind, and ``git scratch`` refuses
+    for a process it cannot inspect.
+    """
+    env = clean_environment(tmp_path)
+    main = tmp_path / "Example"
+    make_linked_worktree(main, tmp_path / "linked", env=env)
+
+    found = subprocess.run(
+        ["bash", "-c", f"{root_assignment()}\nexec cat /proc/$$/task/$$/children"],
+        cwd=main,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert found.stdout.split() == [], "the lines must wait for all they start"
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is required")

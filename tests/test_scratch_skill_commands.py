@@ -7,7 +7,8 @@ installed; ``REQUIRE_GIT_SCRATCH=1``, which CI sets, turns that into a failure.
 
 ``update --to``, ``migrate`` and ``clean`` depend on which processes this
 machine lets the command inspect, so each may also refuse for that reason and
-no other. The tests never pass ``--reviewed-pid``. So may ``update --hours``,
+no other. Only the removal test passes ``--reviewed-pid``, and only for the
+user's systemd processes. So may ``update --hours``,
 but only with a command older than the one the layout contract calls current.
 """
 
@@ -28,6 +29,7 @@ import pytest
 from scratch_skill_support import (
     clean_environment,
     inline_commands,
+    is_reviewable_process,
     make_linked_worktree,
     manifest_example_text,
     root_assignment,
@@ -39,6 +41,8 @@ UNINSPECTED = re.compile(r"Process inspection incomplete for PID [0-9]+")
 DOCUMENTED = {"create", "update", "audit", "inventory", "migrate", "clean"}
 #: How ``clean --confirm`` opens a refusal; reasons follow, separated by ``: ``.
 UNCONFIRMED = "Blocked or changed candidate"
+#: The same, when the recheck during removal finds the reason and restores.
+WITHDRAWN = "Task changed during withdrawal"
 
 
 def _required() -> bool:
@@ -55,10 +59,13 @@ def _inspection_reasons(
     assert refusal["error_kind"] == "refusal", (
         f"{command} must fail as a refusal\n{result.stderr}"
     )
-    if refusal["error"].startswith(UNCONFIRMED):
-        reasons = refusal["error"].removeprefix(UNCONFIRMED).split(": ")[1:]
+    error = refusal["error"]
+    for opening in (UNCONFIRMED, WITHDRAWN):
+        if error.startswith(opening):
+            reasons = error.removeprefix(opening).split(": ")[1:]
+            break
     else:
-        reasons = refusal["error"].split(", ")
+        reasons = error.split(", ")
     for reason in reasons:
         assert UNINSPECTED.fullmatch(reason), (
             f"{command} may only be refused for process inspection\n{result.stderr}"
@@ -373,19 +380,93 @@ def test_a_handwritten_manifest_is_audited_renewed_and_previewed(
     _assert_only_unexpired_or_uninspected(preview)
 
 
-def _uninspected_processes(blockers: list[str]) -> str:
-    """Name the processes behind inspection blockers, for a failure message."""
-    lines = []
+#: How often to look again when a process that blocked a command has gone.
+ATTEMPTS = 5
+
+
+def _held(blockers: list[str], reviewed: set[int]) -> list[str]:
+    """Review the named processes and describe those that still block.
+
+    Reviewable processes are added to ``reviewed``. A process that has gone, or
+    has exited and not yet been reaped, is neither reviewed nor held.
+    """
+    held = []
     for blocker in blockers:
-        process = Path("/proc") / blocker.rsplit(" ", 1)[-1]
+        assert UNINSPECTED.fullmatch(blocker), (
+            f"only process inspection may block this task: {blockers}"
+        )
+        pid = int(blocker.rsplit(" ", 1)[-1])
+        process = Path("/proc") / str(pid)
         try:
-            command = (process / "cmdline").read_bytes().replace(b"\0", b" ")
-            owner = process.stat().st_uid
-        except OSError:
-            lines.append(f"{blocker}: gone")
+            uid = process.stat().st_uid
+            state = (process / "stat").read_text().rpartition(")")[2].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
             continue
-        lines.append(f"{blocker}: uid {owner}, {command.decode(errors='replace')!r}")
-    return "\n".join(lines)
+        if state in {"X", "Z"}:
+            continue
+        try:
+            cmdline = (process / "cmdline").read_bytes()
+        except OSError:
+            cmdline = None
+        if is_reviewable_process(uid, cmdline, os.getuid()) and pid not in reviewed:
+            reviewed.add(pid)
+            continue
+        name = (cmdline or b"").replace(b"\0", b" ").decode(errors="replace")
+        held.append(f"{blocker}: uid {uid}, command {name.strip()!r}")
+    return held
+
+
+def _blocked(held: list[str]) -> None:
+    """Fail a required run that cannot go on; elsewhere the refusal stands."""
+    if _required():
+        pytest.fail(
+            "REQUIRE_GIT_SCRATCH is set but removal is blocked:\n" + "\n".join(held)
+        )
+
+
+def _flags(reviewed: set[int]) -> str:
+    """Spell the reviewed processes as the preview and confirmation take them."""
+    return "".join(f" --reviewed-pid {pid}" for pid in sorted(reviewed))
+
+
+def _reviewed_preview(
+    checkout: Checkout, clean: str
+) -> tuple[str | None, str, set[int]]:
+    """Preview, reviewing what may be, and return the token and command used."""
+    reviewed: set[int] = set()
+    held: list[str] = []
+    for _ in range(ATTEMPTS):
+        command = clean + _flags(reviewed)
+        preview = checkout.succeed(command)
+        if not preview["blockers"]:
+            return preview["token"], command, reviewed
+        assert preview["token"] is None, "a blocked preview must issue no token"
+        held = _held(preview["blockers"], reviewed)
+        if held:
+            break
+    _blocked(held or [f"still changing after {ATTEMPTS} previews: {reviewed}"])
+    return None, clean + _flags(reviewed), reviewed
+
+
+def _confirm(checkout: Checkout, command: str, reviewed: set[int]) -> str:
+    """Run a confirmation, again while only departed processes block it.
+
+    Returns the refusal's text, or an empty string when the task was removed.
+    """
+    for _ in range(ATTEMPTS):
+        result = checkout.run(command)
+        if result.returncode == 0:
+            return ""
+        reasons = _inspection_reasons(command, result)
+        error = json.loads(result.stderr)["error"]
+        if not reasons:
+            return error
+        held = _held(reasons, set(reviewed))
+        if held:
+            _blocked(held)
+            return error
+    _blocked([f"still changing after {ATTEMPTS} confirmations: {error}"])
+    return error
 
 
 def test_an_expired_handwritten_task_is_removed_only_with_its_token(
@@ -393,8 +474,10 @@ def test_an_expired_handwritten_task_is_removed_only_with_its_token(
 ) -> None:
     """A wrong or absent token keeps the task; the preview's token removes it.
 
-    A host that cannot inspect its processes issues no token. That is accepted
-    unless ``REQUIRE_GIT_SCRATCH`` is set, as in CI, where removal must happen.
+    The user's systemd processes cannot be inspected, so they are passed as
+    reviewed, to the preview and to every confirmation, as the skill says. A
+    host where something else blocks issues no token. That is accepted unless
+    ``REQUIRE_GIT_SCRATCH`` is set, as in CI, where removal must happen.
     """
     example = (
         manifest_example_text()
@@ -405,10 +488,15 @@ def test_an_expired_handwritten_task_is_removed_only_with_its_token(
     manifest = (task / "scratch.toml").read_text(encoding="utf-8")
     clean = _documented("clean", CATEGORY="experiments", TASK="old-probe")
 
-    preview = checkout.succeed(clean)
+    token, clean, reviewed = _reviewed_preview(checkout, clean)
+
     for wrong in ("0" * 64, ""):
-        checkout.refuse(f"{clean} --confirm {shlex.quote(wrong)}")
+        error = _confirm(checkout, f"{clean} --confirm {shlex.quote(wrong)}", reviewed)
         assert task.is_dir(), f"the token {wrong!r} must not remove the task"
+        if token is not None:
+            assert error == UNCONFIRMED or not _required(), (
+                f"the token {wrong!r} must be the only reason for the refusal: {error}"
+            )
     bare = checkout.run(f"{clean} --confirm")
     assert bare.returncode != 0, "--confirm without a token must fail"
     assert "requires an argument" in bare.stdout + bare.stderr, (
@@ -418,27 +506,49 @@ def test_an_expired_handwritten_task_is_removed_only_with_its_token(
         "refused removals must leave the task as it was"
     )
 
-    token = preview["token"]
     if token is None:
-        blockers = preview["blockers"]
-        assert blockers, "a preview without a token must say why"
-        for blocker in blockers:
-            assert UNINSPECTED.fullmatch(blocker), (
-                f"only process inspection may block this task: {blockers}"
-            )
-        if _required():
-            pytest.fail(
-                "REQUIRE_GIT_SCRATCH is set but removal is blocked:\n"
-                + _uninspected_processes(blockers)
-            )
         return
-    confirmed = f"{clean} --confirm {shlex.quote(token)}"
-    if _required():
-        checkout.succeed(confirmed)
-    else:
-        result = checkout.run(confirmed)
-        if result.returncode != 0:
-            checkout.refuse(confirmed)
-            assert task.is_dir(), "a refused confirmation must keep the task"
-            return
+    error = _confirm(checkout, f"{clean} --confirm {shlex.quote(token)}", reviewed)
+    if error:
+        assert not _required(), f"the preview's token must remove the task: {error}"
+        assert task.is_dir(), "a refused confirmation must keep the task"
+        return
     assert not task.exists(), "the preview's token must remove the task"
+
+
+@pytest.mark.parametrize(
+    "cmdline",
+    [
+        b"systemd\0--user\0",
+        b"/usr/lib/systemd/systemd\0--user\0",
+        b"/lib/systemd/systemd\0--user\0",
+        b"(sd-pam)\0",
+        b"(sd-pam)\0\0\0",
+    ],
+)
+def test_the_users_systemd_processes_are_reviewable(cmdline: bytes) -> None:
+    """Both processes of a systemd login qualify, from any directory."""
+    assert is_reviewable_process(1000, cmdline, 1000), f"{cmdline!r} must qualify"
+
+
+@pytest.mark.parametrize(
+    ("uid", "cmdline"),
+    [
+        (0, b"/usr/lib/systemd/systemd\0--user\0"),
+        (1001, b"(sd-pam)\0"),
+        (1000, b"sleep\0systemd\0--user\0"),
+        (1000, b"sh\0-c\0systemd --user\0"),
+        (1000, b"/usr/bin/not-systemd\0--user\0"),
+        (1000, b"systemd-run\0--user\0"),
+        (1000, b"systemd\0--user\0--deserialize=3\0"),
+        (1000, b"systemd\0--system\0"),
+        (1000, b"(sd-pam-helper)\0"),
+        (1000, b""),
+        (1000, None),
+    ],
+)
+def test_other_processes_are_not_reviewable(uid: int, cmdline: bytes | None) -> None:
+    """Another user's, a mere mention, a similar name or no name all block."""
+    assert not is_reviewable_process(uid, cmdline, 1000), (
+        f"uid {uid} with {cmdline!r} must not qualify"
+    )

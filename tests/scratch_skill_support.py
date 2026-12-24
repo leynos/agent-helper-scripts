@@ -46,12 +46,12 @@ def root_assignment() -> str:
     Returns
     -------
     str
-        The shell block's lines from the ``read`` of Git's first worktree
-        record to the last assignment to ``root``.
+        The shell block's lines from the assignment to ``root`` to the check
+        that it was set.
     """
     lines = shell_commands()
-    start = next(i for i, line in enumerate(lines) if line.startswith("IFS= read "))
-    end = max(i for i, line in enumerate(lines) if line.startswith("root="))
+    start = next(i for i, line in enumerate(lines) if line.startswith("root="))
+    end = next(i for i, line in enumerate(lines) if line.startswith(': "${root:?'))
     return "\n".join(lines[start : end + 1])
 
 
@@ -128,6 +128,40 @@ def probe_root(
         capture_output=True,
         text=True,
         timeout=60,
+    )
+
+
+def is_reviewable_process(uid: int, cmdline: bytes | None, user: int) -> bool:
+    """Say whether a test may pass ``--reviewed-pid`` for an uninspected process.
+
+    Only the two processes a systemd login keeps for every user qualify. A
+    command line can be faked, so this is no way to review a process: it is
+    acceptable here only because the sidecar is a throwaway directory the test
+    made. The skill must not suggest matching names as a review.
+
+    Parameters
+    ----------
+    uid : int
+        Owner of the process.
+    cmdline : bytes or None
+        The process's NUL-separated command line, or ``None`` if unreadable.
+    user : int
+        The current user.
+
+    Returns
+    -------
+    bool
+        ``True`` for the user's own ``systemd --user`` or ``(sd-pam)``.
+    """
+    if uid != user or not cmdline:
+        return False
+    arguments = cmdline.rstrip(b"\0").split(b"\0")
+    if arguments == [b"(sd-pam)"]:
+        return True
+    return (
+        len(arguments) == 2
+        and arguments[0].rsplit(b"/", 1)[-1] == b"systemd"
+        and arguments[1] == b"--user"
     )
 
 
