@@ -134,8 +134,8 @@ fi
 if [ "$call_seconds" -gt 1800 ]; then call_seconds=1800; fi
 call_deadline=$(( call_start + call_seconds ))
 active_deadline=$call_deadline
-recover_rate_limit_if_due \
-  "$(( call_deadline - $(now_epoch) ))" || :
+apply_rate_limit_recovery \
+  "$(( call_deadline - $(now_epoch) ))" || report_rate_limit_recovery $?
 if [ "$call_seconds" -gt 0 ]; then
   status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
   stream_paused=0
@@ -156,7 +156,7 @@ if [ "$call_seconds" -gt 0 ]; then
         || pr_url_status=$?
       if [ "$pr_url_status" -ne 0 ]; then
         if rate_limit_reported "$bundle_dir/stream-url.stderr"; then
-          record_rate_limit "$bundle_dir/stream-url.stderr" graphql
+          probe_and_record_rate_limit "$bundle_dir/stream-url.stderr" graphql
           stream_paused=1
         fi
         pr_url=""
@@ -308,13 +308,13 @@ all_terminal() {
 
 persist_rate_limit_after_read() {
   if [ "$view_rate_limited" -eq 1 ]; then
-    record_rate_limit "$view_rate_stderr" graphql
+    probe_and_record_rate_limit "$view_rate_stderr" graphql
   fi
   if [ "$checks_rate_limited" -eq 1 ]; then
-    record_rate_limit "$checks_rate_stderr" graphql
+    probe_and_record_rate_limit "$checks_rate_stderr" graphql
   fi
   if [ "$provider_result" = rate-limited ]; then
-    record_rate_limit "$provider_rate_stderr" graphql
+    probe_and_record_rate_limit "$provider_rate_stderr" graphql
   fi
 }
 
@@ -441,7 +441,7 @@ checkpoint_cycle() {
   fi
   confirm_read
   if [ "$confirm_result" = rate-limited ]; then
-    record_rate_limit "$call_dir/confirm-$latest.stderr" graphql \
+    probe_and_record_rate_limit "$call_dir/confirm-$latest.stderr" graphql \
       "${call_deadline:-0}"
   fi
   dc_confirm_result=$confirm_result
@@ -517,7 +517,7 @@ checkpoint_cycle() {
       return 1
     elif [ "$live_result" -ne 0 ]; then
       if rate_limit_reported "$call_dir/confirm-live.stderr"; then
-        record_rate_limit "$call_dir/confirm-live.stderr" graphql \
+        probe_and_record_rate_limit "$call_dir/confirm-live.stderr" graphql \
           "${call_deadline:-0}"
         checkpoint_decision=observation-error
         apply_checkpoint_decision
@@ -569,7 +569,7 @@ else
       if printf '%s\n' "$new_notices" | rate_limit_reported \
         && ! printf '%s\n' "$new_notices" | grep -qiE \
           'event streams|preview access|enablement|feature is not enabled'; then
-        record_rate_limit "$stderr_log" graphql
+        probe_and_record_rate_limit "$stderr_log" graphql
       fi
       case "$new_notices" in
         *"Listening for events"*)
@@ -610,7 +610,7 @@ else
     "$stderr_log" \
     && ! grep -qiE 'event streams|preview access|enablement|feature is not enabled' \
       "$stderr_log" 2>/dev/null; then
-    record_rate_limit "$stderr_log" graphql
+    probe_and_record_rate_limit "$stderr_log" graphql
   fi
   if ! status_gate_active \
     && { [ "$stop_reason" = none ] || [ "$stop_reason" = terminal ]; } \

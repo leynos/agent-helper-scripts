@@ -110,7 +110,7 @@ if [ -n "$attempt_root" ]; then
 fi
 
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-recover_rate_limit_if_due 5 || :
+apply_rate_limit_recovery 5 || report_rate_limit_recovery $?
 candidate_state=deferred
 observed_attempt=""
 if status_gate_active; then
@@ -126,7 +126,7 @@ else
   if [ "$verify_status" -ne 0 ] \
     && rate_limit_reported \
       "$bundle_dir/candidate.stderr"; then
-    record_rate_limit "$bundle_dir/candidate.stderr"
+    probe_and_record_rate_limit "$bundle_dir/candidate.stderr"
   fi
   observed_sha=$(jq -r '.headSha // ""' \
     "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
@@ -152,7 +152,7 @@ else
     if [ "$base_status" -ne 0 ] \
       && rate_limit_reported \
         "$bundle_dir/verification-base.stderr"; then
-      record_rate_limit "$bundle_dir/verification-base.stderr" graphql
+      probe_and_record_rate_limit "$bundle_dir/verification-base.stderr" graphql
     fi
     base_oid=$(printf '%s' "$base_json" \
       | jq -r '.baseRefOid // ""' 2>/dev/null) || base_oid=""
@@ -195,7 +195,7 @@ else
     if [ "$run_base_status" -ne 0 ] \
       && rate_limit_reported \
         "$bundle_dir/run-base.stderr"; then
-      record_rate_limit "$bundle_dir/run-base.stderr"
+      probe_and_record_rate_limit "$bundle_dir/run-base.stderr"
     fi
     case $(compare_identity "$run_base_status" "$run_base" "$expected_base") in
       unread)

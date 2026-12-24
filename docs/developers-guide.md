@@ -1777,7 +1777,7 @@ command steps; `expected_entry_present`, `provider_entry_present`, and
 `now_epoch`, which reads `SCRUTINEER_NOW` when a test pins the clock and
 otherwise calls `date +%s`, and `status_gate_active`, which both procedures use
 instead of repeating the backoff and block file checks. `record_rate_limit` and
-its bounded recovery step are the only writers of `status-check.backoff` and
+`apply_rate_limit_recovery` are the only writers of `status-check.backoff` and
 `status-check.blocked`; the other steps record only scheduling and evidence
 files such as `status-check.due`, `status.refresh`, `run-list.failed`, and
 `verification.incomplete`. A failed PR read is `observation-error`; an

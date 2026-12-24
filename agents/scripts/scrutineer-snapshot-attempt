@@ -153,7 +153,7 @@ else
     rm -f "$run_json_stage"
     : > "$bundle_dir/run.snapshot.failed"
     if rate_limit_reported "$view_stderr"; then
-      record_rate_limit "$view_stderr"
+      probe_and_record_rate_limit "$view_stderr"
     fi
   fi
 fi

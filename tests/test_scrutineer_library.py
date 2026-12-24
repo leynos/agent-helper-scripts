@@ -1,20 +1,21 @@
-"""Option parsing and child bookkeeping of ``scrutineer-common``.
+"""Functions of the ``scrutineer-*`` libraries called one at a time.
 
-Each test sources the library and calls one function: the option parser's two
-less travelled paths and the list of tracked children that the exit trap
-stops. The rate-limit functions are covered by
-``test_scrutineer_rate_limit_properties``.
+The option parser's two less travelled paths, the list of tracked children that
+the exit trap stops, and the contract of the query functions: they change no
+file, and the quota probe says when it failed. The rate-limit rules are covered
+by ``test_scrutineer_rate_limit_properties``.
 """
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import typing as typ
 
 import pytest
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
-from test_scrutineer_scripts import BASH, _bundle, _environment
+from test_scrutineer_scripts import BASH, _bundle, _environment, _fake_gh
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -27,10 +28,15 @@ pytestmark = pytest.mark.skipif(
 def _library(
     tmp_path: Path, script: str
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``script`` in a shell that has sourced the common library."""
+    """Run ``script`` in a shell that has sourced the three libraries."""
+    bundle = shlex.quote(str(_bundle(tmp_path)))
+    sources = "".join(
+        f". {shlex.quote(str(SCRIPTS_DIR / f'scrutineer-{name}'))}\n"
+        for name in ("common", "rate-limit", "checks")
+    )
     preamble = (
-        f"set -euo pipefail\n. {SCRIPTS_DIR / 'scrutineer-common'}\n"
-        f"scrutineer_script=test\nstatus_state_dir={_bundle(tmp_path)}\n"
+        f"set -euo pipefail\n{sources}"
+        f"scrutineer_script=test\nstatus_state_dir={bundle}\n"
         f"repo=octo/example\nbundle_dir=$status_state_dir\n"
     )
     return subprocess.run(  # noqa: S603 - fixed test script.
@@ -76,3 +82,80 @@ def test_an_option_may_carry_its_value_after_an_equals_sign(
     )
 
     assert completed.stdout == "a=b\n", completed.stderr
+
+
+#: One call of every function whose name asks a question.
+_QUERIES = (
+    "rate_limit_reported pr.json",
+    "now_epoch",
+    "now_epoch_ns",
+    "artefact_stamp",
+    "read_seconds 30 4102444800",
+    "status_gate_active",
+    "parse_rate_limit pr.json",
+    "rate_limit_policy 100 5 200 '0 300' 0",
+    "fetch_rate_limit_state core 0 100",
+    "expected_entry_present pr.json CI",
+    "provider_entry_present pr.json CI",
+    "live_candidate_matches pr.json head1 base1",
+    "expected_checks_need_provider expected.txt",
+    "decide_checkpoint",
+    "decide_confirmation",
+    "candidate_identity 0 head1 push 1 head1",
+    "compare_identity 0 head1 head1",
+)
+
+
+@pytest.mark.parametrize("query", _QUERIES, ids=lambda query: query.split()[0])
+def test_query_functions_leave_state_unchanged(tmp_path: Path, query: str) -> None:
+    """Asking changes neither the evidence nor the shared scheduling state."""
+    bundle = _bundle(tmp_path)
+    (bundle / "status-check.recovery-due").write_text("core\n0\n")
+    (bundle / "status-check.backoff").write_text("1\n")
+    (bundle / "expected.txt").write_text("CI\n")
+    (bundle / "pr.json").write_text(
+        '{"headRefOid":"head1","baseRefOid":"base1","statusCheckRollup":[]}\n'
+    )
+    before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in bundle.iterdir()}
+
+    observed = "".join(
+        f"dc_{name}=''\n"
+        for name in (
+            "reconcile", "live_head", "live_base", "expected_head",
+            "expected_base", "provider_result", "terminal", "confirm_result",
+            "confirm_head", "confirm_base", "confirm_terminal",
+        )
+    )
+    completed = _library(
+        tmp_path, f'cd "$bundle_dir"\n{observed}{query} >/dev/null || :\n'
+    )
+
+    after = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in bundle.iterdir()}
+    assert completed.returncode == 0, completed.stderr
+    assert after == before, f"{query} changed the bundle"
+
+
+@pytest.mark.parametrize(("answer", "status"), [("exit 1", 1), ("echo '5 9'", 0)])
+def test_the_quota_probe_says_when_it_failed(
+    tmp_path: Path, answer: str, status: int
+) -> None:
+    """A failed probe is not the same as a quota that says nothing."""
+    _fake_gh(tmp_path / "bin", answer + "\n")
+
+    completed = _library(
+        tmp_path,
+        "status=0\nfetch_rate_limit_state core 0 100 || status=$?\n"
+        'echo "$status:$probe_state"\n',
+    )
+
+    state = "5 9" if status == 0 else ""
+    assert completed.stdout == f"{status}:{state}\n", completed.stderr
+    assert list(_bundle(tmp_path).iterdir()) == [], "the probe writes nothing"
+
+
+def test_an_unknown_recovery_status_ends_the_script(tmp_path: Path) -> None:
+    """A caller handles the documented statuses and no others."""
+    completed = _library(tmp_path, "report_rate_limit_recovery 7\necho reached\n")
+
+    assert completed.returncode == 7, completed.stderr
+    assert completed.stdout == "", "nothing may run after the fault"

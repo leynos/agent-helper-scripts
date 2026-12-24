@@ -114,7 +114,7 @@ else
     printf 'recheck read incomplete: exit=%s\n' "$recheck_status" \
       > "$bundle_dir/verification.incomplete"
     if rate_limit_reported "$bundle_dir/recheck.stderr"; then
-      record_rate_limit "$bundle_dir/recheck.stderr"
+      probe_and_record_rate_limit "$bundle_dir/recheck.stderr"
     fi
   fi
   recheck_base_skipped=0
@@ -133,7 +133,7 @@ else
     if [ "$recheck_base_status" -ne 0 ] \
       && rate_limit_reported \
         "$bundle_dir/recheck-base.stderr"; then
-      record_rate_limit "$bundle_dir/recheck-base.stderr" graphql
+      probe_and_record_rate_limit "$bundle_dir/recheck-base.stderr" graphql
     fi
     recheck_head=$(printf '%s' "$recheck_base_json" \
       | jq -r '.headRefOid // ""' 2>/dev/null) || recheck_head=""

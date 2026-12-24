@@ -79,7 +79,7 @@ scrutineer_require_commands gh timeout cat cut date grep head rm sed sort
 scrutineer_trap_children
 
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-recover_rate_limit_if_due 5 || :
+apply_rate_limit_recovery 5 || report_rate_limit_recovery $?
 resolution='done'
 if status_gate_active; then
   resolution=deferred
@@ -95,7 +95,7 @@ else
     > "$bundle_dir/pr.json" 2> "$bundle_dir/pr-view.stderr" \
     || read_status=$?
   if rate_limit_reported "$bundle_dir/pr-view.stderr"; then
-    record_rate_limit "$bundle_dir/pr-view.stderr" graphql
+    probe_and_record_rate_limit "$bundle_dir/pr-view.stderr" graphql
     : > "$bundle_dir/pr-checks.tsv"
     read_failed=1
   elif [ "$read_status" -ne 0 ]; then
@@ -108,7 +108,7 @@ else
     # `gh pr checks` also exits 1 or 8 for failing or pending checks, so the
     # output says whether it answered: rows, or that there are none.
     if rate_limit_reported "$bundle_dir/pr-checks.stderr"; then
-      record_rate_limit "$bundle_dir/pr-checks.stderr" graphql
+      probe_and_record_rate_limit "$bundle_dir/pr-checks.stderr" graphql
       read_failed=1
     elif [ "$read_status" -eq 1 ] \
       && grep -qi 'no checks reported' \

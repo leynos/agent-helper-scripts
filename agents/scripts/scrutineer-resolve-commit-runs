@@ -76,7 +76,7 @@ scrutineer_require_commands gh jq timeout cat cp date grep head rm sed sort
 scrutineer_trap_children
 
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-recover_rate_limit_if_due 5 || :
+apply_rate_limit_recovery 5 || report_rate_limit_recovery $?
 resolution='done'
 if status_gate_active; then
   resolution=deferred
@@ -107,7 +107,7 @@ else
     cp "$bundle_dir/run-list.failed" "$bundle_dir/resolution.failed"
     rm -f "$bundle_dir/candidate-runs.txt"
     if rate_limit_reported "$bundle_dir/run-list.stderr"; then
-      record_rate_limit "$bundle_dir/run-list.stderr"
+      probe_and_record_rate_limit "$bundle_dir/run-list.stderr"
     fi
   fi
 fi

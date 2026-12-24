@@ -7,7 +7,7 @@
 # Rate-limit state lives in `status_state_dir` as `status-check.backoff`,
 # `status-check.blocked`, `status-check.deferred` and
 # `status-check.recovery-due`. `record_rate_limit`,
-# `recover_rate_limit_if_due` and `clear_expired_deferral` are its only
+# `apply_rate_limit_recovery` and `clear_expired_deferral` are its only
 # writers: a read function never records, so callers record after a read
 # returns rate-limit evidence.
 #
@@ -65,7 +65,11 @@ artefact_stamp() {
   date +%s%N
 }
 
-recover_rate_limit_if_due() {
+# Probe the quota a recovery note asked for, and record what it says.
+# Usage: apply_rate_limit_recovery [SECONDS]
+# Status: 0 no recovery was due; 1 no time to probe, so it is still due;
+# 2 a back-off was recorded; 3 no usable reset, so reads are blocked.
+apply_rate_limit_recovery() {
   recovery_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
   recovery_file="$recovery_dir/status-check.recovery-due"
   [ -f "$recovery_file" ] || return 0
@@ -95,12 +99,24 @@ recover_rate_limit_if_due() {
       > "$recovery_dir/status-check.backoff"
     printf 'backoff until %s\n' "$recovery_reset" \
       > "$recovery_dir/status-check.deferred"
-    return 1
+    return 2
   fi
   : > "$recovery_dir/status-check.blocked"
   printf 'blocked: no usable reset after recovery\n' \
     > "$recovery_dir/status-check.deferred"
-  return 1
+  return 3
+}
+
+# Say what a recovery did. The shared gate, which every later read checks,
+# already holds the outcome; a status this function does not know is a fault.
+# Usage: apply_rate_limit_recovery N || report_rate_limit_recovery $?
+report_rate_limit_recovery() {
+  case "$1" in
+    1) printf 'rate-limit recovery: no time to probe\n' >&2 ;;
+    2) printf 'rate-limit recovery: back-off recorded\n' >&2 ;;
+    3) printf 'rate-limit recovery: blocked\n' >&2 ;;
+    *) return "$1" ;;
+  esac
 }
 
 now_epoch_ns() {
@@ -189,7 +205,8 @@ rate_limit_policy() {
 }
 
 fetch_rate_limit_state() {
-  # Read-only quota probe. Sets probe_state and probe_recovery_due.
+  # Ask GitHub for the quota; writes no file. Sets probe_state and
+  # probe_recovery_due, and returns 1 when the probe itself failed.
   probe_resource=$1
   probe_deadline=$2
   probe_now=$3
@@ -210,36 +227,33 @@ fetch_rate_limit_state() {
   probe_state=$(timeout "${probe_timeout}s" \
     gh api rate_limit --hostname "$repo_host" \
     --jq ".resources.${probe_resource} | \"\(.remaining) \(.reset)\"" \
-    2>/dev/null) || probe_state=""
+    2>/dev/null) || {
+    probe_state=""
+    return 1
+  }
 }
 
 record_rate_limit() {
-  # The only writer of status-check rate-limit state.
+  # The only writer of status-check rate-limit state. PROBE is the quota as
+  # "remaining reset", empty when there is none, or `recovery-due` when there
+  # was no time to ask.
+  # Usage: record_rate_limit STDERR-FILE RESOURCE NOW PROBE
   rate_stderr=$1
-  rate_resource=${2:-core}
+  rate_resource=$2
+  now=$3
+  rate_api_state=$4
   status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
   parse_rate_limit "$rate_stderr"
-  now=$(now_epoch)
   existing_backoff=$(cat \
     "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
-  rate_api_state=""
-  rate_deadline=${3:-${active_deadline:-0}}
-  # Probe only when neither header bounds the wait; a reset that has already
-  # passed bounds nothing.
-  if [ -z "$parsed_retry_after" ] \
-    && [ "${parsed_reset_at:-0}" -le "$now" ] \
-    && [ "$existing_backoff" -le "$now" ]; then
-    fetch_rate_limit_state "$rate_resource" "$rate_deadline" "$now"
-    rate_api_state=$probe_state
-    if [ "$probe_recovery_due" -eq 1 ]; then
-      {
-        printf '%s\n' "$rate_resource"
-        printf '%s\n' "$(( now + 60 ))"
-      } > "$status_state_dir/status-check.recovery-due"
-      printf 'recovery due in a new call\n' \
-        > "$status_state_dir/status-check.deferred"
-      return 0
-    fi
+  if [ "$rate_api_state" = recovery-due ]; then
+    {
+      printf '%s\n' "$rate_resource"
+      printf '%s\n' "$(( now + 60 ))"
+    } > "$status_state_dir/status-check.recovery-due"
+    printf 'recovery due in a new call\n' \
+      > "$status_state_dir/status-check.deferred"
+    return 0
   fi
   rate_limit_policy "$now" "$parsed_retry_after" "$parsed_reset_at" \
     "$rate_api_state" "$existing_backoff"
@@ -256,3 +270,25 @@ record_rate_limit() {
   fi
 }
 
+# What a caller does with a rate-limited read: probe the quota only when the
+# reply and the shared state bound nothing, then record.
+# Usage: probe_and_record_rate_limit STDERR-FILE [RESOURCE] [DEADLINE]
+probe_and_record_rate_limit() {
+  local resource=${2:-core} seen_at bound quota=""
+  status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
+  parse_rate_limit "$1"
+  seen_at=$(now_epoch)
+  bound=$(cat "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
+  # A reset that has already passed bounds nothing.
+  if [ -z "$parsed_retry_after" ] \
+    && [ "${parsed_reset_at:-0}" -le "$seen_at" ] \
+    && [ "$bound" -le "$seen_at" ]; then
+    # A failed probe leaves no quota: the headers and prior state decide.
+    if fetch_rate_limit_state "$resource" \
+      "${3:-${active_deadline:-0}}" "$seen_at"; then
+      quota=$probe_state
+    fi
+    if [ "$probe_recovery_due" -eq 1 ]; then quota=recovery-due; fi
+  fi
+  record_rate_limit "$1" "$resource" "$seen_at" "$quota"
+}

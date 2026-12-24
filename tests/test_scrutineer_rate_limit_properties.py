@@ -1,6 +1,6 @@
 """Property-based checks for the Scrutineer scripts' rate-limit and wait policy.
 
-Covered here: the back-off that ``record_rate_limit`` and ``rate_limit_policy``
+Covered here: the back-off that ``probe_and_record_rate_limit`` and ``rate_limit_policy``
 choose, the bound on ``fetch_rate_limit_state``, the recovery probe and the
 nanosecond clock in ``agents/scripts/scrutineer-rate-limit``, and the precedence of
 ``decide_checkpoint`` and ``decide_confirmation`` in
@@ -152,7 +152,7 @@ def test_the_quota_alone_decides_when_nothing_else_is_known(
         assert int(chosen) == expected, (now, quota)
 
 
-# -- record_rate_limit ------------------------------------------------------- #
+# -- probe_and_record_rate_limit -------------------------------------------- # #
 
 #: Writes the case's state and headers, records them and reports the outcome.
 RECORD = r"""
@@ -163,7 +163,7 @@ if [ -n "$retry" ]; then echo "Retry-After: $retry" >> response.stderr; fi
 if [ -n "$reset" ]; then echo "x-ratelimit-reset: $reset" >> response.stderr; fi
 timeout() { : > probed; printf '%s\n' "$quota"; }
 SCRUTINEER_NOW=$now status_state_dir=$PWD repo=owner/name
-record_rate_limit response.stderr core "$deadline"
+probe_and_record_rate_limit response.stderr core "$deadline"
 probed_flag=0 blocked=0 due=0
 [ -e probed ] && probed_flag=1
 [ -e status-check.blocked ] && blocked=1
@@ -256,7 +256,7 @@ printf '%s\n' "$existing" > status-check.backoff
 timeout() { echo "$1 $6" > asked; printf '%s\n' "$answer"; }
 status_state_dir=$PWD
 status=0
-recover_rate_limit_if_due "$budget" || status=$?
+apply_rate_limit_recovery "$budget" || status=$?
 asked='' blocked=0 kept=0
 [ -e asked ] && asked=$(cat asked)
 [ -e status-check.blocked ] && blocked=1
@@ -293,8 +293,9 @@ def test_recovery_takes_the_latest_known_bound_or_blocks(cases: list[tuple]) -> 
             assert (status, asked, blocked) == (expected, "", "0"), case
             assert (int(backoff), kept) == (existing, str(int(not_before != ""))), case
             continue
-        assert (status, asked, kept) == ("1", f"{min(budget, 5)}s {host}", "0"), case
         usable = answer not in {"", "0"}
+        expected = "2" if usable else "3"
+        assert (status, asked, kept) == (expected, f"{min(budget, 5)}s {host}", "0"), case
         latest = max(int(answer), not_before, existing) if usable else existing
         assert (int(backoff), blocked) == (latest, str(int(not usable))), case
 
