@@ -81,13 +81,14 @@ before every invocation, including the rerun, and gives `vk watch` that much as
 `vk watch` accepts. It keeps stdout, stderr and the exit status of every
 invocation in `evidence_dir`, reruns once without `--required` when the base
 requires no checks, and, because `vk watch` pins the head but not the base,
-reads the live head and base once after a pass and reports `superseded` if
-either differs from `head_sha` or `base_sha` (an unreadable identity reports
-`pass-incomplete`). It ends by printing `vk_outcome`, `vk_status` and `vk_run`,
-the number in the last invocation's file names (`vk_status` is `none` when no
-watch ran). Running it again continues the numbering after the highest number
-in any earlier file, so a restart keeps the earlier evidence. It needs `jq`,
-and it stops and joins `vk watch` when a signal stops it.
+reads the live head and base once after a pass, within what is left of the
+budget, and reports `superseded` if either differs from `head_sha` or
+`base_sha` (an unreadable identity reports `pass-incomplete`, as does a budget
+with no time left for the read). It ends by printing `vk_outcome`, `vk_status`
+and `vk_run`, the number in the last invocation's file names (`vk_status` is
+`none` when no watch ran). Running it again continues the numbering after the
+highest number in any earlier file, so a restart keeps the earlier evidence. It
+needs `jq`, and it stops and joins `vk watch` when a signal stops it.
 
 ```bash
 "$HOME/.local/bin/scrutineer-vk-watch" --pr-url "$pr_url" \
@@ -118,9 +119,10 @@ it in a shorter `timeout`. Run it as one foreground call that stays open until
 the command exits, or as a background task when the runtime reports the task's
 completion; an agent restricted to foreground work, such as the scrutineer,
 uses the first. A runtime that can do neither for that long passes an earlier
-`vk_deadline` and runs the script again after exit 8 while budget remains; the
-new run takes the next evidence number. Stop a watch only through the task or
-process ID started for this wait; never kill by pattern.
+`vk_deadline` and runs the script again after `vk_outcome=timeout`
+(`vk_status=8`) while budget remains; the new run takes the next evidence
+number. Stop a watch only through the task or process ID started for this wait;
+never kill by pattern.
 
 `vk` authenticates only as a GitHub App installation, so its reads spend the
 App's request allowance, not the caller's REST quota. `--required` decides on
@@ -291,19 +293,20 @@ a stream event: `scrutineer-resolve-pr-runs` or
 `scrutineer-watch-run`, `scrutineer-snapshot-attempt`,
 `scrutineer-recheck-attempt` and `scrutineer-failed-log`;
 `scrutineer-status-wait` covers a pull request with no Actions run. They
-resolve candidates, verify every run identity, watches with
-`gh run watch --exit-status`, snapshots the observed attempt (`run.json` is
-usable only when the snapshot step prints `snapshot=current`), and captures
-private failure logs. When a pull request has no candidate Actions run, it
-reads the complete `statusCheckRollup` directly on the same bounded schedule,
-without a watcher, revalidates the live head and base, requires every expected
-check, and stops on a terminal observation, supersession, a block, or the call
-bound. It preserves `status-check.last` across calls so the next read is due no
-more often than every 60 seconds, refreshes the Actions run links before a
-terminal stop so a newly started run is verified and watched as `new-runs`, and
-revalidates the live head and base after that refresh before accepting a
-terminal observation. A `bounded-call` stop means the foreground allowance
-expired first, while `deadline` means no assignment budget remains.
+resolve candidates, verify every run identity, watch with
+`gh run watch --exit-status`, snapshot the observed attempt (`run.json` is
+usable only when the snapshot step prints `snapshot=current`), and capture
+private failure logs. When a pull request has no candidate Actions run,
+`scrutineer-status-wait` reads the complete `statusCheckRollup` directly on the
+same bounded schedule, without a watcher, revalidates the live head and base,
+requires every expected check, and stops on a terminal observation,
+supersession, a block, or the call bound. It preserves `status-check.last`
+across calls so the next read is due no more often than every 60 seconds,
+refreshes the Actions run links before a terminal stop so a newly started run
+is verified and watched as `new-runs`, and revalidates the live head and base
+after that refresh before accepting a terminal observation. A `bounded-call`
+stop means the foreground allowance expired first, while `deadline` means no
+assignment budget remains.
 
 Keep each Actions refresh bounded to about 30 seconds. Bound each watcher call
 by the smaller of the runtime's foreground allowance, the remaining assignment

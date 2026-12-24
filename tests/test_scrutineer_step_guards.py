@@ -520,3 +520,20 @@ def test_a_snapshot_missing_a_command_is_not_current(tmp_path: Path) -> None:
     assert log.returncode == 0, log.stderr
     assert "no current snapshot" in _read(tmp_path, "failed-log.omitted")
     assert len(_calls(tmp_path)) == before
+
+
+@pytest.mark.parametrize(
+    ("name", "kept"),
+    [
+        ("scrutineer-snapshot-attempt", "run.json"),
+        ("scrutineer-recheck-attempt", "recheck.json"),
+    ],
+)
+def test_a_read_without_a_deadline_gets_the_read_timeout(
+    tmp_path: Path, name: str, kept: str
+) -> None:
+    """With no deadline given or recorded, a slow reply is not cut to 1 s."""
+    completed = _step(tmp_path, name, "sleep 2\n" + _FAILED_VIEW + "\n")
+
+    assert completed.returncode == 0, completed.stderr
+    assert "head1" in _read(tmp_path, kept), completed.stdout

@@ -103,13 +103,8 @@ if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
     cat "$deferred_file" 2>/dev/null || true
   } > "$bundle_dir/recheck.deferred"
 else
-  recheck_seconds=$(( ${call_deadline:-${deadline_epoch:-$(now_epoch)}} \
-    - $(now_epoch) ))
-  recheck_cap=${reconcile_timeout_seconds:-30}
-  if [ "$recheck_seconds" -gt "$recheck_cap" ]; then
-    recheck_seconds=$recheck_cap
-  fi
-  if [ "$recheck_seconds" -lt 1 ]; then recheck_seconds=1; fi
+  recheck_seconds=$(read_seconds "${reconcile_timeout_seconds:-30}" \
+    "${call_deadline:-$deadline_epoch}")
   timeout "${recheck_seconds}s" \
     gh run view "$run_id" --repo "$repo" \
       --json attempt,status,conclusion,headSha \

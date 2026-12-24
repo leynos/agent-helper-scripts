@@ -131,16 +131,23 @@ fi
 # if the pull request still has the candidate's head and base. The identity is
 # read once, after the last watch, and kept beside that watch's files.
 if [ "$vk_outcome" = pass ] || [ "$vk_outcome" = pass-incomplete ]; then
-  vk_live="$bundle_dir/vk-watch-$vk_run.live"
-  vk_live_status=0
-  timeout 30s gh pr view "$pr_url" --json headRefOid,baseRefOid \
-    >"$vk_live.json" 2>"$vk_live.err" || vk_live_status=$?
-  vk_live_head=$(jq -r '.headRefOid // empty' "$vk_live.json" 2>/dev/null || true)
-  vk_live_base=$(jq -r '.baseRefOid // empty' "$vk_live.json" 2>/dev/null || true)
-  if [ "$vk_live_status" -ne 0 ] || [ -z "$vk_live_head" ] || [ -z "$vk_live_base" ]; then
+  # The read stays inside the budget: with none left, nothing is asked.
+  vk_left=$((deadline_epoch - $(now_epoch)))
+  if [ "$vk_left" -le 0 ]; then
     vk_outcome=pass-incomplete
-  elif [ "$vk_live_head" != "$expected_head" ] || [ "$vk_live_base" != "$expected_base" ]; then
-    vk_outcome=superseded
+  else
+    if [ "$vk_left" -gt 30 ]; then vk_left=30; fi
+    vk_live="$bundle_dir/vk-watch-$vk_run.live"
+    vk_live_status=0
+    timeout "${vk_left}s" gh pr view "$pr_url" --json headRefOid,baseRefOid \
+      >"$vk_live.json" 2>"$vk_live.err" || vk_live_status=$?
+    vk_live_head=$(jq -r '.headRefOid // empty' "$vk_live.json" 2>/dev/null || true)
+    vk_live_base=$(jq -r '.baseRefOid // empty' "$vk_live.json" 2>/dev/null || true)
+    if [ "$vk_live_status" -ne 0 ] || [ -z "$vk_live_head" ] || [ -z "$vk_live_base" ]; then
+      vk_outcome=pass-incomplete
+    elif [ "$vk_live_head" != "$expected_head" ] || [ "$vk_live_base" != "$expected_base" ]; then
+      vk_outcome=superseded
+    fi
   fi
 fi
 printf 'vk_outcome=%s vk_status=%s vk_run=%s\n' "$vk_outcome" "$vk_status" "$vk_run"

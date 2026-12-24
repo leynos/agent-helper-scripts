@@ -475,7 +475,7 @@ exec sleep 40
 #: The long-running call records its own process ID and then stays there.
 _HANG = """\
 case "$1 $2" in
-  "event listen" | "run watch")
+  "event listen" | "run watch" | "api graphql")
     printf '%s\\n' "$$" > "$FAKE_DIR/child.pid"
     exec sleep 40
     ;;
@@ -498,6 +498,8 @@ esac
         ("scrutineer-watch-run", signal.SIGINT, 130),
         ("scrutineer-vk-watch", signal.SIGTERM, 143),
         ("scrutineer-vk-watch", signal.SIGINT, 130),
+        ("scrutineer-review-threads", signal.SIGTERM, 143),
+        ("scrutineer-review-threads", signal.SIGINT, 130),
     ],
 )
 def test_a_signal_stops_and_joins_the_child(

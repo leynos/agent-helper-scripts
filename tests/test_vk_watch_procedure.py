@@ -63,6 +63,7 @@ exit "$(cat "$VK_STUB_DIR/$n.rc")"
 # `gh pr view` for the live head and base; replays one scripted reply.
 GH = """#!/bin/bash
 echo "$*" >>"$VK_STUB_DIR/gh-calls"
+[ -f "$VK_STUB_DIR/gh.sleep" ] && sleep "$(cat "$VK_STUB_DIR/gh.sleep")"
 [ -f "$VK_STUB_DIR/gh.out" ] && cat "$VK_STUB_DIR/gh.out"
 exit "$(cat "$VK_STUB_DIR/gh.rc")"
 """
@@ -144,6 +145,7 @@ class _Inputs:
     clock: tuple[int, ...] = (NOW,)
     base: str | None = BASE_SHA
     live: _Step = field(default_factory=lambda: _live())
+    live_delay: int = 0
 
 
 def _write_stubs(tmp_path: Path, steps: list[_Step], inputs: _Inputs) -> None:
@@ -152,6 +154,8 @@ def _write_stubs(tmp_path: Path, steps: list[_Step], inputs: _Inputs) -> None:
     _executable(tmp_path / "bin" / "vk", STUB)
     _executable(tmp_path / "bin" / "gh", GH)
     _executable(tmp_path / "bin" / "date", CLOCK)
+    if inputs.live_delay:
+        (stub_dir / "gh.sleep").write_text(str(inputs.live_delay), encoding="utf-8")
     (stub_dir / "gh.rc").write_text(str(inputs.live.rc), encoding="utf-8")
     (stub_dir / "gh.out").write_text(inputs.live.out, encoding="utf-8")
     (stub_dir / "clock").write_text(
@@ -725,3 +729,25 @@ def test_a_missing_or_malformed_base_fails_without_a_watch(
     assert result.calls == [], "no watch may start without a base"
     assert result.returncode == 2, result.stderr
     assert "--expected-base" in result.stderr, "the message must name the option"
+
+
+@pytest.mark.parametrize(
+    ("used", "delay", "reads"),
+    [(600, 0, 0), (599, 3, 1)],
+    ids=("none-left", "one-second-left"),
+)
+def test_the_identity_read_stays_inside_the_budget(
+    tmp_path: Path, used: int, delay: int, reads: int
+) -> None:
+    """A pass is incomplete when the deadline leaves no time to confirm it."""
+    result = _run_script(
+        _script_text(),
+        _passing(),
+        tmp_path,
+        deadline=str(NOW + 600),
+        clock=(NOW, NOW + used),
+        live_delay=delay,
+    )
+
+    assert result.outcome.get("vk_outcome") == "pass-incomplete", result.stdout
+    assert len(result.gh_calls) == reads, "no read may start without time"

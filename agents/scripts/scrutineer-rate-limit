@@ -46,6 +46,19 @@ now_epoch() {
   fi
 }
 
+# The seconds one read may take: CAP, or what is left until DEADLINE when one
+# is known and nearer. Never below 1, since `timeout 0` removes the bound.
+# Usage: read_seconds CAP DEADLINE (empty when there is none)
+read_seconds() {
+  local seconds=$1 left
+  if [ -n "$2" ]; then
+    left=$(( $2 - $(now_epoch) ))
+    if [ "$left" -lt "$seconds" ]; then seconds=$left; fi
+  fi
+  if [ "$seconds" -lt 1 ]; then seconds=1; fi
+  printf '%s\n' "$seconds"
+}
+
 # A wall-clock stamp that keeps the names of evidence files apart. It reads the
 # real clock even when SCRUTINEER_NOW pins the one that bounds waits.
 artefact_stamp() {

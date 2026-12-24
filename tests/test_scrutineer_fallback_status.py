@@ -797,6 +797,7 @@ def test_blocked_state_defers_failure_logs(tmp_path: Path) -> None:
         json.dumps({"status": "completed", "conclusion": "failure"}),
         encoding="utf-8",
     )
+    (bundle / "snapshot.state").write_text("current\n", encoding="utf-8")
     (bundle / "status-check.blocked").touch()
     double, _ = _run_fallback(
         tmp_path,

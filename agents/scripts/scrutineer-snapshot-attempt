@@ -119,13 +119,8 @@ else
   fi
   run_json_stage="$run_json.next"
   rm -f "$run_json_stage"
-  view_seconds=$(( ${call_deadline:-${deadline_epoch:-$(now_epoch)}} \
-    - $(now_epoch) ))
-  view_cap=${reconcile_timeout_seconds:-30}
-  if [ "$view_seconds" -gt "$view_cap" ]; then
-    view_seconds=$view_cap
-  fi
-  if [ "$view_seconds" -lt 1 ]; then view_seconds=1; fi
+  view_seconds=$(read_seconds "${reconcile_timeout_seconds:-30}" \
+    "${call_deadline:-$deadline_epoch}")
   timeout "${view_seconds}s" \
     gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
       --json status,conclusion,headSha,attempt,jobs,url \

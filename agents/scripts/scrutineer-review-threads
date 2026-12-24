@@ -149,7 +149,7 @@ read_page() {
   local output=$1 query=$2
   local stderr=${output%.json}.stderr
   shift 2
-  if ! timeout "${reconcile_timeout_seconds:-30}s" \
+  if ! scrutineer_bounded "${reconcile_timeout_seconds:-30}" \
     gh api graphql --hostname "$repo_host" -f query="$query" "$@" \
     > "$output" 2> "$stderr"; then
     if rate_limit_reported  "$stderr" "$output" ; then
