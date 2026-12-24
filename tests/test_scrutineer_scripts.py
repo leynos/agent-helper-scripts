@@ -154,6 +154,24 @@ def test_the_manifest_declares_exactly_the_shipped_scripts() -> None:
     assert sorted(LIBRARIES + EXECUTABLES) == shipped
 
 
+#: Commands the provisioning role installs itself; it refuses a manifest that
+#: declares one of them, whether present or absent.
+RESERVED_NAMES = frozenset(
+    {
+        "get-pr", "get-project", "markdownlint", "mdformat-all", "notdeadyet",
+        "claude", "codex", "droid", "codegraph-mcp", "mcp-context-pack",
+        "playwright-mcp-podman",
+    }
+)
+
+
+def test_the_manifest_declares_no_reserved_script_name() -> None:
+    """A reserved name would stop the role from provisioning the host."""
+    declared = {entry["name"] for entry in MANIFEST_SCRIPTS}
+
+    assert sorted(declared & RESERVED_NAMES) == []
+
+
 @pytest.mark.parametrize("name", EXECUTABLES)
 def test_executables_are_executable_bash_scripts(name: str) -> None:
     """An executable has a Bash shebang and the executable bit."""
