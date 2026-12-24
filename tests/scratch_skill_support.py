@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
@@ -163,6 +164,59 @@ def is_reviewable_process(uid: int, cmdline: bytes | None, user: int) -> bool:
         and arguments[0].rsplit(b"/", 1)[-1] == b"systemd"
         and arguments[1] == b"--user"
     )
+
+
+@dataclass(frozen=True)
+class Process:
+    """What the review decision needs to know about one process.
+
+    Attributes
+    ----------
+    uid : int
+        Owner of the process.
+    state : str
+        The one-letter state Linux reports for it.
+    cmdline : bytes or None
+        Its NUL-separated command line, or ``None`` if unreadable.
+    """
+
+    uid: int
+    state: str
+    cmdline: bytes | None
+
+
+def review_processes(
+    processes: Mapping[int, Process | None], user: int, reviewed: frozenset[int]
+) -> tuple[set[int], list[str]]:
+    """Decide which uninspected processes to review and which still block.
+
+    Parameters
+    ----------
+    processes : Mapping of int to Process or None
+        Each process named as uninspectable, ``None`` if it has gone.
+    user : int
+        The current user.
+    reviewed : frozenset of int
+        Processes already passed as reviewed.
+
+    Returns
+    -------
+    tuple of set of int and list of str
+        The processes newly reviewed, and a description of each that blocks. A
+        process that has gone or exited is in neither.
+    """
+    added: set[int] = set()
+    held: list[str] = []
+    for pid, process in processes.items():
+        if process is None or process.state in {"X", "Z"}:
+            continue
+        acceptable = is_reviewable_process(process.uid, process.cmdline, user)
+        if acceptable and pid not in reviewed:
+            added.add(pid)
+            continue
+        name = (process.cmdline or b"").replace(b"\0", b" ").decode(errors="replace")
+        held.append(f"PID {pid}: uid {process.uid}, command {name.strip()!r}")
+    return added, held
 
 
 def make_linked_worktree(

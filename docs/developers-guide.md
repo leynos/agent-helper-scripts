@@ -85,10 +85,11 @@ manifest; a change to its format or commands must be reflected in the contract
 and the skill. `tests/test_scratch_skill_commands.py` runs the skill's
 documented commands and skips only where `git scratch` is not installed. CI
 installs git-donkey at a pinned commit and sets `REQUIRE_GIT_SCRATCH=1`, under
-which a missing or outdated command fails, and so does a removal that process
-inspection blocks. The removal test passes `--reviewed-pid` only for the user's
-`systemd --user` and `(sd-pam)` processes. Leave the variable unset on a host
-where other processes of the same user cannot be inspected.
+which a missing or outdated command fails, and so does a promotion, migration
+or removal that process inspection blocks. Those tests pass `--reviewed-pid`
+only for the user's `systemd --user` and `(sd-pam)` processes. Leave the
+variable unset on a host where other processes of the same user cannot be
+inspected.
 
 The `pr-babysitting` review workflow uses the same sidecar for its delivery
 ledger and retained evidence: `active/pr-<number>-review/` holds coordination

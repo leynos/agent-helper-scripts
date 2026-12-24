@@ -9,9 +9,11 @@ edits cannot silently weaken that contract.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -437,6 +439,47 @@ def test_the_documented_root_follows_the_first_worktree_entry(
     _, skill = _frontmatter_and_body()
     assert "check the name if that entry is a bare repository" in _normalize(skill), (
         "the skill must warn about a bare first entry"
+    )
+
+
+_AWKWARD = st.sampled_from(" \n\t.-'$*é漢") | st.characters(
+    exclude_characters="\0/", exclude_categories=["Cs"]
+)
+_NAMES = st.text(_AWKWARD, min_size=1, max_size=12).filter(
+    lambda name: name.lower() not in {".", "..", ".git"}
+)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+@settings(max_examples=20, deadline=None)
+@given(names=st.lists(_NAMES, min_size=1, max_size=4, unique=True))
+def test_the_documented_root_keeps_every_character_of_a_path(
+    names: list[str],
+) -> None:
+    """Whatever a checkout is called, its sidecar is that path and ``.scratch``."""
+    with tempfile.TemporaryDirectory() as temporary:
+        base = Path(temporary).resolve()
+        env = clean_environment(base)
+        checkouts = [base / str(index) / name for index, name in enumerate(names)]
+        for checkout in checkouts:
+            subprocess.run(["git", "init", "-q", str(checkout)], check=True, env=env)
+        script = (
+            f'for path do (cd "$path" || exit 1\n{root_assignment()}\n'
+            'printf "%s\\0" "$root") || exit 1; done'
+        )
+
+        found = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", script, "bash", *checkouts],
+            cwd=base,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=60,
+        ).stdout
+
+    expected = [os.fsencode(f"{checkout}.scratch") for checkout in checkouts]
+    assert found.split(b"\0") == [*expected, b""], (
+        f"each sidecar must keep its checkout's whole path: {names!r}"
     )
 
 

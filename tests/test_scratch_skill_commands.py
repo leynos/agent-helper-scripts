@@ -7,13 +7,15 @@ installed; ``REQUIRE_GIT_SCRATCH=1``, which CI sets, turns that into a failure.
 
 ``update --to``, ``migrate`` and ``clean`` depend on which processes this
 machine lets the command inspect, so each may also refuse for that reason and
-no other. Only the removal test passes ``--reviewed-pid``, and only for the
-user's systemd processes. So may ``update --hours``,
+no other. Promotion, migration and removal pass ``--reviewed-pid`` for the
+user's systemd processes alone, and must succeed where the command is
+required. ``update --hours`` may be refused too,
 but only with a command older than the one the layout contract calls current.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import os
@@ -27,11 +29,12 @@ import tomllib
 import pytest
 
 from scratch_skill_support import (
+    Process,
     clean_environment,
     inline_commands,
-    is_reviewable_process,
     make_linked_worktree,
     manifest_example_text,
+    review_processes,
     root_assignment,
     shell_commands,
 )
@@ -43,11 +46,6 @@ DOCUMENTED = {"create", "update", "audit", "inventory", "migrate", "clean"}
 UNCONFIRMED = "Blocked or changed candidate"
 #: The same, when the recheck during removal finds the reason and restores.
 WITHDRAWN = "Task changed during withdrawal"
-
-
-def _required() -> bool:
-    """Report whether this run must have a current, unhindered command."""
-    return os.environ.get("REQUIRE_GIT_SCRATCH") == "1"
 
 
 def _inspection_reasons(
@@ -87,12 +85,15 @@ class Checkout:
         The cleaned environment every command receives.
     current : bool
         Whether the installed command passes the layout contract's test.
+    required : bool
+        Whether ``REQUIRE_GIT_SCRATCH`` demands that nothing stays blocked.
     """
 
     main: Path
     linked: Path
     env: dict[str, str]
     current: bool
+    required: bool
 
     @property
     def sidecar(self) -> Path:
@@ -149,29 +150,6 @@ class Checkout:
         result = self.run(command)
         assert result.returncode == 0, f"{command} must succeed\n{result.stderr}"
         return json.loads(result.stdout)
-
-    def refuse(self, command: str) -> list[str]:
-        """Run a command that must be refused for no unexpected reason.
-
-        Parameters
-        ----------
-        command : str
-            A shell command that may use ``$root``.
-
-        Returns
-        -------
-        list of str
-            The reasons given, each an uninspectable process. A refused
-            confirmation may give none.
-
-        Raises
-        ------
-        AssertionError
-            If the command succeeds or is refused for any other reason.
-        """
-        result = self.run(command)
-        assert result.returncode == 1, f"{command} must be refused\n{result.stderr}"
-        return _inspection_reasons(command, result)
 
     def succeed_unless_uninspected(self, command: str) -> bool:
         """Accept success, or the refusal for uninspectable processes alone.
@@ -243,9 +221,10 @@ def checkout(tmp_path: Path) -> Checkout:
     pytest.fail.Exception
         If ``git scratch`` is required but not installed.
     """
+    required = os.environ.get("REQUIRE_GIT_SCRATCH") == "1"
     if shutil.which("git-scratch") is None:
         reason = "git scratch is not installed: no git-scratch on PATH"
-        if _required():
+        if required:
             pytest.fail(f"REQUIRE_GIT_SCRATCH is set but {reason}")
         pytest.skip(reason)
     home = tmp_path / "home"
@@ -264,9 +243,9 @@ def checkout(tmp_path: Path) -> Checkout:
     ).stdout
     # The layout contract's test for a current command.
     current = "only scratch.toml is read" in " ".join(usage.split())
-    if _required():
+    if required:
         assert current, "the pinned git scratch must be current"
-    return Checkout(main, linked, env, current)
+    return Checkout(main, linked, env, current, required)
 
 
 def _documented(subcommand: str, **values: str) -> str:
@@ -302,6 +281,110 @@ def _assert_only_unexpired_or_uninspected(report: dict[str, object]) -> None:
     assert report["token"] is None, "a blocked preview must issue no token"
 
 
+#: How often to look again when a process that blocked a command has gone.
+ATTEMPTS = 5
+
+
+def _snapshot(directory: Path) -> dict[str, tuple[str, bytes]]:
+    """Record each path below ``directory`` with its type and contents."""
+    snapshot = {}
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink():
+            entry = ("link", os.fsencode(os.readlink(path)))
+        elif path.is_dir():
+            entry = ("directory", b"")
+        elif path.is_file():
+            entry = ("file", path.read_bytes())
+        else:
+            entry = ("other", b"")
+        snapshot[str(path.relative_to(directory))] = entry
+    return snapshot
+
+
+def _read_only[T](directory: Path, query: Callable[[], T]) -> T:
+    """Run a query and require that it leaves ``directory`` as it was."""
+    before = _snapshot(directory)
+    assert before, f"{directory} must hold something for a query to change"
+    result = query()
+    assert _snapshot(directory) == before, f"a query must not change {directory}"
+    return result
+
+
+def _read_process(pid: int) -> Process | None:
+    """Read one process from ``/proc``, or ``None`` if it has gone."""
+    process = Path("/proc") / str(pid)
+    try:
+        uid = process.stat().st_uid
+        state = (process / "stat").read_text().rpartition(")")[2].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    try:
+        cmdline = (process / "cmdline").read_bytes()
+    except OSError:
+        cmdline = None
+    return Process(uid, state, cmdline)
+
+
+def _flags(reviewed: set[int]) -> str:
+    """Spell the reviewed processes as each command takes them."""
+    return "".join(f" --reviewed-pid {pid}" for pid in sorted(reviewed))
+
+
+def _obstacles(command: str, result: subprocess.CompletedProcess[str]) -> list[str]:
+    """List what stopped a command: a refusal's reasons or a preview's blockers."""
+    if result.returncode == 0:
+        return json.loads(result.stdout).get("blockers", [])
+    return _inspection_reasons(command, result)
+
+
+def _run_reviewed(
+    checkout: Checkout, command: str, reviewed: set[int]
+) -> subprocess.CompletedProcess[str]:
+    """Run a command, reviewing what may be, until inspection stops nothing.
+
+    The user's systemd processes cannot be inspected, so they are added to
+    ``reviewed`` and passed to the command, as the skill says. It is run again
+    while only processes that have gone stand in the way. Anything else fails a
+    required run at once and is otherwise returned as it is.
+    """
+    held: list[str] = []
+    for _ in range(ATTEMPTS):
+        shown = command + _flags(reviewed)
+        result = checkout.run(shown)
+        blockers = _obstacles(shown, result)
+        if not blockers:
+            return result
+        for blocker in blockers:
+            assert UNINSPECTED.fullmatch(blocker), (
+                f"only process inspection may block {shown}: {blockers}"
+            )
+        pids = [int(blocker.rsplit(" ", 1)[-1]) for blocker in blockers]
+        added, held = review_processes(
+            {pid: _read_process(pid) for pid in pids}, os.getuid(), frozenset(reviewed)
+        )
+        reviewed |= added
+        if held:
+            break
+    if checkout.required:
+        reasons = held or [f"still changing after {ATTEMPTS} attempts: {blockers}"]
+        pytest.fail(
+            f"REQUIRE_GIT_SCRATCH is set but {command} is blocked:\n"
+            + "\n".join(reasons)
+        )
+    return result
+
+
+def _promotion() -> str:
+    """Return the skill's one promotion command, which must name ``evidence``."""
+    promotions = [line for line in shell_commands() if " --to " in line]
+    assert len(promotions) == 1, "the skill must show one promotion command"
+    words = shlex.split(promotions[0])
+    assert words[words.index("--to") + 1] == "evidence", (
+        "the documented promotion must be to evidence"
+    )
+    return promotions[0]
+
+
 def test_every_documented_command_runs_from_a_linked_worktree(
     checkout: Checkout,
 ) -> None:
@@ -313,18 +396,29 @@ def test_every_documented_command_runs_from_a_linked_worktree(
     ]
     assert {line.split()[2] for line in shown} == DOCUMENTED, "cover new commands"
 
+    promotion = _promotion()
+    reviewed: set[int] = set()
     promoted = False
     for command in (line for line in shell_commands() if line.startswith("git ")):
-        if " --to " in command:
-            promoted = checkout.succeed_unless_uninspected(command)
+        if command == promotion:
+            result = _run_reviewed(checkout, command, reviewed)
+            promoted = result.returncode == 0
         elif command.startswith("git scratch update "):
             checkout.renew(command)
+        elif command.startswith("git scratch audit "):
+            _read_only(checkout.sidecar, lambda: checkout.succeed(command))
         else:
             checkout.succeed(command)
 
-    category = "evidence" if promoted else "experiments"
+    assert promoted or not checkout.required, "a required promotion must succeed"
+    category, retention = (
+        ("evidence", "evidence") if promoted else ("experiments", "experiment")
+    )
     manifest = checkout.sidecar / category / "issue-42-probe" / "scratch.toml"
     assert manifest.is_file(), f"the probe must end up under {category}"
+    recorded = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    assert recorded["retention"] == retention, "the manifest must match its place"
+    assert recorded["purpose"] == "Reproduce issue 42", "the move must keep it"
     assert not Path(f"{checkout.linked}.scratch").exists(), (
         "no command may create a sidecar beside the linked worktree"
     )
@@ -332,21 +426,32 @@ def test_every_documented_command_runs_from_a_linked_worktree(
     source = checkout.main.parent / "old notes"
     source.mkdir()
     (source / "note.txt").write_text("kept\n", encoding="utf-8")
-    checkout.succeed(_documented("inventory", DIRECTORY=str(source)))
-    migrated = checkout.succeed_unless_uninspected(
-        _documented(
-            "migrate",
-            CATEGORY="experiments",
-            TASK="old-notes",
-            SOURCE=str(source),
-            TEXT="Keep old notes",
-        )
+    inventory = _documented("inventory", DIRECTORY=str(source))
+    _read_only(source, lambda: checkout.succeed(inventory))
+    migration = _documented(
+        "migrate",
+        CATEGORY="experiments",
+        TASK="old-notes",
+        SOURCE=str(source),
+        TEXT="Keep old notes",
     )
+    migrated = _run_reviewed(checkout, migration, reviewed).returncode == 0
+    assert migrated or not checkout.required, "a required migration must succeed"
     assert source.exists() is not migrated, "only a successful migrate moves SOURCE"
+    if migrated:
+        task = checkout.sidecar / "experiments" / "old-notes"
+        kept = task / source.name / "note.txt"
+        assert kept.read_text(encoding="utf-8") == "kept\n", (
+            "the moved files must be in the task"
+        )
+        moved = tomllib.loads((task / "scratch.toml").read_text(encoding="utf-8"))
+        assert (moved["retention"], moved["purpose"]) == (
+            "experiment",
+            "Keep old notes",
+        ), "the moved task must have its manifest"
 
-    preview = checkout.succeed(
-        _documented("clean", CATEGORY="cache", TASK="issue-42-deps")
-    )
+    clean = _documented("clean", CATEGORY="cache", TASK="issue-42-deps")
+    preview = _read_only(checkout.sidecar, lambda: checkout.succeed(clean))
     _assert_only_unexpired_or_uninspected(preview)
 
 
@@ -360,7 +465,10 @@ def test_a_handwritten_manifest_is_audited_renewed_and_previewed(
     task = _write_by_hand(checkout, "recovery", "pr-123-rebase", example)
     before = tomllib.loads((task / "scratch.toml").read_text(encoding="utf-8"))
 
-    report = checkout.succeed('git scratch audit --root "$root"')
+    report = _read_only(
+        checkout.sidecar,
+        lambda: checkout.succeed('git scratch audit --root "$root"'),
+    )
     assert report["unclassified"] == [], "the handwritten task must be classified"
     assert [(item["category"], item["reason"]) for item in report["tasks"]] == [
         ("recovery", "unexpired")
@@ -374,99 +482,9 @@ def test_a_handwritten_manifest_is_audited_renewed_and_previewed(
     assert moved is renewed, "the expiry must change exactly when update succeeds"
     assert after == before, "renewal must leave the other fields alone"
 
-    preview = checkout.succeed(
-        _documented("clean", CATEGORY="recovery", TASK="pr-123-rebase")
-    )
+    clean = _documented("clean", CATEGORY="recovery", TASK="pr-123-rebase")
+    preview = _read_only(checkout.sidecar, lambda: checkout.succeed(clean))
     _assert_only_unexpired_or_uninspected(preview)
-
-
-#: How often to look again when a process that blocked a command has gone.
-ATTEMPTS = 5
-
-
-def _held(blockers: list[str], reviewed: set[int]) -> list[str]:
-    """Review the named processes and describe those that still block.
-
-    Reviewable processes are added to ``reviewed``. A process that has gone, or
-    has exited and not yet been reaped, is neither reviewed nor held.
-    """
-    held = []
-    for blocker in blockers:
-        assert UNINSPECTED.fullmatch(blocker), (
-            f"only process inspection may block this task: {blockers}"
-        )
-        pid = int(blocker.rsplit(" ", 1)[-1])
-        process = Path("/proc") / str(pid)
-        try:
-            uid = process.stat().st_uid
-            state = (process / "stat").read_text().rpartition(")")[2].split()[0]
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-        if state in {"X", "Z"}:
-            continue
-        try:
-            cmdline = (process / "cmdline").read_bytes()
-        except OSError:
-            cmdline = None
-        if is_reviewable_process(uid, cmdline, os.getuid()) and pid not in reviewed:
-            reviewed.add(pid)
-            continue
-        name = (cmdline or b"").replace(b"\0", b" ").decode(errors="replace")
-        held.append(f"{blocker}: uid {uid}, command {name.strip()!r}")
-    return held
-
-
-def _blocked(held: list[str]) -> None:
-    """Fail a required run that cannot go on; elsewhere the refusal stands."""
-    if _required():
-        pytest.fail(
-            "REQUIRE_GIT_SCRATCH is set but removal is blocked:\n" + "\n".join(held)
-        )
-
-
-def _flags(reviewed: set[int]) -> str:
-    """Spell the reviewed processes as the preview and confirmation take them."""
-    return "".join(f" --reviewed-pid {pid}" for pid in sorted(reviewed))
-
-
-def _reviewed_preview(
-    checkout: Checkout, clean: str
-) -> tuple[str | None, str, set[int]]:
-    """Preview, reviewing what may be, and return the token and command used."""
-    reviewed: set[int] = set()
-    held: list[str] = []
-    for _ in range(ATTEMPTS):
-        command = clean + _flags(reviewed)
-        preview = checkout.succeed(command)
-        if not preview["blockers"]:
-            return preview["token"], command, reviewed
-        assert preview["token"] is None, "a blocked preview must issue no token"
-        held = _held(preview["blockers"], reviewed)
-        if held:
-            break
-    _blocked(held or [f"still changing after {ATTEMPTS} previews: {reviewed}"])
-    return None, clean + _flags(reviewed), reviewed
-
-
-def _confirm(checkout: Checkout, command: str, reviewed: set[int]) -> str:
-    """Run a confirmation, again while only departed processes block it.
-
-    Returns the refusal's text, or an empty string when the task was removed.
-    """
-    for _ in range(ATTEMPTS):
-        result = checkout.run(command)
-        if result.returncode == 0:
-            return ""
-        reasons = _inspection_reasons(command, result)
-        error = json.loads(result.stderr)["error"]
-        if not reasons:
-            return error
-        held = _held(reasons, set(reviewed))
-        if held:
-            _blocked(held)
-            return error
-    _blocked([f"still changing after {ATTEMPTS} confirmations: {error}"])
-    return error
 
 
 def test_an_expired_handwritten_task_is_removed_only_with_its_token(
@@ -488,16 +506,27 @@ def test_an_expired_handwritten_task_is_removed_only_with_its_token(
     manifest = (task / "scratch.toml").read_text(encoding="utf-8")
     clean = _documented("clean", CATEGORY="experiments", TASK="old-probe")
 
-    token, clean, reviewed = _reviewed_preview(checkout, clean)
+    reviewed: set[int] = set()
+    result = _read_only(
+        checkout.sidecar, lambda: _run_reviewed(checkout, clean, reviewed)
+    )
+    preview = json.loads(result.stdout)
+    token = preview["token"]
+    assert (token is None) is bool(preview["blockers"]), (
+        "a token must be issued exactly when nothing blocks"
+    )
 
     for wrong in ("0" * 64, ""):
-        error = _confirm(checkout, f"{clean} --confirm {shlex.quote(wrong)}", reviewed)
+        confirm = f"{clean} --confirm {shlex.quote(wrong)}"
+        result = _run_reviewed(checkout, confirm, set(reviewed))
+        assert result.returncode == 1, f"the token {wrong!r} must be refused"
         assert task.is_dir(), f"the token {wrong!r} must not remove the task"
+        error = json.loads(result.stderr)["error"]
         if token is not None:
-            assert error == UNCONFIRMED or not _required(), (
+            assert error == UNCONFIRMED or not checkout.required, (
                 f"the token {wrong!r} must be the only reason for the refusal: {error}"
             )
-    bare = checkout.run(f"{clean} --confirm")
+    bare = checkout.run(f"{clean}{_flags(reviewed)} --confirm")
     assert bare.returncode != 0, "--confirm without a token must fail"
     assert "requires an argument" in bare.stdout + bare.stderr, (
         "--confirm without a token must be refused as incomplete"
@@ -508,47 +537,10 @@ def test_an_expired_handwritten_task_is_removed_only_with_its_token(
 
     if token is None:
         return
-    error = _confirm(checkout, f"{clean} --confirm {shlex.quote(token)}", reviewed)
-    if error:
-        assert not _required(), f"the preview's token must remove the task: {error}"
+    confirm = f"{clean} --confirm {shlex.quote(token)}"
+    result = _run_reviewed(checkout, confirm, set(reviewed))
+    if result.returncode != 0:
+        assert not checkout.required, f"the token must remove the task: {result.stderr}"
         assert task.is_dir(), "a refused confirmation must keep the task"
         return
     assert not task.exists(), "the preview's token must remove the task"
-
-
-@pytest.mark.parametrize(
-    "cmdline",
-    [
-        b"systemd\0--user\0",
-        b"/usr/lib/systemd/systemd\0--user\0",
-        b"/lib/systemd/systemd\0--user\0",
-        b"(sd-pam)\0",
-        b"(sd-pam)\0\0\0",
-    ],
-)
-def test_the_users_systemd_processes_are_reviewable(cmdline: bytes) -> None:
-    """Both processes of a systemd login qualify, from any directory."""
-    assert is_reviewable_process(1000, cmdline, 1000), f"{cmdline!r} must qualify"
-
-
-@pytest.mark.parametrize(
-    ("uid", "cmdline"),
-    [
-        (0, b"/usr/lib/systemd/systemd\0--user\0"),
-        (1001, b"(sd-pam)\0"),
-        (1000, b"sleep\0systemd\0--user\0"),
-        (1000, b"sh\0-c\0systemd --user\0"),
-        (1000, b"/usr/bin/not-systemd\0--user\0"),
-        (1000, b"systemd-run\0--user\0"),
-        (1000, b"systemd\0--user\0--deserialize=3\0"),
-        (1000, b"systemd\0--system\0"),
-        (1000, b"(sd-pam-helper)\0"),
-        (1000, b""),
-        (1000, None),
-    ],
-)
-def test_other_processes_are_not_reviewable(uid: int, cmdline: bytes | None) -> None:
-    """Another user's, a mere mention, a similar name or no name all block."""
-    assert not is_reviewable_process(uid, cmdline, 1000), (
-        f"uid {uid} with {cmdline!r} must not qualify"
-    )
