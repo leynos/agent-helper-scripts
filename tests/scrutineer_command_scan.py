@@ -87,7 +87,21 @@ def _library_functions() -> dict[str, set[str]]:
 
 
 def commands_run_by(script: str) -> set[str]:
-    """Return the external commands ``script`` can run."""
+    """Return the external commands ``script`` can run.
+
+    Parameters
+    ----------
+    script : str
+        Name of a shipped script, relative to ``SCRIPTS_DIR``.
+
+    Returns
+    -------
+    set[str]
+        The external commands the script can run, including those of every library
+        function it reaches. A name is kept only if it is in ``_OPTIONAL_HERE`` or
+        ``shutil.which`` finds it on the host's ``PATH``. Shell builtins, functions
+        the scripts define and ``dirname`` are left out.
+    """
     functions = _library_functions()
     text = (SCRIPTS_DIR / script).read_text(encoding="utf-8")
     functions |= _functions(text)
@@ -107,7 +121,20 @@ def commands_run_by(script: str) -> set[str]:
 
 
 def commands_required_by(script: str) -> set[str]:
-    """Return the commands ``script`` checks for before it starts."""
+    """Return the commands ``script`` checks for before it starts.
+
+    Parameters
+    ----------
+    script : str
+        Name of a shipped script, relative to ``SCRIPTS_DIR``.
+
+    Returns
+    -------
+    set[str]
+        The words on every ``scrutineer_require_commands`` line of the script, with
+        backslash-continued lines joined first. The names are not checked against the
+        host.
+    """
     text = (SCRIPTS_DIR / script).read_text(encoding="utf-8").replace("\\\n", " ")
     lines = re.findall(r"^\s*scrutineer_require_commands (.+)$", text, re.M)
     return {word for line in lines for word in line.split()}

@@ -35,7 +35,13 @@ T = typ.TypeVar("T")
 
 
 class GhContractViolation(RuntimeError):
-    """Raised when the doubled `gh` is addressed with the wrong arguments."""
+    """Raised when ``gh`` does not resolve to the test's double.
+
+    Notes
+    -----
+    ``assert_gh_is_doubled`` in ``scrutineer_harness`` raises it. ``GhDouble``
+    records argument mismatches in its ``violations`` list instead.
+    """
 
 
 def _flag_value(args: Sequence[str], flag: str) -> str | None:
@@ -54,6 +60,16 @@ class GhDouble:
     Every invocation is checked against the assignment before any canned output
     is returned, so a procedure that addresses the wrong repository, run,
     attempt, or commit fails loudly instead of quietly passing.
+
+    Attributes
+    ----------
+    assignment : Assignment
+        The candidate identity that every invocation is checked against.
+    violations : list of str
+        Messages for each call that breaks the assignment or is not expected, in the
+        order the checks ran.
+    bundle_dir : Path or None
+        Directory that marker files are written to, or None when no marker is needed.
     """
 
     def __init__(

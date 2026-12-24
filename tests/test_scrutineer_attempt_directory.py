@@ -79,7 +79,7 @@ def test_a_run_is_followed_from_no_attempt_number_to_its_log(
         "candidate_state": "verified",
         "attempt": "3",
         "bundle_dir": str(bundle),
-    }
+    }, "the verified attempt must name its state, attempt and bundle directory"
     where = ("--bundle-dir", verified["bundle_dir"])
     attempt = ("--attempt", verified["attempt"])
     for name, extra in (
@@ -98,7 +98,9 @@ def test_a_run_is_followed_from_no_attempt_number_to_its_log(
     directories = [
         p.name for p in (tmp_path / "assignment").iterdir() if p.is_dir()
     ]
-    assert directories == ["run-7-attempt-3"]
+    assert directories == ["run-7-attempt-3"], (
+        "the attempt must be filed under run-7-attempt-3 and nothing else"
+    )
 
 
 def test_verifying_an_attempt_again_keeps_the_earlier_evidence(
@@ -111,8 +113,12 @@ def test_verifying_an_attempt_again_keeps_the_earlier_evidence(
 
     second = _verify(tmp_path)
 
-    assert second["bundle_dir"] == f"{first['bundle_dir']}.2"
-    assert marker.read_text() == "earlier\n"
+    assert second["bundle_dir"] == f"{first['bundle_dir']}.2", (
+        "a second verification must file its evidence in a bundle directory suffixed .2"
+    )
+    assert marker.read_text() == "earlier\n", (
+        "a second verification must keep the earlier evidence unchanged"
+    )
 
 
 def test_an_unread_run_keeps_its_evidence_without_an_attempt(
@@ -121,12 +127,18 @@ def test_an_unread_run_keeps_its_evidence_without_an_attempt(
     """With no attempt number the evidence stays in the per-run directory."""
     verified = _verify(tmp_path, "echo 'HTTP 502' >&2; exit 1\n")
 
-    assert verified["candidate_state"] == "run-unread"
-    assert verified["attempt"] == ""
-    assert "run-7-verify-" in verified["bundle_dir"]
+    assert verified["candidate_state"] == "run-unread", (
+        "an unread run must be reported with candidate state run-unread"
+    )
+    assert verified["attempt"] == "", "an unread run must have no attempt number"
+    assert "run-7-verify-" in verified["bundle_dir"], (
+        "an unread run must keep its evidence in a run-7-verify- directory"
+    )
     kept = sorted(p.name for p in (tmp_path / "assignment").iterdir())
     assert len(kept) == 1, kept
-    assert (tmp_path / "assignment" / kept[0] / "verification.incomplete").is_file()
+    assert (tmp_path / "assignment" / kept[0] / "verification.incomplete").is_file(), (
+        "an unread run must keep verification.incomplete beside its evidence"
+    )
 
 
 @pytest.mark.parametrize(
@@ -143,7 +155,10 @@ def test_verification_takes_exactly_one_place_to_write(
     )
 
     assert completed.returncode == 2, completed.stderr
-    assert "--attempt-root" in completed.stderr
+    assert "--attempt-root" in completed.stderr, (
+        "--bundle-dir and --attempt-root are alternatives; the usage error must name "
+        f"--attempt-root: {completed.stderr}"
+    )
 
 
 def test_the_instructions_verify_before_naming_an_attempt_directory() -> None:
@@ -152,5 +167,10 @@ def test_the_instructions_verify_before_naming_an_attempt_directory() -> None:
         str(load_subagent_entry("scrutineer")["instructions"]).split()
     )
 
-    assert '--attempt-root "$assignment_bundle_dir"' in instructions
-    assert "Create a separate `run-<id>-attempt-<n>`" not in instructions
+    assert '--attempt-root "$assignment_bundle_dir"' in instructions, (
+        "the instructions must verify with --attempt-root before naming an attempt "
+        "directory"
+    )
+    assert "Create a separate `run-<id>-attempt-<n>`" not in instructions, (
+        "the instructions must not tell the agent to create its own attempt directory"
+    )

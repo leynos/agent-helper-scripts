@@ -184,7 +184,10 @@ def test_the_installer_reserves_the_names_the_role_reserves(
         Path(role_names["agent_tools_playwright_wrapper_path"]).name,
     }
 
-    assert manifest.RESERVED_SCRIPT_NAMES == expected
+    assert manifest.RESERVED_SCRIPT_NAMES == expected, (
+        f"installer reserved names {manifest.RESERVED_SCRIPT_NAMES!r} must match the "
+        f"role's {expected!r}"
+    )
 
 
 @pytest.mark.parametrize(

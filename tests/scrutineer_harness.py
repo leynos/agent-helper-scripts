@@ -56,6 +56,21 @@ def child_environment(bundle_dir: Path, **extra: str) -> dict[str, str]:
 
     `BASH_ENV` is dropped deliberately: a startup file that edits `PATH` would
     shadow the shim with a real `gh`.
+
+    Parameters
+    ----------
+    bundle_dir : Path
+        Directory exported to the child as ``BUNDLE_DIR``.
+    **extra : str
+        Further environment variables. They are merged last, so they override the
+        copied ones.
+
+    Returns
+    -------
+    dict[str, str]
+        A copy of ``os.environ`` without ``BASH_FUNC_*`` variables, with
+        ``BUNDLE_DIR`` set and ``BASH_ENV`` removed, even when it was given in
+        ``extra``.
     """
     base = {
         key: value
@@ -68,7 +83,23 @@ def child_environment(bundle_dir: Path, **extra: str) -> dict[str, str]:
 
 
 def assert_gh_is_doubled(environment: dict[str, str], shim_dir: Path) -> None:
-    """Fail loudly rather than let a procedure reach the real `gh`."""
+    """Fail loudly rather than let a procedure reach the real `gh`.
+
+    Parameters
+    ----------
+    environment : dict[str, str]
+        Environment the procedure will run with.
+    shim_dir : Path
+        Directory that holds the cmd-mox shim for ``gh``.
+
+    Raises
+    ------
+    GhContractViolation
+        If ``command -v gh`` under ``environment`` does not resolve to a path whose
+        parent is ``shim_dir``.
+    subprocess.TimeoutExpired
+        If the resolution probe runs for longer than 30 seconds.
+    """
     resolved = subprocess.run(  # noqa: S603 - absolute path, fixed arguments.
         [BASH, "-c", "command -v gh"],
         text=True,
@@ -92,6 +123,21 @@ def preamble(assignment: Assignment, *, deadline_offset: int = 300) -> str:
 
     ``set -eu`` is deliberate: an unbound variable or a script that fails is a
     defect, not something the harness should paper over.
+
+    Parameters
+    ----------
+    assignment : Assignment
+        Assignment whose identifiers are bound.
+    deadline_offset : int, default 300
+        Seconds after the current time at which ``deadline_epoch`` falls.
+
+    Returns
+    -------
+    str
+        Shell text that starts with ``set -eu`` and binds ``repo``, ``pr_number``,
+        ``run_id``, ``attempt``, ``expected_sha``, ``expected_head``,
+        ``expected_base``, ``bundle_dir`` (from ``$BUNDLE_DIR``) and
+        ``deadline_epoch``.
     """
     return textwrap.dedent(
         f"""\
@@ -109,8 +155,31 @@ def preamble(assignment: Assignment, *, deadline_offset: int = 300) -> str:
     )
 
 
-def run_script(script: str, *, bundle_dir: Path, environment: dict[str, str]):
-    """Execute a composed procedure under Bash with output captured."""
+def run_script(
+    script: str, *, bundle_dir: Path, environment: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Execute a composed procedure under Bash with output captured.
+
+    Parameters
+    ----------
+    script : str
+        Shell text passed to ``bash -c``.
+    bundle_dir : Path
+        Working directory of the child process.
+    environment : dict[str, str]
+        Environment of the child process.
+
+    Returns
+    -------
+    subprocess.CompletedProcess[str]
+        The finished process, with stdout and stderr captured as text. ``check`` is
+        off, so a non-zero exit is returned rather than raised.
+
+    Raises
+    ------
+    subprocess.TimeoutExpired
+        If the script runs for longer than 120 seconds.
+    """
     return subprocess.run(  # noqa: S603 - absolute path, fixed arguments.
         [BASH, "-c", script],
         cwd=bundle_dir,

@@ -75,10 +75,13 @@ def test_an_unread_run_is_not_the_wrong_commit(
     completed = _step(tmp_path, "scrutineer-verify-run", body)
 
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == "candidate_state=run-unread\n"
+    assert completed.stdout == "candidate_state=run-unread\n", (
+        "an unread run must be reported as candidate_state=run-unread: "
+        f"{completed.stdout}"
+    )
     assert _read(tmp_path, "verification.incomplete") == (
         f"candidate read failed: exit={status}\n"
-    )
+    ), "the incomplete marker must name the failed candidate read and its exit status"
 
 
 def test_a_hung_candidate_read_is_bounded(tmp_path: Path) -> None:
@@ -88,7 +91,9 @@ def test_a_hung_candidate_read_is_bounded(tmp_path: Path) -> None:
     )
 
     assert completed.stdout == "candidate_state=run-unread\n", completed.stderr
-    assert "exit=124" in _read(tmp_path, "verification.incomplete")
+    assert "exit=124" in _read(tmp_path, "verification.incomplete"), (
+        "a hung candidate read must be bounded and recorded with exit=124"
+    )
 
 
 def _assert_runs_unknown(
@@ -96,8 +101,12 @@ def _assert_runs_unknown(
 ) -> None:
     """Require an incomplete resolution that leaves no answer behind."""
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == "resolution=incomplete\n"
-    assert recorded in _read(tmp_path, "resolution.failed")
+    assert completed.stdout == "resolution=incomplete\n", (
+        f"unknown runs must report resolution=incomplete: {completed.stdout}"
+    )
+    assert recorded in _read(tmp_path, "resolution.failed"), (
+        f"the unknown-run failure {recorded!r} must be recorded in resolution.failed"
+    )
     bundle = tmp_path / "bundle"
     for answer in (
         "candidate-runs.txt", "non-actions-checks.txt", "candidates.missing"
@@ -133,7 +142,10 @@ def test_a_hung_commit_resolution_is_not_an_empty_run_list(tmp_path: Path) -> No
     )
 
     _assert_runs_unknown(tmp_path, completed, "exit=124")
-    assert "exit=124" in _read(tmp_path, "run-list.failed")
+    assert "exit=124" in _read(tmp_path, "run-list.failed"), (
+        "a hung commit resolution must be recorded with exit=124, not as an empty run "
+        "list"
+    )
 
 
 def _failed_run(tmp_path: Path) -> None:
@@ -160,9 +172,13 @@ def test_a_hung_log_download_is_bounded(
     started = time.monotonic()
     completed = _step(tmp_path, "scrutineer-failed-log", _HANG, *bound())
 
-    assert time.monotonic() - started < 20
+    assert time.monotonic() - started < 20, (
+        "a hung log download must be bounded to under 20 seconds"
+    )
     assert completed.stdout == "logs_status=124\n", completed.stderr
-    assert "exit=124" in _read(tmp_path, "failed-log.incomplete")
+    assert "exit=124" in _read(tmp_path, "failed-log.incomplete"), (
+        "a hung log download must be recorded with exit=124"
+    )
 
 
 def test_a_passed_call_deadline_starts_no_log_download(tmp_path: Path) -> None:
@@ -173,9 +189,13 @@ def test_a_passed_call_deadline_starts_no_log_download(tmp_path: Path) -> None:
     )
 
     assert completed.stdout == "logs_status=124\n", completed.stderr
-    assert "call deadline" in _read(tmp_path, "failed-log.incomplete")
-    assert _calls(tmp_path) == []
-    assert not (tmp_path / "bundle" / "failed.log").exists()
+    assert "call deadline" in _read(tmp_path, "failed-log.incomplete"), (
+        "a passed call deadline must be recorded in failed-log.incomplete"
+    )
+    assert _calls(tmp_path) == [], "a passed call deadline must start no log download"
+    assert not (tmp_path / "bundle" / "failed.log").exists(), (
+        "a passed call deadline must leave no failed.log behind"
+    )
 
 
 def test_a_signal_is_not_deferred_by_a_bounded_read(tmp_path: Path) -> None:
@@ -191,7 +211,10 @@ def test_a_signal_is_not_deferred_by_a_bounded_read(tmp_path: Path) -> None:
     ) as process:
         child = int(_wait_for(tmp_path / "child.pid"))
         process.send_signal(signal.SIGTERM)
-        assert process.wait(timeout=10) == 143
+        assert process.wait(timeout=10) == 143, (
+            "a SIGTERM must end the script with status 143 and not be deferred by a "
+            "bounded read"
+        )
 
     time.sleep(0.5)
     assert not _alive(child), "the read outlived the script"
@@ -211,8 +234,13 @@ def test_a_thread_of_unknown_resolution_is_incomplete(
     )
 
     assert completed.returncode == 5, completed.stdout + completed.stderr
-    assert "collection=incomplete" in completed.stdout
-    assert not (_call_dir(bundle) / "unresolved-threads.json").exists()
+    assert "collection=incomplete" in completed.stdout, (
+        "a thread of unknown resolution must make the collection incomplete: "
+        f"{completed.stdout}"
+    )
+    assert not (_call_dir(bundle) / "unresolved-threads.json").exists(), (
+        "an incomplete collection must write no unresolved-threads.json"
+    )
 
 
 def test_a_thread_with_no_resolution_field_is_incomplete(tmp_path: Path) -> None:
@@ -282,8 +310,12 @@ def test_a_nonzero_check_listing_that_answers_is_resolved(
     )
 
     assert completed.stdout == "resolution=done\n", completed.stderr
-    assert _read(tmp_path, "candidate-runs.txt") == runs
-    assert not (tmp_path / "bundle" / "resolution.failed").exists()
+    assert _read(tmp_path, "candidate-runs.txt") == runs, (
+        "a check listing that answers must resolve its runs, even with a nonzero exit"
+    )
+    assert not (tmp_path / "bundle" / "resolution.failed").exists(), (
+        "a check listing that answers must not be recorded as a failed resolution"
+    )
 
 
 @pytest.mark.parametrize(
@@ -304,7 +336,9 @@ def test_a_failed_commit_resolution_is_not_an_empty_run_list(
     completed = _step(tmp_path, "scrutineer-resolve-commit-runs", body)
 
     _assert_runs_unknown(tmp_path, completed, "exit=")
-    assert "exit=" in _read(tmp_path, "run-list.failed")
+    assert "exit=" in _read(tmp_path, "run-list.failed"), (
+        "a failed commit resolution must record its exit status, not an empty run list"
+    )
 
 
 def test_an_empty_listing_that_was_read_is_an_answer(tmp_path: Path) -> None:
@@ -312,7 +346,9 @@ def test_an_empty_listing_that_was_read_is_an_answer(tmp_path: Path) -> None:
     completed = _step(tmp_path, "scrutineer-resolve-commit-runs", "echo '[]'\n")
 
     assert completed.stdout == "resolution=done\n", completed.stderr
-    assert (tmp_path / "bundle" / "candidates.missing").exists()
+    assert (tmp_path / "bundle" / "candidates.missing").exists(), (
+        "an empty run listing that was read must write candidates.missing"
+    )
 
 
 def test_a_recheck_without_an_attempt_is_incomplete(tmp_path: Path) -> None:
@@ -320,7 +356,9 @@ def test_a_recheck_without_an_attempt_is_incomplete(tmp_path: Path) -> None:
     completed = _step(tmp_path, "scrutineer-recheck-attempt", "echo '{}'\n")
 
     assert completed.returncode == 0, completed.stderr
-    assert "exit=0" in _read(tmp_path, "verification.incomplete")
+    assert "exit=0" in _read(tmp_path, "verification.incomplete"), (
+        "a recheck without an attempt must be recorded as incomplete with exit=0"
+    )
 
 
 def test_a_failed_log_download_is_marked_incomplete(tmp_path: Path) -> None:
@@ -331,7 +369,9 @@ def test_a_failed_log_download_is_marked_incomplete(tmp_path: Path) -> None:
     )
 
     assert completed.stdout == "logs_status=1\n", completed.stderr
-    assert "exit=1" in _read(tmp_path, "failed-log.incomplete")
+    assert "exit=1" in _read(tmp_path, "failed-log.incomplete"), (
+        "a failed log download must be recorded with its exit status, exit=1"
+    )
 
 
 def _reply(**changes: str | None) -> str:
@@ -363,7 +403,9 @@ def test_a_run_with_no_usable_attempt_is_not_verified(
     completed = _step(tmp_path, "scrutineer-verify-run", _reply(attempt=attempt))
 
     assert completed.stdout == "candidate_state=run-unread\n", completed.stderr
-    assert "exit=0" in _read(tmp_path, "verification.incomplete")
+    assert "exit=0" in _read(tmp_path, "verification.incomplete"), (
+        "a run with no usable attempt must be recorded as incomplete with exit=0"
+    )
 
 
 def test_a_run_with_no_event_is_not_verified(tmp_path: Path) -> None:
@@ -392,9 +434,15 @@ def test_a_snapshot_reply_that_cannot_be_used_is_a_failed_snapshot(
 
     assert completed.returncode == 0, completed.stderr
     bundle = tmp_path / "bundle"
-    assert (bundle / "run.snapshot.failed").exists()
-    assert not (bundle / "run.json").exists()
-    assert "snapshot reply" in _read(tmp_path, "verification.incomplete")
+    assert (bundle / "run.snapshot.failed").exists(), (
+        "an unusable snapshot reply must be marked run.snapshot.failed"
+    )
+    assert not (bundle / "run.json").exists(), (
+        "an unusable snapshot reply must not leave a run.json behind"
+    )
+    assert "snapshot reply" in _read(tmp_path, "verification.incomplete"), (
+        "an unusable snapshot reply must be named in verification.incomplete"
+    )
 
 
 @_UNUSABLE
@@ -407,8 +455,12 @@ def test_a_recheck_with_no_usable_attempt_is_incomplete(
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "exit=0" in _read(tmp_path, "verification.incomplete")
-    assert not (tmp_path / "bundle" / "attempt.superseded").exists()
+    assert "exit=0" in _read(tmp_path, "verification.incomplete"), (
+        "a recheck with no usable attempt must be recorded as incomplete with exit=0"
+    )
+    assert not (tmp_path / "bundle" / "attempt.superseded").exists(), (
+        "a recheck with no usable attempt must not mark the evidence superseded"
+    )
 
 
 #: ``pageInfo`` objects that do not say whether another page follows.
@@ -448,5 +500,10 @@ def test_a_page_must_say_whether_another_follows(
     completed, bundle = _review_threads(tmp_path, pages)
 
     assert completed.returncode == 5, completed.stdout + completed.stderr
-    assert "collection=incomplete" in completed.stdout
-    assert not (_call_dir(bundle) / "unresolved-threads.json").exists()
+    assert "collection=incomplete" in completed.stdout, (
+        "a page that does not say whether another follows must make the collection "
+        f"incomplete: {completed.stdout}"
+    )
+    assert not (_call_dir(bundle) / "unresolved-threads.json").exists(), (
+        "an incomplete collection must write no unresolved-threads.json"
+    )

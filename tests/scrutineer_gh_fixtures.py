@@ -75,7 +75,25 @@ LOG_RETRIEVAL_ERROR = "failed to get run log: log expired for this attempt (HTTP
 
 @dc.dataclass(frozen=True)
 class StreamOptions:
-    """Canned Event Streams listener behaviour."""
+    """Canned Event Streams listener behaviour.
+
+    Attributes
+    ----------
+    event_exit : int
+        Exit status of the listener.
+    event_delay : float
+        Seconds the listener sleeps before answering. Ignored when
+        ``handshake_after_pending`` is set.
+    handshake_after_pending : bool
+        When true, the listener waits up to 10 seconds for a pending rollup read
+        before it exits.
+    event_notices : sequence of str or None
+        Lines written to stderr. None writes ``Listening for events.``.
+    event_events : sequence of str or None
+        Lines written to stdout. None writes the recorded check-suite event.
+    event_marker : str
+        File name, in the bundle directory, that is touched when the listener starts.
+    """
 
     event_exit: int = 0
     event_delay: float = 0.0
@@ -87,7 +105,20 @@ class StreamOptions:
 
 @dc.dataclass(frozen=True)
 class RateLimitOptions:
-    """Canned rate-limit responses."""
+    """Canned rate-limit responses.
+
+    Attributes
+    ----------
+    rate_limit_reset : int or None
+        Reset time returned by the rate-limit quota read. None reads as 0.
+    pr_view_rate_limit_after : int or None
+        Once more than this many ``gh pr view`` calls have been made, each later call
+        returns HTTP 429. None never limits.
+    graphql_rate_limit_calls : tuple of int
+        1-based numbers of the GraphQL calls that return HTTP 429.
+    run_base_rate_limit : bool
+        When true, the workflow-run metadata read returns HTTP 429.
+    """
 
     rate_limit_reset: int | None = None
     pr_view_rate_limit_after: int | None = None
@@ -97,7 +128,30 @@ class RateLimitOptions:
 
 @dc.dataclass(frozen=True)
 class RunAttemptOptions:
-    """Canned run, attempt and watcher responses."""
+    """Canned run, attempt and watcher responses.
+
+    Attributes
+    ----------
+    run_list : sequence of dict or None
+        Runs returned by ``gh run list``. None returns one successful run for each
+        of ``ACTIONS_RUN_IDS``.
+    candidate : dict or None
+        Run returned by ``gh run view --json``. None returns the default failed run.
+    latest_attempt : str or None
+        Attempt number reported when ``attempt`` is requested. None keeps the
+        assigned attempt.
+    watch_exit : int
+        Exit status of ``gh run watch``.
+    watch_delay : float
+        Seconds ``gh run watch`` sleeps before it exits.
+    watch_stderr : str
+        Text written to stderr by ``gh run watch``.
+    watcher_marker : str
+        File name, in the bundle directory, that is touched when the watch starts.
+    logs_exit : int
+        Exit status of ``gh run view --log-failed``. A non-zero status returns the
+        log-retrieval error text.
+    """
 
     run_list: Sequence[dict[str, object]] | None = None
     candidate: dict[str, object] | None = None
@@ -111,7 +165,52 @@ class RunAttemptOptions:
 
 @dc.dataclass(frozen=True)
 class FallbackOptions:
-    """Canned PR-check and rollup responses for the fallback."""
+    """Canned PR-check and rollup responses for the fallback.
+
+    Attributes
+    ----------
+    pr_checks : str
+        Output of ``gh pr checks`` when no other output is set.
+    pr_checks_sequence : list of str or None
+        Successive ``gh pr checks`` outputs, one per call. The last one repeats.
+    pr_checks_delay : float
+        Seconds ``gh pr checks`` sleeps before it answers.
+    pr_checks_exit : int
+        Exit status of ``gh pr checks``.
+    pr_checks_stderr : str
+        Text written to stderr by ``gh pr checks``.
+    pr_checks_output : str or None
+        Fixed ``gh pr checks`` output. When not None it replaces the sequence.
+    status_check_rollup : sequence of dict
+        Status check rollup in the ``gh pr view`` JSON when no sequence is set.
+    status_check_rollup_sequence : list of list of dict or None
+        Successive rollups, one per ``gh pr view`` call. The last one repeats.
+    pr_view_head_sequence : list of str or None
+        Successive ``headRefOid`` values for ``gh pr view``. None uses the assigned
+        commit.
+    pr_view_exit : int
+        Exit status of ``gh pr view`` when no exit sequence is set.
+    pr_view_stderr : str
+        Text written to stderr by a failing ``gh pr view``.
+    pr_view_delay : float
+        Seconds ``gh pr view`` sleeps before it answers.
+    pr_view_base : str or None
+        ``baseRefOid`` reported by ``gh pr view``. None uses the assigned base commit.
+    pr_view_exit_sequence : list of int or None
+        Successive exit statuses for ``gh pr view``. The last one repeats.
+    pr_view_omit_base_after : int or None
+        After this many ``gh pr view`` calls, ``baseRefOid`` is left out of the JSON.
+    recheck_exit : int
+        Exit status of the recheck read, which asks for ``attempt``, ``status``,
+        ``conclusion`` and ``headSha``.
+    recheck_stderr : str
+        Text written to stderr when ``recheck_exit`` is non-zero.
+    graphql_rollup : sequence of dict or None
+        Nodes of the provider rollup GraphQL response. None gives an empty list.
+    run_base : str or None
+        Base commit returned by the workflow-run metadata read. None uses the
+        assigned base commit.
+    """
 
     pr_checks: str = PR_CHECKS_TSV
     pr_checks_sequence: list[str] | None = None
@@ -136,7 +235,31 @@ class FallbackOptions:
 
 @dc.dataclass(frozen=True, init=False)
 class GhDoubleOptions:
-    """Grouped canned responses and failure settings for the doubled gh."""
+    """Grouped canned responses and failure settings for the doubled gh.
+
+    Parameters
+    ----------
+    **kwargs : object
+        Flat field names from the four option groups: ``stream``, ``rate_limit``,
+        ``run_attempt`` and ``fallback``. Grouped option objects are not accepted, so
+        ``stream=StreamOptions(...)`` raises ``TypeError``.
+
+    Attributes
+    ----------
+    stream : StreamOptions
+        Event Streams listener settings, built from the matching flat names.
+    rate_limit : RateLimitOptions
+        Rate-limit settings, built from the matching flat names.
+    run_attempt : RunAttemptOptions
+        Run, attempt and watcher settings, built from the matching flat names.
+    fallback : FallbackOptions
+        PR-check, rollup and status settings, built from the matching flat names.
+
+    Raises
+    ------
+    TypeError
+        If a keyword is not a field of any of the four option groups.
+    """
 
     stream: StreamOptions
     rate_limit: RateLimitOptions
@@ -161,7 +284,25 @@ class GhDoubleOptions:
 
 @dc.dataclass(frozen=True)
 class Assignment:
-    """The candidate identity a procedure run is expected to address."""
+    """The candidate identity a procedure run is expected to address.
+
+    Attributes
+    ----------
+    repo : str
+        Repository the run belongs to, as ``OWNER/REPO``.
+    pr_number : str
+        Number of the pull request.
+    run_id : str
+        Actions run ID.
+    attempt : str
+        Attempt number of the run.
+    expected_sha : str
+        Commit SHA the run must address.
+    base_ref : str
+        Base branch name of the pull request.
+    base_oid : str
+        Base commit SHA of the pull request.
+    """
 
     repo: str = "octo/example"
     pr_number: str = "124"

@@ -68,7 +68,10 @@ def test_an_accepted_option_with_no_meaning_is_refused(tmp_path: Path) -> None:
     )
 
     assert completed.returncode == 2, completed.stderr
-    assert "unknown option: --nonsense" in completed.stderr
+    assert "unknown option: --nonsense" in completed.stderr, (
+        "an option the parser does not set must be refused as unknown: "
+        f"{completed.stderr}"
+    )
 
 
 def test_an_option_may_carry_its_value_after_an_equals_sign(

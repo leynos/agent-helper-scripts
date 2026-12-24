@@ -76,7 +76,21 @@ def role_tasks() -> tuple[Path, list[dict[str, object]]]:
 def role_names(
     role_tasks: tuple[Path, list[dict[str, object]]],
 ) -> dict[str, object]:
-    """Return the role's own variables that reserve script names."""
+    """Return the role's own variables that reserve script names.
+
+    Parameters
+    ----------
+    role_tasks : tuple of (Path, list of dict)
+        Checkout root and the role's selected tasks, from the ``role_tasks`` fixture.
+
+    Returns
+    -------
+    dict[str, object]
+        The ``agent_tools_helper_executables`` and ``agent_tools_reserved_executables``
+        lists from ``vars/main.yml``, and the ``agent_tools_codegraph_launcher_path``
+        and ``agent_tools_playwright_wrapper_path`` values from ``defaults/main.yml``,
+        keyed by variable name.
+    """
     role = role_tasks[0] / _ROLE_ROOT
     declared = yaml.safe_load((role / "vars/main.yml").read_text(encoding="utf-8"))
     defaults = yaml.safe_load(

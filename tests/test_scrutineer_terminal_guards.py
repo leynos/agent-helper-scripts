@@ -111,7 +111,10 @@ def test_unreadable_expected_checks_are_not_an_empty_list(
         tmp_path, "scrutineer-stream-wait", _gh(), "CI", readable=readable
     )
 
-    assert observed == stop
+    assert observed == stop, (
+        f"unreadable expected checks must not pass: readable={readable!r}, got "
+        f"{observed!r}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -125,7 +128,10 @@ def test_the_confirming_read_must_hold_every_expected_check(
     """A check that drops out before confirmation holds the status wait."""
     observed = _wait(tmp_path, "scrutineer-status-wait", _gh(confirm), "CI")
 
-    assert observed == stop
+    assert observed == stop, (
+        f"the confirming read must hold a missing check: got {observed!r}, want "
+        f"{stop!r}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -141,4 +147,7 @@ def test_an_incomplete_provider_read_holds_the_confirmation(
 
     observed = _wait(tmp_path, "scrutineer-status-wait", body, "app-a::CI")
 
-    assert observed == stop
+    assert observed == stop, (
+        f"an incomplete provider read must hold the confirmation: got {observed!r}, "
+        f"want {stop!r}"
+    )

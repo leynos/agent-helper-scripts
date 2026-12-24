@@ -54,7 +54,18 @@ REPOSITORY = st.sampled_from(
 
 
 def batch_of(case: st.SearchStrategy[tuple]) -> st.SearchStrategy[list[tuple]]:
-    """Return a strategy for the cases one shell process evaluates."""
+    """Return a strategy for the cases one shell process evaluates.
+
+    Parameters
+    ----------
+    case : SearchStrategy[tuple]
+        Strategy for one case.
+
+    Returns
+    -------
+    SearchStrategy[list[tuple]]
+        Strategy for lists of 10 to 30 cases.
+    """
     return st.lists(case, min_size=10, max_size=30)
 
 
@@ -63,6 +74,28 @@ def run_batch(body: str, cases: list[tuple], names: str) -> list[list[str]]:
 
     ``names`` are the shell variables each case's values are read into. ``body``
     must print exactly one line, its fields separated by ``SEP``.
+
+    Parameters
+    ----------
+    body : str
+        Shell code run once per case. It must print exactly one line, with its fields
+        separated by ``SEP``.
+    cases : list of tuple
+        Case values. Each case is written as one input line, its values joined by
+        ``SEP``.
+    names : str
+        Space-separated shell variable names that each case's values are read into.
+
+    Returns
+    -------
+    list of list of str
+        The fields printed for each case, in order.
+
+    Raises
+    ------
+    AssertionError
+        If the shell exits non-zero, writes to stderr, or prints a number of lines
+        that differs from the number of cases.
     """
     script = "\n".join(
         [
@@ -314,9 +347,15 @@ def test_the_nanosecond_clock_follows_its_overrides(cases: list[tuple]) -> None:
 
     for (exact, seconds), (clock,) in zip(cases, results, strict=True):
         if exact:
-            assert clock == exact
+            assert clock == exact, (
+                "SCRUTINEER_NOW_NS must win over the other clocks: (exact, seconds, "
+                f"clock)={(exact, seconds, clock)!r}"
+            )
         elif seconds:
-            assert clock == f"{seconds}000000000"
+            assert clock == f"{seconds}000000000", (
+                "SCRUTINEER_NOW must set the clock when SCRUTINEER_NOW_NS is unset: "
+                f"(exact, seconds, clock)={(exact, seconds, clock)!r}"
+            )
         else:
             assert len(clock) >= 19, "the real clock counts nanoseconds"
 

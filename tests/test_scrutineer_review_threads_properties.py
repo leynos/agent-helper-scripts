@@ -139,10 +139,17 @@ def test_a_collection_is_complete_only_when_every_connection_ends(
 
     assert completed.returncode == (0 if sound else 5), completed.stdout
     if not sound:
-        assert "collection=incomplete" in completed.stdout
-        assert collected is None
+        assert "collection=incomplete" in completed.stdout, (
+            "an unsound collection must report collection=incomplete: "
+            f"{completed.stdout}"
+        )
+        assert collected is None, (
+            "an unsound collection must not write unresolved-threads.json"
+        )
         return
-    assert "collection=complete" in completed.stdout
+    assert "collection=complete" in completed.stdout, (
+        f"a sound collection must report collection=complete: {completed.stdout}"
+    )
     assert [
         (thread["id"], [c["body"] for c in thread["comments"]["nodes"]])
         for thread in collected
@@ -150,4 +157,4 @@ def test_a_collection_is_complete_only_when_every_connection_ends(
         (f"T{number}", [f"T{number}-{p}-{n}" for p in range(chain.pages) for n in (0, 1)])
         for number, (resolved, chain) in ordered
         if resolved is False
-    ]
+    ], f"unresolved threads must come out whole and in order: {collected!r}"

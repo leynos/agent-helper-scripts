@@ -76,7 +76,27 @@ SCRIPT_OPTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 
 
 def script_step(name: str, *, scripts_dir: Path = SCRIPTS_DIR) -> str:
-    """Return the shell line that runs one scrutineer script for the assignment."""
+    """Return the shell line that runs one scrutineer script for the assignment.
+
+    Parameters
+    ----------
+    name : str
+        Script name, a key of ``SCRIPT_OPTIONS``.
+    scripts_dir : Path, default ``SCRIPTS_DIR``
+        Directory that holds the script.
+
+    Returns
+    -------
+    str
+        One shell line, ending in a newline, that runs the script. Required options
+        are bound to the shell variables in ``_REQUIRED``. Optional ones are passed
+        only when their variable is set.
+
+    Raises
+    ------
+    KeyError
+        If ``name`` is not a key of ``SCRIPT_OPTIONS``.
+    """
     required, optional = SCRIPT_OPTIONS[name]
     words = [shlex.quote(str(scripts_dir / name))]
     words += [f"--{option} {_REQUIRED[option]}" for option in required]
@@ -87,7 +107,14 @@ def script_step(name: str, *, scripts_dir: Path = SCRIPTS_DIR) -> str:
 
 
 def shared_libraries() -> str:
-    """Return the lines that load the shared rate-limit and check libraries."""
+    """Return the lines that load the shared rate-limit and check libraries.
+
+    Returns
+    -------
+    str
+        Shell ``.`` lines that source ``scrutineer-common``, ``scrutineer-rate-limit``
+        and ``scrutineer-checks`` from ``SCRIPTS_DIR``, each path shell-quoted.
+    """
     return "".join(
         f". {shlex.quote(str(SCRIPTS_DIR / name))}\n"
         for name in (

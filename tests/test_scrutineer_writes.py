@@ -395,7 +395,10 @@ _THREADS = (
 
 def test_every_script_has_situations_here() -> None:
     """A new script must join the write contract."""
-    assert sorted(_CASES) == EXECUTABLES
+    assert sorted(_CASES) == EXECUTABLES, (
+        "every shipped executable must have write-contract cases here: "
+        f"{sorted(_CASES)!r}, want {EXECUTABLES!r}"
+    )
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)

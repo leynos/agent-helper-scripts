@@ -151,21 +151,28 @@ def _calls(tmp_path: Path) -> list[str]:
 
 def test_every_executable_has_a_valid_option_set_here() -> None:
     """A new script must join the option and exit-status tests."""
-    assert sorted(VALID_OPTIONS) == EXECUTABLES
+    assert sorted(VALID_OPTIONS) == EXECUTABLES, (
+        f"VALID_OPTIONS must list every executable: {sorted(VALID_OPTIONS)!r}"
+    )
 
 
 def test_the_manifest_declares_exactly_the_shipped_scripts() -> None:
     """Every declared script exists and every shipped script is declared."""
     shipped = sorted(path.name for path in SCRIPTS_DIR.iterdir())
 
-    assert sorted(LIBRARIES + EXECUTABLES) == shipped
+    assert sorted(LIBRARIES + EXECUTABLES) == shipped, (
+        "the manifest must declare exactly the shipped scripts, no more and no fewer"
+    )
 
 
 def test_the_manifest_declares_no_reserved_script_name() -> None:
     """A reserved name would stop the role from provisioning the host."""
     declared = {entry["name"] for entry in MANIFEST_SCRIPTS}
 
-    assert sorted(declared & RESERVED_SCRIPT_NAMES) == []
+    assert sorted(declared & RESERVED_SCRIPT_NAMES) == [], (
+        "the manifest must not declare a reserved script name: "
+        f"{sorted(declared & RESERVED_SCRIPT_NAMES)!r}"
+    )
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)
@@ -173,9 +180,13 @@ def test_executables_are_executable_bash_scripts(name: str) -> None:
     """An executable has a Bash shebang and the executable bit."""
     script = SCRIPTS_DIR / name
 
-    assert script.read_text(encoding="utf-8").startswith("#!/usr/bin/env bash\n")
+    assert script.read_text(encoding="utf-8").startswith("#!/usr/bin/env bash\n"), (
+        f"{name} must start with the Bash shebang"
+    )
     assert os.access(script, os.X_OK), f"{name} must be executable"
-    assert "\nset -euo pipefail\n" in script.read_text(encoding="utf-8")
+    assert "\nset -euo pipefail\n" in script.read_text(encoding="utf-8"), (
+        f"{name} must set -euo pipefail"
+    )
 
 
 @pytest.mark.parametrize("name", LIBRARIES)
@@ -183,8 +194,12 @@ def test_libraries_are_sourced_not_run(name: str) -> None:
     """A library has no shebang and sets no shell options."""
     text = (SCRIPTS_DIR / name).read_text(encoding="utf-8")
 
-    assert not text.startswith("#!")
-    assert not re.search(r"^set -", text, re.MULTILINE)
+    assert not text.startswith("#!"), (
+        f"{name} is sourced, so it must have no shebang line"
+    )
+    assert not re.search(r"^set -", text, re.MULTILINE), (
+        f"{name} is sourced, so it must not set shell options"
+    )
 
 
 def test_the_instructions_name_only_declared_scripts_and_all_executables() -> None:
@@ -242,7 +257,9 @@ def test_the_common_options_are_the_ones_the_scripts_accept() -> None:
         r"Every script(?: except ([^.]*?))? takes `--([a-z-]+)", instructions
     )
 
-    assert {option for _, option in sentences} == {"bundle-dir", "repo", "state-dir"}
+    assert {option for _, option in sentences} == {"bundle-dir", "repo", "state-dir"}, (
+        "the common-option sentences must name exactly bundle-dir, repo and state-dir"
+    )
     for excepted, option in sentences:
         named = set(re.findall(r"scrutineer-[a-z-]+[a-z]", excepted))
         lacking = {
@@ -260,11 +277,15 @@ def test_help_lists_every_option_and_exit_status(tmp_path: Path, name: str) -> N
     completed = _run(SCRIPTS_DIR / name, ["--help"], _environment(tmp_path))
 
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.startswith(f"Usage: {name} ")
-    assert "Exit status:" in completed.stdout
+    assert completed.stdout.startswith(f"Usage: {name} "), (
+        f"--help must print a usage line for {name}: {completed.stdout}"
+    )
+    assert "Exit status:" in completed.stdout, (
+        f"--help must document the exit statuses for {name}: {completed.stdout}"
+    )
     for option in VALID_OPTIONS[name][::2]:
         assert f"  {option} " in completed.stdout, option
-    assert _calls(tmp_path) == []
+    assert _calls(tmp_path) == [], f"--help must not call the doubled gh for {name}"
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)
@@ -277,8 +298,13 @@ def test_each_required_option_is_required(tmp_path: Path, name: str) -> None:
         completed = _run(SCRIPTS_DIR / name, fewer, _environment(tmp_path))
 
         assert completed.returncode == 2, (arguments[index], completed.stderr)
-        assert f"{arguments[index]} is required" in completed.stderr
-    assert _calls(tmp_path) == []
+        assert f"{arguments[index]} is required" in completed.stderr, (
+            f"dropping {arguments[index]} must be reported as required: "
+            f"{completed.stderr}"
+        )
+    assert _calls(tmp_path) == [], (
+        f"a missing required option must stop {name} before any gh call"
+    )
 
 
 @pytest.mark.parametrize(
@@ -306,8 +332,12 @@ def test_invalid_options_are_usage_errors(
     )
 
     assert completed.returncode == 2, completed.stderr
-    assert message in completed.stderr
-    assert _calls(tmp_path) == []
+    assert message in completed.stderr, (
+        f"the usage error must name {message!r}: {completed.stderr}"
+    )
+    assert _calls(tmp_path) == [], (
+        "an invalid option must stop the script before any gh call"
+    )
 
 
 @pytest.mark.parametrize(
@@ -319,7 +349,10 @@ def test_a_pr_scoped_step_needs_the_expected_base(tmp_path: Path, name: str) -> 
     completed = _run(SCRIPTS_DIR / name, arguments, _environment(tmp_path))
 
     assert completed.returncode == 2, completed.stderr
-    assert "is required" in completed.stderr
+    assert "is required" in completed.stderr, (
+        "a PR-scoped step without its expected base must be refused as required: "
+        f"{completed.stderr}"
+    )
 
 
 def test_the_environment_cannot_supply_an_input(tmp_path: Path) -> None:
@@ -331,7 +364,9 @@ def test_the_environment_cannot_supply_an_input(tmp_path: Path) -> None:
     )
 
     assert completed.returncode == 2, completed.stderr
-    assert "--repo is required" in completed.stderr
+    assert "--repo is required" in completed.stderr, (
+        f"--repo must come from an option, not the environment: {completed.stderr}"
+    )
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)
@@ -343,8 +378,13 @@ def test_a_missing_library_is_status_three(tmp_path: Path, name: str) -> None:
     completed = _run(lonely / name, ["--help"], _environment(tmp_path))
 
     assert completed.returncode == 3, completed.stderr
-    assert "scrutineer-common" in completed.stderr
-    assert "install-sub-agents" in completed.stderr
+    assert "scrutineer-common" in completed.stderr, (
+        f"a script without its library must name scrutineer-common: {completed.stderr}"
+    )
+    assert "install-sub-agents" in completed.stderr, (
+        "a script without its library must name the install command: "
+        f"{completed.stderr}"
+    )
 
 
 def _sourced(name: str) -> list[str]:
@@ -367,7 +407,9 @@ def test_each_sourced_library_is_checked_for(
     completed = _run(installed / name, ["--help"], _environment(tmp_path))
 
     assert completed.returncode == 3, completed.stderr
-    assert f"missing library {installed / library};" in completed.stderr
+    assert f"missing library {installed / library};" in completed.stderr, (
+        f"a missing {library} must be named with its path: {completed.stderr}"
+    )
 
 
 def test_a_missing_command_is_status_three(tmp_path: Path) -> None:
@@ -385,7 +427,9 @@ def test_a_missing_command_is_status_three(tmp_path: Path) -> None:
     )
 
     assert completed.returncode == 3, completed.stderr
-    assert "required command not found: gh" in completed.stderr
+    assert "required command not found: gh" in completed.stderr, (
+        f"a host without gh must name gh as a missing command: {completed.stderr}"
+    )
 
 
 # -- installed copies -------------------------------------------------------- #
@@ -431,8 +475,12 @@ def test_an_installed_copy_finds_its_libraries_on_the_path(tmp_path: Path) -> No
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == "resolution=done\n"
-    assert (bundle / "candidate-runs.txt").read_text() == "7\n"
+    assert completed.stdout == "resolution=done\n", (
+        f"an installed copy must resolve its libraries and finish: {completed.stdout}"
+    )
+    assert (bundle / "candidate-runs.txt").read_text() == "7\n", (
+        "an installed copy must write candidate run 7 to candidate-runs.txt"
+    )
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)
@@ -524,9 +572,13 @@ def test_a_signal_stops_and_joins_the_child(
         child = int(_wait_for(tmp_path / "child.pid"))
         started = time.monotonic()
         process.send_signal(signum)
-        assert process.wait(timeout=20) == status
+        assert process.wait(timeout=20) == status, (
+            f"{name} must exit with status {status} when it is signalled"
+        )
 
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 15, (
+        f"{name} must stop within 15 seconds of the signal"
+    )
     assert not _alive(child), f"{name} left its child running"
 
 
@@ -549,11 +601,17 @@ def test_a_signal_interrupts_a_status_wait_backoff(tmp_path: Path) -> None:
         children = Path(f"/proc/{process.pid}/task/{process.pid}/children")
         sleepers = [int(pid) for pid in children.read_text().split()]
         process.send_signal(signal.SIGTERM)
-        assert process.wait(timeout=10) == 143
+        assert process.wait(timeout=10) == 143, (
+            "a SIGTERM during a status back-off must end the script with status 143"
+        )
 
     assert sleepers, "the wait must have been sleeping"
-    assert not any(_alive(pid) for pid in sleepers)
-    assert _calls(tmp_path) == []
+    assert not any(_alive(pid) for pid in sleepers), (
+        "a signal must end the back-off sleep with its script: no sleeper may survive"
+    )
+    assert _calls(tmp_path) == [], (
+        "a signal during the status back-off must make no gh call"
+    )
 
 
 # -- review threads ---------------------------------------------------------- #
@@ -648,17 +706,34 @@ def test_review_threads_page_each_connection_with_its_own_cursor(
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "collection=complete\nunresolved=2\n" in completed.stdout
+    assert "collection=complete\nunresolved=2\n" in completed.stdout, (
+        "two unresolved threads must report collection=complete and unresolved=2: "
+        f"{completed.stdout}"
+    )
     threads = yaml.safe_load((_call_dir(bundle) / "unresolved-threads.json").read_text())
-    assert [thread["id"] for thread in threads] == ["T1", "T3"]
-    assert [c["databaseId"] for c in threads[0]["comments"]["nodes"]] == [1, 11, 12]
-    assert threads[0]["originalLine"] == 3
+    assert [thread["id"] for thread in threads] == ["T1", "T3"], (
+        "a resolved thread must be dropped and the unresolved threads kept in order"
+    )
+    assert [c["databaseId"] for c in threads[0]["comments"]["nodes"]] == [1, 11, 12], (
+        "a thread must gather its comments from every page of its connection"
+    )
+    assert threads[0]["originalLine"] == 3, (
+        "a thread must keep the originalLine that its page reports"
+    )
     calls = "\n".join(_calls(tmp_path))
-    assert "threadCursor=OUTER1" in calls
-    assert "threadId=T1" in calls and "commentsCursor=C2" in calls
+    assert "threadCursor=OUTER1" in calls, (
+        "the outer thread connection must be paged with its own cursor"
+    )
+    assert "threadId=T1" in calls and "commentsCursor=C2" in calls, (
+        "the nested comments of T1 must be paged with cursor C2"
+    )
     assert "threadId=T2" not in calls, "a resolved thread needs no more pages"
-    assert "node(id: $threadId)" in calls
-    assert "comments(first: 100, after: $commentsCursor)" in calls
+    assert "node(id: $threadId)" in calls, (
+        "the nested comment pages must be fetched through node(id: $threadId)"
+    )
+    assert "comments(first: 100, after: $commentsCursor)" in calls, (
+        "the nested comment pages must use comments(first: 100, after: $commentsCursor)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -681,8 +756,12 @@ def test_review_threads_report_an_incomplete_collection(
     completed, bundle = _review_threads(tmp_path, pages)
 
     assert completed.returncode == 5, completed.stdout + completed.stderr
-    assert "collection=incomplete" in completed.stdout
-    assert not (_call_dir(bundle) / "unresolved-threads.json").exists()
+    assert "collection=incomplete" in completed.stdout, (
+        f"an unreadable page must make the collection incomplete: {completed.stdout}"
+    )
+    assert not (_call_dir(bundle) / "unresolved-threads.json").exists(), (
+        "an incomplete collection must write no unresolved-threads.json"
+    )
 
 
 def test_review_threads_report_a_rate_limit(tmp_path: Path) -> None:
@@ -694,8 +773,12 @@ def test_review_threads_report_a_rate_limit(tmp_path: Path) -> None:
     )
 
     assert completed.returncode == 4, completed.stderr
-    assert "collection=rate-limited" in completed.stdout
-    assert not (_call_dir(bundle) / "unresolved-threads.json").exists()
+    assert "collection=rate-limited" in completed.stdout, (
+        f"a rate limit must be reported as collection=rate-limited: {completed.stdout}"
+    )
+    assert not (_call_dir(bundle) / "unresolved-threads.json").exists(), (
+        "a rate-limited collection must write no unresolved-threads.json"
+    )
 
 
 # -- errexit and pipefail ---------------------------------------------------- #
@@ -723,13 +806,18 @@ def test_repeated_rate_limit_headers_do_not_end_a_script(tmp_path: Path) -> None
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == "60 99\n"
+    assert completed.stdout == "60 99\n", (
+        "a repeated Retry-After or reset header must still parse to 60 99: "
+        f"{completed.stdout!r}"
+    )
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)
 def test_each_script_checks_for_every_command_it_runs(name: str) -> None:
     """A missing program is status 3, never a failed or unusable read."""
-    assert commands_required_by(name) == commands_run_by(name)
+    assert commands_required_by(name) == commands_run_by(name), (
+        f"{name} must check, before it starts, for exactly the commands it runs"
+    )
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)
@@ -753,4 +841,6 @@ def test_each_script_checks_before_it_runs_anything(
     )
 
     assert completed.returncode == 3, completed.stdout + completed.stderr
-    assert not (tmp_path / "ran").exists()
+    assert not (tmp_path / "ran").exists(), (
+        f"{name} must check for gh before it runs any other program"
+    )

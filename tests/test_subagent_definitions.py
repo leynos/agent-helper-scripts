@@ -504,8 +504,13 @@ def test_scrutineer_paginates_each_review_thread_comment_connection() -> None:
     instructions = _normalized(_scrutineer_instructions())
     collector = _normalized(_source("scrutineer-review-threads"))
 
-    assert "scrutineer-review-threads --repo" in instructions
-    assert "each thread's comments connection to the end" in instructions
+    assert "scrutineer-review-threads --repo" in instructions, (
+        "the Scrutineer instructions must call scrutineer-review-threads with --repo"
+    )
+    assert "each thread's comments connection to the end" in instructions, (
+        "the Scrutineer instructions must page each thread's comments connection to "
+        "the end"
+    )
     for required in (
         "`$threadCursor`",
         "`$commentsCursor`",

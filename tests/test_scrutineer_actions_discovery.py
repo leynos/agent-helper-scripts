@@ -633,7 +633,10 @@ printf '%s %s %s %s %s %s %s %s\\n' "$plain" "$provider" "$workflow_only" \
     assert stdout[2] != "0", (
         "a workflow name alone must not satisfy a plain check expectation"
     )
-    assert stdout[3:] == ["confirm", "terminal", "500", "verified", "moved"]
+    assert stdout[3:] == ["confirm", "terminal", "500", "verified", "moved"], (
+        "the decision fields must print confirm, terminal, 500, verified and moved, "
+        f"got {stdout[3:]!r}"
+    )
     assert sorted(path.name for path in tmp_path.iterdir()) == ["rollup.json"]
 
 
