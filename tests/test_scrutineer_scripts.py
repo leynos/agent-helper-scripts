@@ -224,6 +224,32 @@ def test_the_instructions_handle_a_missing_script() -> None:
         assert required in instructions, required
 
 
+def _accepted_options(name: str) -> set[str]:
+    """Return the option names one script hands to the parser."""
+    text = (SCRIPTS_DIR / name).read_text(encoding="utf-8")
+    found = re.search(r'^scrutineer_parse_options "([^"]+)"', text, re.MULTILINE)
+    assert found, name
+    return set(found[1].split())
+
+
+def test_the_common_options_are_the_ones_the_scripts_accept() -> None:
+    """What the instructions say every script takes, every such script takes."""
+    instructions = " ".join(
+        str(load_subagent_entry("scrutineer")["instructions"]).split()
+    )
+    sentences = re.findall(
+        r"Every script(?: except ([^.]*?))? takes `--([a-z-]+)", instructions
+    )
+
+    assert {option for _, option in sentences} == {"bundle-dir", "repo", "state-dir"}
+    for excepted, option in sentences:
+        named = set(re.findall(r"scrutineer-[a-z-]+[a-z]", excepted))
+        lacking = {
+            name for name in EXECUTABLES if option not in _accepted_options(name)
+        }
+        assert lacking == named, option
+
+
 # -- options and exit statuses ----------------------------------------------- #
 
 

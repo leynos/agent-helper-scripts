@@ -55,7 +55,8 @@ Writes:
 Prints:
   candidate_state=verified, pr-head-synthetic-merge, sha-mismatch,
   base-mismatch, base-unverified, run-unread or deferred; run-unread means
-  the run could not be read, which is incomplete evidence, not a rejection.
+  the run could not be read, or the reply lacks its commit, event or attempt,
+  which is incomplete evidence, not a rejection.
   With --attempt-root, also attempt= and bundle_dir=, the directory for the
   later steps: DIR/run-ID-attempt-N (suffixed .2 and up if it already exists),
   or DIR/run-ID-verify-* with an empty attempt= when the run was not read
@@ -93,6 +94,7 @@ fi
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
 recover_rate_limit_if_due 5 || :
 candidate_state=deferred
+observed_attempt=""
 if status_gate_active; then
   printf 'verification deferred: backoff or block\n' \
     > "$bundle_dir/verification.deferred"
@@ -112,7 +114,12 @@ else
     "$bundle_dir/candidate.json" 2>/dev/null) || observed_sha=""
   observed_event=$(jq -r '.event // ""' \
     "$bundle_dir/candidate.json" 2>/dev/null) || observed_event=""
-  if [ "$verify_status" -ne 0 ] || [ -z "$observed_sha" ]; then
+  observed_attempt=$(jq -r '.attempt
+      | if type == "number" and . >= 1 and . == floor then tostring
+        else empty end' \
+    "$bundle_dir/candidate.json" 2>/dev/null) || observed_attempt=""
+  if [ "$verify_status" -ne 0 ] || [ -z "$observed_sha" ] \
+    || [ -z "$observed_event" ] || [ -z "$observed_attempt" ]; then
     candidate_state=run-unread
     printf 'candidate read failed: exit=%s\n' "$verify_status" \
       > "$bundle_dir/verification.incomplete"
@@ -205,18 +212,11 @@ else
     "$expected_sha" > "$bundle_dir/candidate-identity.txt"
 fi
 
-observed_attempt=""
-if [ -n "$attempt_root" ]; then
-  case $candidate_state in
-    deferred | run-unread) ;;
-    *)
-      observed_attempt=$(jq -r '.attempt // ""' \
-        "$bundle_dir/candidate.json" 2>/dev/null) || observed_attempt=""
-      [[ $observed_attempt =~ ^[0-9]+$ ]] || observed_attempt=""
-      ;;
-  esac
-fi
-if [ -n "$observed_attempt" ]; then
+# An unread run has no attempt to file its evidence under.
+case $candidate_state in
+  deferred | run-unread) observed_attempt="" ;;
+esac
+if [ -n "$attempt_root" ] && [ -n "$observed_attempt" ]; then
   # `mkdir` claims the name, so an earlier or concurrent observation is never
   # written over.
   wanted="$attempt_root/run-$run_id-attempt-$observed_attempt"

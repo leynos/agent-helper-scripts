@@ -37,7 +37,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 _LIMITED = "echo 'HTTP 429: rate limit; Retry-After: 100' >&2; exit 1"
-_RUN_VIEW = """echo '{"headSha":"head1","event":"push","attempt":1}'"""
+_RUN_VIEW = (
+    """echo '{"headSha":"head1","event":"push","status":"completed","attempt":1}'"""
+)
 _PR_RUN_VIEW = """echo '{"headSha":"head1","event":"pull_request","attempt":1}'"""
 _PR = ("--pr", "124", "--expected-base", "base1")
 _PR_IDENTITY = (*_PR, "--expected-head", "head1")

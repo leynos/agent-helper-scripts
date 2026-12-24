@@ -45,7 +45,8 @@ Optional:
 
 Writes:
   BUNDLE/recheck.json, recheck.stderr; attempt.superseded when the attempt,
-  head or base moved; verification.incomplete on a failed read;
+  head or base moved; verification.incomplete on a failed read or a
+  reply with no usable attempt;
   recheck.deferred or recheck-base.deferred while a backoff or block is active
 
 Prints:
@@ -148,7 +149,9 @@ else
   fi
   if [ "$recheck_status" -eq 0 ] \
     && [ -s "$bundle_dir/recheck.json" ]; then
-    latest_attempt=$(jq -r '.attempt // ""' \
+    latest_attempt=$(jq -r '.attempt
+        | if type == "number" and . >= 1 and . == floor then tostring
+          else empty end' \
       "$bundle_dir/recheck.json" 2>/dev/null) || latest_attempt=""
   fi
   if [ "$recheck_status" -eq 0 ] && [ -z "$latest_attempt" ]; then

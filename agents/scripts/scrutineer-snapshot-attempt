@@ -42,7 +42,8 @@ Optional:
 
 Writes:
   BUNDLE/run.json and view.stderr (also run.json and view.stderr in the
-  watch call); run.snapshot.failed on a failed read; view.deferred while a
+  watch call); run.snapshot.failed on a failed read or an
+  unusable reply (also verification.incomplete); view.deferred while a
   backoff or block is active; STATE/status-check.* on a rate limit
 
 Prints:
@@ -104,7 +105,20 @@ else
     gh run view "$run_id" --repo "$repo" --attempt "$attempt" \
       --json status,conclusion,headSha,attempt,jobs,url \
     > "$run_json_stage" 2> "$view_stderr" || view_status=$?
+  # A reply that does not say how this attempt stands is no snapshot of it.
+  usable=0
   if [ "$view_status" -eq 0 ]; then
+    if jq -e --arg attempt "$attempt" \
+      '(.attempt | type == "number" and tostring == $attempt)
+        and (.status | type == "string" and . != "")' \
+      "$run_json_stage" >/dev/null 2>&1; then
+      usable=1
+    else
+      printf 'snapshot reply incomplete: no status, or not attempt %s\n' \
+        "$attempt" > "$bundle_dir/verification.incomplete"
+    fi
+  fi
+  if [ "$usable" -eq 1 ]; then
     mv "$run_json_stage" "$run_json"
     rm -f "$bundle_dir/run.snapshot.failed"
     if [ "$run_json" != "$bundle_dir/run.json" ]; then

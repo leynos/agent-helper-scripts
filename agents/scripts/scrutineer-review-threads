@@ -168,7 +168,10 @@ read_page() {
 next_cursor() {
   # next_cursor FILE JQ-PATH PREVIOUS-CURSOR
   local has_next cursor
-  has_next=$(jq -r "$2.pageInfo.hasNextPage" "$1" 2>/dev/null) || return 1
+  # Only a boolean says whether a page is the last.
+  has_next=$(jq -r "$2.pageInfo.hasNextPage
+    | if type == \"boolean\" then tostring else \"unknown\" end" \
+    "$1" 2>/dev/null) || return 1
   case "$has_next" in
     false) return 0 ;;
     true) ;;

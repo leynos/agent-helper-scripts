@@ -319,28 +319,27 @@ quota's reset within the call bound; a usable reset writes a timed backoff, and
 only when no usable reset is available does `status-check.blocked` stop further
 API calls. A read that fails without rate-limit evidence keeps
 `status-check.due` and its error file without starting a backoff. The same
-shared state gates candidate resolution and
-verification, so a limit observed for one run is not bypassed by switching to
-another; a deferred step records `<step>.deferred` and reports incomplete
-evidence. A call under an active backoff or block skips the watcher and records
-the bounded-call checkpoint; it also writes `status-check.deferred`, which
-defers the attempt snapshot, latest-attempt recheck, and failure-log read so no
-further GitHub request is made until the backoff expires or a reset is
-available. Those deferred reads record `view.deferred`, `recheck.deferred`, or
-`failed-log.deferred` and leave the evidence incomplete. A post-watcher refresh
-runs only when the watcher did not time out and the status checkpoint has
-elapsed again. A watcher that reaches the status checkpoint returns `124` and
-the refresh is deferred to the start of the next call, before the next watcher.
-If all work is terminal, stop rather than restarting the watcher. Each call
-writes its own `watch-call-*` directory, so a later checkpoint cannot overwrite
-an earlier watcher log or bound. Read those statuses no more often than every
-60 seconds while pending, and use the same observation budget. For a PR with
-both an eligible check-suite stream and uncovered commit statuses, keep the
-stream for the covered CI and give only the uncovered statuses their own
-bounded refresh checkpoints; do not switch the whole wait to polling. Respect
-`Retry-After` and rate-limit reset; do not switch transports to bypass backoff.
-If the wait extends past the deadline, record incomplete evidence rather than a
-pass.
+shared state gates candidate resolution and verification, so a limit observed
+for one run is not bypassed by switching to another; a deferred step records
+`<step>.deferred` and reports incomplete evidence. A call under an active
+backoff or block skips the watcher and records the bounded-call checkpoint; it
+also writes `status-check.deferred`, which defers the attempt snapshot,
+latest-attempt recheck, and failure-log read so no further GitHub request is
+made until the backoff expires or a reset is available. Those deferred reads
+record `view.deferred`, `recheck.deferred`, or `failed-log.deferred` and leave
+the evidence incomplete. A post-watcher refresh runs only when the watcher did
+not time out and the status checkpoint has elapsed again. A watcher that
+reaches the status checkpoint returns `124` and the refresh is deferred to the
+start of the next call, before the next watcher. If all work is terminal, stop
+rather than restarting the watcher. Each call writes its own `watch-call-*`
+directory, so a later checkpoint cannot overwrite an earlier watcher log or
+bound. Read those statuses no more often than every 60 seconds while pending,
+and use the same observation budget. For a PR with both an eligible check-suite
+stream and uncovered commit statuses, keep the stream for the covered CI and
+give only the uncovered statuses their own bounded refresh checkpoints; do not
+switch the whole wait to polling. Respect `Retry-After` and rate-limit reset;
+do not switch transports to bypass backoff. If the wait extends past the
+deadline, record incomplete evidence rather than a pass.
 
 The fallback preserves the exact run ID, attempt, tested commit, workflow
 event, conclusion, and failure logs. A PR-level suite event is transport

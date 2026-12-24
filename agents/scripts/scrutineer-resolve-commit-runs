@@ -37,7 +37,8 @@ Optional:
 
 Writes:
   BUNDLE/run-list.json, run-list.stderr, candidate-runs.txt;
-  run-list.failed and resolution.failed on a failed read; candidates.missing when no run exists;
+  run-list.failed and resolution.failed on a failed read;
+  candidates.missing when no run exists;
   resolution.deferred while a backoff or block is active
 
 Prints:

@@ -21,6 +21,7 @@ from test_scrutineer_scripts import (
     _bundle,
     _call_dir,
     _calls,
+    _comments_page,
     _environment,
     _fake_gh,
     _review_threads,
@@ -332,3 +333,121 @@ def test_a_failed_log_download_is_marked_incomplete(tmp_path: Path) -> None:
 
     assert completed.stdout == "logs_status=1\n", completed.stderr
     assert "exit=1" in _read(tmp_path, "failed-log.incomplete")
+
+
+def _reply(**changes: str | None) -> str:
+    """Return a ``run view`` reply; ``None`` leaves a field out."""
+    fields = {
+        "headSha": '"head1"',
+        "event": '"push"',
+        "status": '"completed"',
+        "conclusion": '"success"',
+        "attempt": "1",
+    } | changes
+    body = ",".join(f'"{key}":{value}' for key, value in fields.items() if value)
+    return f"echo '{{{body}}}'\n"
+
+
+#: Attempt numbers that name no attempt.
+_UNUSABLE = pytest.mark.parametrize(
+    "attempt",
+    [None, "null", '""', "0", '"abc"', "1.5"],
+    ids=("missing", "null", "empty", "zero", "text", "fraction"),
+)
+
+
+@_UNUSABLE
+def test_a_run_with_no_usable_attempt_is_not_verified(
+    tmp_path: Path, attempt: str | None
+) -> None:
+    """The right commit is not enough to file evidence under an attempt."""
+    completed = _step(tmp_path, "scrutineer-verify-run", _reply(attempt=attempt))
+
+    assert completed.stdout == "candidate_state=run-unread\n", completed.stderr
+    assert "exit=0" in _read(tmp_path, "verification.incomplete")
+
+
+def test_a_run_with_no_event_is_not_verified(tmp_path: Path) -> None:
+    """Without the event a synthetic merge cannot be told from the commit."""
+    completed = _step(tmp_path, "scrutineer-verify-run", _reply(event=None))
+
+    assert completed.stdout == "candidate_state=run-unread\n", completed.stderr
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"attempt": None},
+        {"attempt": '"1"'},
+        {"attempt": "2"},
+        {"status": None},
+        {"status": '""'},
+    ],
+    ids=("no-attempt", "text-attempt", "other-attempt", "no-status", "empty-status"),
+)
+def test_a_snapshot_reply_that_cannot_be_used_is_a_failed_snapshot(
+    tmp_path: Path, changes: dict[str, str | None]
+) -> None:
+    """It must not replace the evidence or let a log be chosen from it."""
+    completed = _step(tmp_path, "scrutineer-snapshot-attempt", _reply(**changes))
+
+    assert completed.returncode == 0, completed.stderr
+    bundle = tmp_path / "bundle"
+    assert (bundle / "run.snapshot.failed").exists()
+    assert not (bundle / "run.json").exists()
+    assert "snapshot reply" in _read(tmp_path, "verification.incomplete")
+
+
+@_UNUSABLE
+def test_a_recheck_with_no_usable_attempt_is_incomplete(
+    tmp_path: Path, attempt: str | None
+) -> None:
+    """An unusable number is neither the same attempt nor a newer one."""
+    completed = _step(
+        tmp_path, "scrutineer-recheck-attempt", _reply(attempt=attempt)
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "exit=0" in _read(tmp_path, "verification.incomplete")
+    assert not (tmp_path / "bundle" / "attempt.superseded").exists()
+
+
+#: ``pageInfo`` objects that do not say whether another page follows.
+_SILENT_PAGES = {
+    "missing": "",
+    "null": ',"pageInfo":{"hasNextPage":null,"endCursor":"c9"}',
+    "text-true": ',"pageInfo":{"hasNextPage":"true","endCursor":"c9"}',
+    "text-false": ',"pageInfo":{"hasNextPage":"false","endCursor":"c9"}',
+    "zero": ',"pageInfo":{"hasNextPage":0,"endCursor":"c9"}',
+}
+
+
+def _without_page_info(page: str, replacement: str) -> str:
+    """Replace the last ``pageInfo`` of a canned reply."""
+    start = page.rindex(',"pageInfo":')
+    end = page.index("}", start) + 1
+    return page[:start] + replacement + page[end:]
+
+
+@pytest.mark.parametrize("info", _SILENT_PAGES.values(), ids=_SILENT_PAGES)
+@pytest.mark.parametrize("level", ["outer", "thread", "comment-page"])
+def test_a_page_must_say_whether_another_follows(
+    tmp_path: Path, level: str, info: str
+) -> None:
+    """Only a boolean ``hasNextPage`` can end a connection."""
+    pages = {"first": _threads_page(_thread("T1", "false", 1, ""), "")}
+    if level == "outer":
+        pages["first"] = _without_page_info(pages["first"], info)
+    elif level == "thread":
+        thread = _without_page_info(_thread("T1", "false", 1, ""), info)
+        pages["first"] = _threads_page(thread, "")
+    else:
+        pages["first"] = _threads_page(_thread("T1", "false", 1, "C1"), "")
+        pages["C1"] = _without_page_info(_comments_page(2, ""), info)
+    pages["c9"] = _comments_page(9, "")
+
+    completed, bundle = _review_threads(tmp_path, pages)
+
+    assert completed.returncode == 5, completed.stdout + completed.stderr
+    assert "collection=incomplete" in completed.stdout
+    assert not (_call_dir(bundle) / "unresolved-threads.json").exists()
