@@ -1,8 +1,11 @@
 """Run the pinned playbook's subagent tasks against a temporary home.
 
-The provisioning tasks are lifted from the role itself, so the mapping from
-manifest fields to module parameters is the playbook's own, not a copy. A
-missing input fails the run; nothing here skips.
+These fixtures serve ``test_parity.py``. The provisioning tasks are lifted from
+the role itself, so the mapping from manifest fields to module parameters is the
+playbook's own, not a copy. ``pin.toml`` names the commit, and
+``scripts/df12_ansible_checkout.py`` verifies the checkout that
+``make df12-ansible`` fetched. A missing input fails the run; nothing here
+skips.
 """
 
 from __future__ import annotations

@@ -1,7 +1,8 @@
-"""Render each CLI's subagent file.
+"""Write the text formats of the subagent files.
 
-The YAML and TOML writers reproduce the playbook's deterministic writers byte
-for byte, so an installer run on a playbook-managed host changes nothing.
+The YAML front matter and TOML writers reproduce the playbook's deterministic
+writers byte for byte, so an installer run on a playbook-managed host changes
+nothing. The modules in ``providers/`` decide what goes into each file.
 """
 
 from __future__ import annotations
@@ -9,35 +10,15 @@ from __future__ import annotations
 import collections.abc as cabc
 import datetime as dt
 import json
-from pathlib import Path
 import re
 
 import yaml
-
-from .manifest import Agent
 
 _BARE_TOML_KEY = re.compile(r"[A-Za-z0-9_-]+")
 # Characters that ``json.dumps`` leaves raw: YAML rejects the controls and
 # noncharacters and folds the line separators, and TOML rejects DEL.
 _YAML_UNSAFE = re.compile("[\x7f-\x9f\u2028\u2029\ufffe\uffff]")
 _TOML_UNSAFE = re.compile("\x7f")
-
-# The server definitions ``codex_cli_subagent`` knows. Codex starts servers
-# without a shell, so a leading "~" is expanded when the file is written.
-_CODEX_MCP_SERVERS: dict[str, dict[str, object]] = {
-    "context_pack": {
-        "command": "mcp-context-pack",
-        "env": {
-            "CONTEXT_PACK_ROOT": "~/.local/state/context-pack",
-            "CONTEXT_PACK_SOURCE_ROOT": "__SESSION_CWD__",
-            "CONTEXT_PACK_LOG": "mcp_context_pack=info",
-            "CONTEXT_PACK_INITIALIZE_TIMEOUT_MS": "20000",
-            "CONTEXT_PACK_MAX_PACK_BYTES": "524288",
-            "CONTEXT_PACK_MAX_SOURCE_BYTES": "2097152",
-            "CONTEXT_PACK_EXPIRED_GRACE_SECONDS": "900",
-        },
-    },
-}
 
 
 def _quoted(text: str, unsafe: re.Pattern[str]) -> str:
@@ -115,70 +96,20 @@ def _yaml_items(items: cabc.Sequence[object], indent: int) -> str:
     return "\n".join(lines)
 
 
-def _markdown(frontmatter: cabc.Mapping[str, object], body: str) -> str:
+def markdown(frontmatter: cabc.Mapping[str, object], body: str) -> str:
     """Join front matter and a body with normalized line endings."""
     text = body.replace("\r\n", "\n").replace("\r", "\n").rstrip()
     document = f"---\n{_yaml_dump(frontmatter)}\n---\n"
     return f"{document}\n{text}\n" if text else document
 
 
-def _ordered(
+def ordered(
     managed: cabc.Mapping[str, object], extra: cabc.Mapping[str, object]
 ) -> dict[str, object]:
     """Order managed keys first, then sorted extras, dropping unset values."""
     merged = {**managed, **extra}
     keys = dict.fromkeys([*managed, *sorted(merged)])
     return {key: merged[key] for key in keys if merged[key] is not None}
-
-
-def _claude_tools(
-    tools: cabc.Sequence[str] | None, extra: cabc.Mapping[str, object]
-) -> list[str] | None:
-    """Append a wildcard grant for each MCP server to an explicit tool list."""
-    if tools is None:
-        return None
-    granted = list(tools)
-    for server in extra.get("mcpServers") or []:  # type: ignore[attr-defined]
-        for name in [server] if isinstance(server, str) else server:
-            if (wildcard := f"mcp__{name}__*") not in granted:
-                granted.append(wildcard)
-    return granted
-
-
-def claude(agent: Agent, _home: Path) -> str:
-    """Render ``~/.claude/agents/<slug>.md``."""
-    block = agent.providers["claude"]
-    extra = block.get("extra_frontmatter") or {}
-    managed = {
-        "name": agent.name,
-        "description": agent.description,
-        "model": block.get("model"),
-        "tools": _claude_tools(block.get("tools"), extra),  # type: ignore[arg-type]
-    }
-    return _markdown(_ordered(managed, extra), agent.instructions)  # type: ignore[arg-type]
-
-
-def droid(agent: Agent, _home: Path) -> str:
-    """Render ``~/.factory/droids/<slug>.md`` from the neutral fields."""
-    managed = {"name": agent.name, "description": agent.description}
-    return _markdown(_ordered(managed, {}), agent.instructions)
-
-
-def agy(agent: Agent, _home: Path) -> str:
-    """Render ``~/.gemini/config/agents/<slug>.md``.
-
-    ``tools`` is never written: agy's documentation warns that an unknown tool
-    name can hang the subagent, so the other CLIs' names must not reach it.
-    """
-    managed = {
-        "name": agent.name,
-        "description": agent.description,
-        "model": agent.providers["agy"].get("model"),
-        "mainAgent": False,
-        "subagent": True,
-    }
-    front = {key: value for key, value in managed.items() if value is not None}
-    return _markdown(front, agent.instructions)
 
 
 def _toml_key(key: str) -> str:
@@ -273,53 +204,3 @@ def dump_toml(document: cabc.Mapping[str, object]) -> str:
     """Render a mapping as the playbook's TOML writer does."""
     lines = _toml_table([], document)
     return "\n".join(lines).rstrip() + "\n"
-
-
-def _expand_home(value: str, home: Path) -> str:
-    """Expand a leading ``~/`` to the home being installed into."""
-    return str(home / value.removeprefix("~/")) if value.startswith("~/") else value
-
-
-def _codex_mcp_servers(
-    names: cabc.Sequence[str] | None, home: Path
-) -> dict[str, object] | None:
-    """Return Codex's map of selected server definitions."""
-    if names is None:
-        return None
-    servers: dict[str, object] = {}
-    for name in names:
-        definition = _CODEX_MCP_SERVERS[name]
-        env = {
-            key: _expand_home(value, home)
-            for key, value in definition["env"].items()  # type: ignore[attr-defined]
-        }
-        servers[name] = {"command": definition["command"], "env": env}
-    return servers
-
-
-def codex(agent: Agent, home: Path) -> str:
-    """Render ``~/.codex/agents/<slug>.toml``."""
-    block = agent.providers["codex"]
-    desired = {
-        "name": agent.name,
-        "description": agent.description,
-        "developer_instructions": agent.instructions,
-        "nickname_candidates": block.get("nickname_candidates"),
-        "model": block.get("model"),
-        "model_reasoning_effort": block.get("reasoning_effort"),
-        "sandbox_mode": block.get("sandbox_mode"),
-        "mcp_servers": _codex_mcp_servers(block.get("mcp_servers"), home),  # type: ignore[arg-type]
-    }
-    for key, value in (block.get("extra") or {}).items():  # type: ignore[attr-defined]
-        desired.setdefault(key, value)
-    return dump_toml({k: v for k, v in desired.items() if v is not None})
-
-
-def codex_registry_entry(agent: Agent, config_file: str) -> dict[str, object]:
-    """Build the ``[agents.<slug>]`` table of Codex's ``config.toml``."""
-    entry = {
-        "description": agent.description,
-        "config_file": config_file,
-        "nickname_candidates": agent.providers["codex"].get("nickname_candidates"),
-    }
-    return {key: value for key, value in entry.items() if value is not None}

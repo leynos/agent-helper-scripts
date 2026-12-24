@@ -1,4 +1,10 @@
-"""What ``install-sub-agents`` does with a Codex ``config.toml`` it finds."""
+"""What ``install-sub-agents`` does with a Codex ``config.toml`` it finds.
+
+The whole entry point runs on the simulated host of
+``install_sub_agents_support.py``, against files that older releases damaged or
+extended, to show that the user's text survives and that an unusable file stops
+the run. The editing itself is ``scripts/agent_install/codex_config.py``.
+"""
 
 from __future__ import annotations
 
@@ -81,6 +87,18 @@ def test_an_unusable_config_is_left_untouched(
     assert _config(host).read_text() == original
     assert not _config(host).with_name("agents").exists()
     assert "gpt-5.5" not in result.stdout + result.stderr
+
+
+def test_an_unusable_config_is_reported_in_one_line(host: dict[str, object]) -> None:
+    """The failure names the file and is not a traceback."""
+    _config(host).write_text(_UNUSABLE["duplicate-features"])
+
+    result = install_sub_agents(host)
+
+    expected = f"install-sub-agents: error: cannot update {_config(host).resolve()}: "
+    assert result.returncode == 1, result.stderr
+    assert expected in result.stderr, result.stderr
+    assert "Traceback" not in result.stderr, result.stderr
 
 
 def test_a_valid_legacy_block_is_merged_in_place(host: dict[str, object]) -> None:

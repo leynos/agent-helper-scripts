@@ -1,6 +1,11 @@
 """Behaviour of ``install-sub-agents`` run as a whole on a clean host.
 
-Only the download tools are stubbed. The home directory is temporary.
+These check what a user sees from the entry point: the files of all four CLIs,
+the manifest's scripts and ``context_pack``, and the refusals. The scenarios are
+in ``features/install_sub_agents.feature``, and the simulated host comes from
+``install_sub_agents_support.py``: only the download tools are stubbed, and the
+home directory is temporary. The entry point runs
+``scripts/install_sub_agents_cli.py``.
 """
 
 from __future__ import annotations

@@ -1,4 +1,11 @@
-"""Unit tests for how the installer edits Codex's ``config.toml``."""
+"""Unit tests for how the installer edits Codex's ``config.toml``.
+
+The file belongs to the user, so these guard their settings and comments while
+the managed ``[agents.<slug>]`` tables and missing defaults are applied. They
+exercise ``scripts/agent_install/codex_config.py``, the header matching in
+``toml_headers.py``, and the locked read, edit and write in ``install.py``. The
+block earlier releases appended is in ``fixtures/legacy_codex_block.toml``.
+"""
 
 from __future__ import annotations
 
@@ -326,3 +333,18 @@ def test_an_old_block_ends_at_any_spelling_of_the_next_header(header: str) -> No
 
     assert "wyvern" not in updated, updated
     assert f"{header}\nx = 1\n" in updated, updated
+
+
+@pytest.mark.parametrize(
+    "content", [b"[a]\n[a]\n", b"\xff"], ids=["invalid-toml", "not-utf-8"]
+)
+def test_a_config_failure_has_its_own_error(tmp_path: Path, content: bytes) -> None:
+    """It names the file, and is not reported as a manifest failure."""
+    path = tmp_path / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_bytes(content)
+
+    with pytest.raises(codex_config.CodexConfigError, match="cannot update"):
+        run({"agent_tools_subagents": [agent()]}, tmp_path)
+
+    assert not (tmp_path / ".claude").exists(), "nothing may be installed"

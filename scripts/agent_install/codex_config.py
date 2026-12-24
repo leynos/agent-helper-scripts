@@ -9,6 +9,9 @@ had, leaving invalid TOML. The sentinel-marked block is removed whole. The
 older unmarked one is removed only if the file does not parse, and only if its
 values are those written and it has no inline comment, so that no text of the
 user's is lost. Whole-line comments are kept.
+
+``install.py`` calls :func:`updated_config`; ``toml_headers.py`` finds the
+headers and comments it works on.
 """
 
 from __future__ import annotations

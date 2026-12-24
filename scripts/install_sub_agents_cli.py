@@ -19,8 +19,10 @@ import sys
 import cyclopts
 from cyclopts import App
 
+from agent_install.codex_config import CodexConfigError
 from agent_install.install import apply_plan, plan_installation
-from agent_install.manifest import ManifestError, load_manifest
+from agent_install.manifest_yaml import load_manifest
+from agent_install.model import ManifestError
 
 #: The manifest of this checkout.
 DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "agents" / "subagents.yml"
@@ -47,7 +49,7 @@ def install(*, manifest: Path = DEFAULT_MANIFEST, home: Path | None = None) -> N
 
 
 def cli() -> None:
-    """Run the command line, reporting a refused manifest in one line."""
+    """Run the command line, reporting a refused input in one line."""
     app = App(
         name="install-sub-agents",
         config=cyclopts.config.Env("INSTALL_SUB_AGENTS_", command=False),
@@ -56,7 +58,7 @@ def cli() -> None:
     app.default(install)
     try:
         app()
-    except (ManifestError, OSError) as error:
+    except (ManifestError, CodexConfigError, OSError) as error:
         print(f"install-sub-agents: error: {error}", file=sys.stderr)
         raise SystemExit(1) from error
 

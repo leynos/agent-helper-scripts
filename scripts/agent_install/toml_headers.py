@@ -5,6 +5,8 @@ repeats a table cannot be parsed at all, yet the installer must find headers in
 both cases. Only strings, comments and brackets need to be told apart for that;
 each candidate header is then read by ``tomllib``, so every spelling of a table
 name compares equal.
+
+``codex_config.py`` is the only caller.
 """
 
 from __future__ import annotations

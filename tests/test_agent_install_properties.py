@@ -1,8 +1,11 @@
 """Property-based checks for the installer's text and path invariants.
 
-The example tests in ``test_agent_install.py`` and
-``test_agent_install_config.py`` stay the readable contract; these generate the
-inputs that no table enumerates.
+Generated inputs cover what no table enumerates: slugs (``model.py``), the YAML
+and TOML writers (``render.py``), the ``config.toml`` edit
+(``codex_config.py`` with ``toml_headers.py``) and the containment of script
+sources (``install.py``), all in ``scripts/agent_install/``. The example tests
+in ``test_agent_install.py`` and ``test_agent_install_config.py`` stay the
+readable contract.
 """
 
 from __future__ import annotations

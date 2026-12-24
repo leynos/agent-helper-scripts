@@ -1401,10 +1401,18 @@ definition tests pin both built-in tool grants and MCP tool patterns.
 ### The Ansible-free installer
 
 `install-sub-agents` runs `scripts/install_sub_agents_cli.py`, which renders
-the manifest with the package in `scripts/agent_install/`: `manifest.py`
-validates, `render.py` writes each CLI's format, `codex_config.py` edits
-`config.toml`, `toml_headers.py` finds its headers and comments by table name
-rather than spelling, and `install.py` plans every change before applying any.
+the manifest with the package in `scripts/agent_install/`:
+
+- `manifest_yaml.py` reads the file, the only place that parses YAML input;
+- `manifest.py` validates the parsed document into the values of `model.py`;
+- `providers/claude.py`, `codex.py`, `agy.py` and `droid.py` each hold one CLI's
+  rules, typed settings and file, and `render.py` writes the YAML and TOML;
+- `codex_config.py` edits `config.toml`, and `toml_headers.py` finds its headers
+  and comments by table name rather than spelling;
+- `install.py` plans every change before applying any.
+
+A failure in the manifest raises `ManifestError`, and one in `config.toml`
+`CodexConfigError`; the command reports either in one line and exits 1.
 `config.toml` is re-read and written while holding `config.toml.lock`, the lock
 the playbook's writers take. Its settings are defaults: only the
 `[agents.<slug>]` entries of managed agents overwrite an existing value. A new

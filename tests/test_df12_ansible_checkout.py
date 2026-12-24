@@ -1,4 +1,9 @@
-"""The pinned df12-ansible checkout, exercised against local repositories."""
+"""The pinned df12-ansible checkout, exercised against local repositories.
+
+The parity gate trusts whatever ``scripts/df12_ansible_checkout.py`` accepts, so
+these check its fetching and every refusal, and the exit status of
+``scripts/df12_ansible_cli.py``, without a network.
+"""
 
 from __future__ import annotations
 

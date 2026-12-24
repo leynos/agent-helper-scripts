@@ -1,6 +1,8 @@
 """A simulated host on which to run ``install-sub-agents`` as a whole.
 
-Only the download tools are stubbed, and the home directory is temporary.
+``test_install_sub_agents_behaviour.py`` and
+``test_install_sub_agents_config.py`` share it. Only the download tools are
+stubbed, and the home directory is temporary.
 """
 
 from __future__ import annotations

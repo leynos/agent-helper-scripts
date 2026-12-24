@@ -3,6 +3,9 @@
 Planning reads and validates everything; only :func:`apply_plan` writes. A
 file whose content already matches is left alone, so a second run changes
 neither contents nor modification times.
+
+It renders through ``providers/``, edits ``config.toml`` through
+``codex_config.py``, and is driven by ``scripts/install_sub_agents_cli.py``.
 """
 
 from __future__ import annotations
@@ -17,8 +20,9 @@ from pathlib import Path
 import stat
 import tempfile
 
-from . import codex_config, render
-from .manifest import Agent, Manifest, ManifestError, Script, file_slug, slugify
+from . import codex_config
+from .model import Agent, Manifest, ManifestError, Script, file_slug, slugify
+from .providers import agy, claude, codex, droid
 
 _EXECUTABLE_MODE = 0o755
 _LIBRARY_MODE = 0o644
@@ -26,10 +30,10 @@ _LIBRARY_MODE = 0o644
 _PRIVATE_MODE = 0o600
 
 _AGENT_PATHS = {
-    "claude": (".claude/agents", ".md", render.claude),
-    "codex": (".codex/agents", ".toml", render.codex),
-    "droid": (".factory/droids", ".md", render.droid),
-    "agy": (".gemini/config/agents", ".md", render.agy),
+    "claude": (".claude/agents", ".md", claude.render),
+    "codex": (".codex/agents", ".toml", codex.render),
+    "droid": (".factory/droids", ".md", droid.render),
+    "agy": (".gemini/config/agents", ".md", agy.render),
 }
 
 
@@ -133,36 +137,59 @@ def _agent_changes(agent: Agent, home: Path) -> list[Change]:
     return changes
 
 
+@contextlib.contextmanager
+def _config_errors(path: Path) -> cabc.Iterator[None]:
+    """Name ``path`` in any failure to read or edit it."""
+    try:
+        yield
+    except (UnicodeDecodeError, codex_config.CodexConfigError) as error:
+        msg = f"cannot update {path}: {error}"
+        raise codex_config.CodexConfigError(msg) from error
+
+
+def _read_config(path: Path) -> str:
+    """Return the text of ``config.toml``, empty if there is none."""
+    with _config_errors(path):
+        return path.read_bytes().decode() if path.exists() else ""
+
+
+def _updated_config(
+    path: Path, current: str, entries: cabc.Mapping[str, dict[str, object] | None]
+) -> bytes:
+    """Return what ``config.toml`` should hold in place of ``current``."""
+    with _config_errors(path):
+        return codex_config.updated_config(current, entries).encode()
+
+
 def _edited_config(
     path: Path, entries: cabc.Mapping[str, dict[str, object] | None]
 ) -> bytes:
-    """Return what ``config.toml`` should now hold."""
-    try:
-        current = path.read_bytes().decode() if path.exists() else ""
-        return codex_config.updated_config(current, entries).encode()
-    except (UnicodeDecodeError, codex_config.CodexConfigError) as error:
-        msg = f"cannot update {path}: {error}"
-        raise ManifestError(msg) from error
+    """Read ``config.toml`` and return what it should now hold."""
+    return _updated_config(path, _read_config(path), entries)
 
 
-def _codex_config_change(manifest: Manifest, home: Path) -> Change:
-    """Plan the Codex registry and settings update."""
+def _codex_config_change(
+    manifest: Manifest, path: Path, lock: Path, current: str
+) -> Change:
+    """Plan the Codex registry and settings update.
+
+    ``current`` is only used to refuse, before anything is written, a file that
+    cannot be edited. The content written is worked out again from a read made
+    under ``lock``.
+    """
     entries: dict[str, dict[str, object] | None] = {}
     for agent in manifest.agents:
         if "codex" not in agent.providers:
             continue
         slug = agent.slug or slugify(file_slug(agent))
         entries[slug] = (
-            render.codex_registry_entry(agent, f"agents/{file_slug(agent)}.toml")
+            codex.registry_entry(agent, f"agents/{file_slug(agent)}.toml")
             if agent.state == "present"
             else None
         )
-    # Write through a symlinked config so a dotfiles link survives. The lock
-    # is the sibling file the playbook's writers take.
-    path = (home / ".codex/config.toml").resolve()
+    _updated_config(path, current, entries)
     edit = functools.partial(_edited_config, entries=entries)
-    edit(path)
-    return Change(path, None, edit=edit, lock=home / ".codex/config.toml.lock")
+    return Change(path, None, edit=edit, lock=lock)
 
 
 def plan_installation(manifest: Manifest, script_source: Path, home: Path) -> Plan:
@@ -186,13 +213,19 @@ def plan_installation(manifest: Manifest, script_source: Path, home: Path) -> Pl
     ------
     ManifestError
         If a script source is missing or outside its checkout, a directory is in
-        a script's place, or an existing file cannot be edited.
+        a script's place, or a droid file is a symlink.
+    CodexConfigError
+        If ``config.toml`` cannot be read or edited.
     """
     scripts = _script_changes(manifest, script_source, home)
     agents = [
         change for agent in manifest.agents for change in _agent_changes(agent, home)
     ]
-    agents.append(_codex_config_change(manifest, home))
+    # Write through a symlinked config so a dotfiles link survives. The lock
+    # is the sibling file the playbook's writers take.
+    config = (home / ".codex/config.toml").resolve()
+    lock = home / ".codex/config.toml.lock"
+    agents.append(_codex_config_change(manifest, config, lock, _read_config(config)))
     return Plan(
         install_scripts=tuple(c for c in scripts if c.content is not None),
         agents=tuple(agents),

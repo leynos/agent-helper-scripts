@@ -1,4 +1,13 @@
-"""Unit tests for the Ansible-free subagent installer."""
+"""Unit tests for the Ansible-free subagent installer.
+
+They pin its contract by example, without the playbook or a network: what
+``scripts/agent_install/`` accepts and refuses in a manifest (``manifest.py``,
+``manifest_yaml.py`` and ``providers/``), what each CLI's file holds
+(``render.py``), and what planning and applying do to a temporary home
+(``install.py``). Its ``agent`` and ``run`` helpers are shared with
+``test_agent_install_config.py``; ``bootstrap-common``'s list of installer
+modules is checked here too.
+"""
 
 from __future__ import annotations
 
@@ -14,7 +23,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from agent_install import install, manifest  # noqa: E402
+from agent_install import install, manifest, manifest_yaml  # noqa: E402
 
 
 def agent(name: str = "helper", **fields: object) -> dict[str, object]:
@@ -315,18 +324,18 @@ def test_invalid_entries_are_refused(entry: dict[str, object], message: str) -> 
 
 def test_the_repository_manifest_is_accepted() -> None:
     """The published manifest passes validation, with flash for haiku agents."""
-    loaded = manifest.load_manifest(REPO_ROOT / "agents/subagents.yml")
+    loaded = manifest_yaml.load_manifest(REPO_ROOT / "agents/subagents.yml")
 
     for entry in loaded.agents:
-        claude_model = entry.providers.get("claude", {}).get("model")
-        agy_model = entry.providers["agy"].get("model")
+        claude_model = getattr(entry.providers.get("claude"), "model", None)
+        agy_model = entry.providers["agy"].model
         assert agy_model == ("flash" if claude_model == "haiku" else None), entry.name
 
 
 def test_the_repository_manifest_installs_on_a_clean_host(tmp_path: Path) -> None:
     """Every published entry reaches all four CLIs, and a repeat is a no-op."""
     path = REPO_ROOT / "agents/subagents.yml"
-    loaded = manifest.load_manifest(path)
+    loaded = manifest_yaml.load_manifest(path)
 
     plan = install.plan_installation(loaded, path.parent / "scripts", tmp_path)
     install.apply_plan(plan)
@@ -349,7 +358,7 @@ def test_the_sparse_checkout_includes_every_installer_module() -> None:
         )
     )
     modules = [
-        *(REPO_ROOT / "scripts/agent_install").glob("*.py"),
+        *(REPO_ROOT / "scripts/agent_install").rglob("*.py"),
         REPO_ROOT / "scripts/install_sub_agents_cli.py",
     ]
 
@@ -658,7 +667,7 @@ def test_a_repeated_key_is_refused(tmp_path: Path, text: str) -> None:
     path.write_text(text)
 
     with pytest.raises(manifest.ManifestError, match="repeated key"):
-        manifest.load_manifest(path)
+        manifest_yaml.load_manifest(path)
 
 
 @pytest.mark.parametrize(
@@ -672,7 +681,7 @@ def test_an_unreadable_scalar_is_refused(tmp_path: Path, scalar: str) -> None:
     path.write_text(f"agent_tools_subagents: []\nextra: {scalar}\n")
 
     with pytest.raises(manifest.ManifestError, match=re.escape(str(path))):
-        manifest.load_manifest(path)
+        manifest_yaml.load_manifest(path)
 
 
 @pytest.mark.parametrize(
@@ -695,7 +704,7 @@ def test_two_spellings_of_one_key_are_refused(tmp_path: Path, text: str) -> None
     path.write_text(f"agent_tools_subagents: []\n{text}")
 
     with pytest.raises(manifest.ManifestError, match="repeated key"):
-        manifest.load_manifest(path)
+        manifest_yaml.load_manifest(path)
 
 
 @pytest.mark.parametrize(
@@ -713,7 +722,7 @@ def test_distinct_keys_and_merge_overrides_load(tmp_path: Path, text: str) -> No
     path = tmp_path / "subagents.yml"
     path.write_text(f"agent_tools_subagents: []\n{text}")
 
-    assert manifest.load_manifest(path).agents == (), "it should load"
+    assert manifest_yaml.load_manifest(path).agents == (), "it should load"
 
 
 def test_an_impossible_date_as_a_key_is_refused(tmp_path: Path) -> None:
@@ -722,7 +731,7 @@ def test_an_impossible_date_as_a_key_is_refused(tmp_path: Path) -> None:
     path.write_text("agent_tools_subagents: []\n2024-13-45: a\n")
 
     with pytest.raises(manifest.ManifestError, match=re.escape(str(path))):
-        manifest.load_manifest(path)
+        manifest_yaml.load_manifest(path)
 
 
 def test_a_merge_key_may_be_overridden(tmp_path: Path) -> None:
@@ -734,7 +743,7 @@ def test_a_merge_key_may_be_overridden(tmp_path: Path) -> None:
         "agent_tools_subagents:\n  - <<: *mid\n    name: top\n  - *mid\n"
     )
 
-    names = [entry.name for entry in manifest.load_manifest(path).agents]
+    names = [entry.name for entry in manifest_yaml.load_manifest(path).agents]
 
     assert names == ["top", "mid"], "explicit keys override merged ones"
 

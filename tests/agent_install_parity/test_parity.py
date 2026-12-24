@@ -1,4 +1,13 @@
-"""``install-sub-agents`` writes what the pinned playbook writes."""
+"""The parity gate: ``install-sub-agents`` writes what the pinned playbook writes.
+
+``make parity-check`` runs this to catch the installer drifting from
+df12-ansible. Each manifest, the published ``agents/subagents.yml`` and the
+every-field ``fixture.yml``, is provisioned into one home by the playbook and
+into another by ``scripts/agent_install/``, and the files and the Codex registry
+are compared. ``conftest.py`` supplies the ``playbook`` and ``role_tasks``
+fixtures, which run the role's own tasks from the checkout at the commit named
+in ``pin.toml``.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +18,7 @@ import tomllib
 
 import pytest
 
-from agent_install import install, manifest
+from agent_install import install, manifest, manifest_yaml
 
 Playbook = cabc.Callable[[str, Path], subprocess.CompletedProcess[str]]
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +44,9 @@ def _seed(home: Path) -> None:
 def _install(manifest_path: Path, home: Path) -> list[Path]:
     """Run the installer's plan against ``home``."""
     plan = install.plan_installation(
-        manifest.load_manifest(manifest_path), manifest_path.parent / "scripts", home
+        manifest_yaml.load_manifest(manifest_path),
+        manifest_path.parent / "scripts",
+        home,
     )
     return install.apply_plan(plan)
 

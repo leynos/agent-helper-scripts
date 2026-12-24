@@ -87,6 +87,13 @@ HELPER_TOOLS_SPARSE_PATHS=(
   scripts/agent_install/codex_config.py
   scripts/agent_install/install.py
   scripts/agent_install/manifest.py
+  scripts/agent_install/manifest_yaml.py
+  scripts/agent_install/model.py
+  scripts/agent_install/providers/__init__.py
+  scripts/agent_install/providers/agy.py
+  scripts/agent_install/providers/claude.py
+  scripts/agent_install/providers/codex.py
+  scripts/agent_install/providers/droid.py
   scripts/agent_install/render.py
   scripts/agent_install/toml_headers.py
   scripts/install_sub_agents_cli.py

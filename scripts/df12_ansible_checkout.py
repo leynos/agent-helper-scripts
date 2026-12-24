@@ -2,6 +2,9 @@
 
 The commit identifier is the integrity check: a checkout is accepted only when
 its ``HEAD`` is the pinned commit and its tracked files are unmodified.
+
+``scripts/df12_ansible_cli.py`` fetches with it, and the parity gate's
+``conftest.py`` verifies with it.
 """
 
 from __future__ import annotations
