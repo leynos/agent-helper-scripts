@@ -1587,9 +1587,11 @@ result. The procedures are Bash scripts under `agents/scripts`, declared under
 
 Rules for changing them:
 
-- A `gh` call that can hang runs through `scrutineer_bounded`, which keeps the
-  script able to act on a signal. A timeout or a failed read is incomplete
-  evidence, never a verdict or an empty result.
+- A new `gh` call that can hang runs through `scrutineer_bounded`, which keeps
+  the script able to act on a signal. Most reads in the bodies moved from the
+  embedded shell are still foreground `timeout` calls, so a signal waits for at
+  most that bound. A timeout or a failed read is incomplete evidence, never a
+  verdict or an empty result.
 - `scrutineer-verify-run --attempt-root` creates the per-attempt evidence
   directory, because the attempt number is not known before its read.
 
