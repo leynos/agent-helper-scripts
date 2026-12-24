@@ -292,7 +292,8 @@ a stream event: `scrutineer-resolve-pr-runs` or
 `scrutineer-recheck-attempt` and `scrutineer-failed-log`;
 `scrutineer-status-wait` covers a pull request with no Actions run. They
 resolve candidates, verify every run identity, watches with
-`gh run watch --exit-status`, snapshots the observed attempt, and captures
+`gh run watch --exit-status`, snapshots the observed attempt (`run.json` is
+usable only when the snapshot step prints `snapshot=current`), and captures
 private failure logs. When a pull request has no candidate Actions run, it
 reads the complete `statusCheckRollup` directly on the same bounded schedule,
 without a watcher, revalidates the live head and base, requires every expected

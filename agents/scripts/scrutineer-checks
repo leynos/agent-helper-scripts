@@ -20,14 +20,9 @@ fetch_provider_rollup_to() {
   provider_oid=$2
   provider_deadline=$3
   provider_state_dir=$4
-  provider_host=${GH_HOST:-github.com}
-  provider_repo_path=$provider_repo
-  case "$provider_repo" in
-    */*/*)
-      provider_host=${provider_repo%%/*}
-      provider_repo_path=${provider_repo#*/}
-      ;;
-  esac
+  scrutineer_resolve_repository "$provider_repo"
+  provider_host=$repo_host
+  provider_repo_path=$repo_path
   provider_repo_owner=${provider_repo_path%%/*}
   provider_repo_name=${provider_repo_path#*/}
   provider_result=none
@@ -89,8 +84,8 @@ fetch_provider_rollup_to() {
           "$provider_headers_file" 2>/dev/null; then
         provider_rate_stderr="$provider_headers_file"
       fi
-      if grep -qiE 'rate limit|HTTP 429' \
-          "$provider_state_dir/provider-graphql.stderr" 2>/dev/null \
+      if rate_limit_reported \
+          "$provider_state_dir/provider-graphql.stderr" \
         || grep -qiE 'retry-after|x-ratelimit-remaining: *0' \
           "$provider_headers_file" 2>/dev/null; then
         provider_result=rate-limited
@@ -324,4 +319,42 @@ decide_confirmation() {
   fi
   checkpoint_decision=terminal
   return 0
+}
+
+record_superseded() {
+  # record_superseded MESSAGE: the assigned candidate is no longer current.
+  printf 'superseded: %s\n' "$1" > "$bundle_dir/attempt.superseded"
+}
+
+candidate_identity() {
+  # Pure: candidate_identity STATUS SHA EVENT ATTEMPT EXPECTED-SHA
+  if [ "$1" -ne 0 ] || [ -z "$2" ] || [ -z "$3" ] || [ -z "$4" ]; then
+    echo run-unread
+  elif [ "$2" != "$5" ]; then
+    echo sha-mismatch
+  elif [ "$3" = pull_request ]; then
+    echo pr-head-synthetic-merge
+  else
+    echo verified
+  fi
+}
+
+compare_identity() {
+  # Pure: compare_identity STATUS [OBSERVED EXPECTED]... prints unread when the
+  # read failed or left a value out, moved when one differs, else current.
+  local verdict=current
+  if [ "$1" -ne 0 ]; then
+    echo unread
+    return
+  fi
+  shift
+  while [ "$#" -ge 2 ]; do
+    if [ -z "$1" ]; then
+      echo unread
+      return
+    fi
+    if [ "$1" != "$2" ]; then verdict=moved; fi
+    shift 2
+  done
+  echo "$verdict"
 }

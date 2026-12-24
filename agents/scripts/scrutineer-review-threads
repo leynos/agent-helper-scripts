@@ -20,7 +20,7 @@ set -euo pipefail
 
 scrutineer_script=${0##*/}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for library in scrutineer-common; do
+for library in scrutineer-common scrutineer-rate-limit; do
   if [ ! -r "$script_dir/$library" ]; then
     printf '%s: missing library %s; install it with install-sub-agents\n' \
       "$scrutineer_script" "$script_dir/$library" >&2
@@ -29,6 +29,8 @@ for library in scrutineer-common; do
 done
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
 
 usage() {
   cat <<'USAGE'
@@ -71,14 +73,7 @@ scrutineer_require_options --repo "$repo" --pr "$pr_number" \
 scrutineer_require_commands gh jq timeout
 scrutineer_trap_children
 
-host=${GH_HOST:-github.com}
-repo_path=$repo
-case "$repo" in
-  */*/*)
-    host=${repo%%/*}
-    repo_path=${repo#*/}
-    ;;
-esac
+scrutineer_resolve_repository "$repo"
 
 threads_query='query($owner: String!, $name: String!, $number: Int!, $threadCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -148,9 +143,9 @@ read_page() {
   local stderr=${output%.json}.stderr
   shift 2
   if ! timeout "${reconcile_timeout_seconds:-30}s" \
-    gh api graphql --hostname "$host" -f query="$query" "$@" \
+    gh api graphql --hostname "$repo_host" -f query="$query" "$@" \
     > "$output" 2> "$stderr"; then
-    if grep -qiE 'rate limit|HTTP 429' "$stderr" "$output" 2>/dev/null; then
+    if rate_limit_reported  "$stderr" "$output" ; then
       finish 4 rate-limited unknown
     fi
     finish 5 incomplete unknown

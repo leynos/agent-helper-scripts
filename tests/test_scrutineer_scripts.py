@@ -346,6 +346,29 @@ def test_a_missing_library_is_status_three(tmp_path: Path, name: str) -> None:
     assert "install-sub-agents" in completed.stderr
 
 
+def _sourced(name: str) -> list[str]:
+    """Return the libraries one script sources."""
+    text = (SCRIPTS_DIR / name).read_text(encoding="utf-8")
+    return re.findall(r'^\. "\$script_dir/(scrutineer-[a-z-]+)"$', text, re.MULTILINE)
+
+
+@pytest.mark.parametrize(
+    ("name", "library"),
+    [(name, library) for name in EXECUTABLES for library in _sourced(name)],
+)
+def test_each_sourced_library_is_checked_for(
+    tmp_path: Path, name: str, library: str
+) -> None:
+    """Any one missing library stops the script with status 3 and its name."""
+    installed = _install(tmp_path)
+    (installed / library).unlink()
+
+    completed = _run(installed / name, ["--help"], _environment(tmp_path))
+
+    assert completed.returncode == 3, completed.stderr
+    assert f"missing library {installed / library};" in completed.stderr
+
+
 def test_a_missing_command_is_status_three(tmp_path: Path) -> None:
     """A host without ``gh`` gets a named prerequisite, not a verdict."""
     tools = tmp_path / "tools"
@@ -686,7 +709,7 @@ def test_repeated_rate_limit_headers_do_not_end_a_script(tmp_path: Path) -> None
             'set -euo pipefail; . "$1"; parse_rate_limit "$2"; '
             'printf "%s %s\\n" "$parsed_retry_after" "$parsed_reset_at"',
             "bash",
-            str(SCRIPTS_DIR / "scrutineer-common"),
+            str(SCRIPTS_DIR / "scrutineer-rate-limit"),
             str(stderr),
         ],
         env=_environment(tmp_path),

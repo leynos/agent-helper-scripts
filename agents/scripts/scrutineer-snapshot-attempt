@@ -11,7 +11,7 @@ set -euo pipefail
 
 scrutineer_script=${0##*/}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for library in scrutineer-common; do
+for library in scrutineer-common scrutineer-rate-limit; do
   if [ ! -r "$script_dir/$library" ]; then
     printf '%s: missing library %s; install it with install-sub-agents\n' \
       "$scrutineer_script" "$script_dir/$library" >&2
@@ -20,6 +20,8 @@ for library in scrutineer-common; do
 done
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
 
 usage() {
   cat <<'USAGE'
@@ -47,7 +49,9 @@ Writes:
   backoff or block is active; STATE/status-check.* on a rate limit
 
 Prints:
-  a view_status= line
+  view_status= and snapshot= lines. snapshot=current: run.json is this read.
+  incomplete: the read failed or its reply was unusable. deferred: nothing was
+  read. After either of the last two, run.json is missing or from earlier.
 
 Exit status:
   0    the step ran and recorded its outcome; read stdout and the files
@@ -68,13 +72,8 @@ scrutineer_load_watch_call
 view_status=0
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
 deferred_file="$status_state_dir/status-check.deferred"
-live_backoff=$(cat "$status_state_dir/status-check.backoff" \
-  2>/dev/null || echo 0)
-if [ -f "$deferred_file" ] \
-  && [ ! -f "$status_state_dir/status-check.blocked" ] \
-  && [ "$(now_epoch)" -ge "$live_backoff" ]; then
-  rm -f "$deferred_file"
-fi
+clear_expired_deferral
+snapshot=deferred
 live_deferred=0
 if status_gate_active; then
   live_deferred=1
@@ -118,7 +117,9 @@ else
         "$attempt" > "$bundle_dir/verification.incomplete"
     fi
   fi
+  snapshot=incomplete
   if [ "$usable" -eq 1 ]; then
+    snapshot=current
     mv "$run_json_stage" "$run_json"
     rm -f "$bundle_dir/run.snapshot.failed"
     if [ "$run_json" != "$bundle_dir/run.json" ]; then
@@ -130,10 +131,9 @@ else
   else
     rm -f "$run_json_stage"
     : > "$bundle_dir/run.snapshot.failed"
-    if grep -qiE 'rate limit|HTTP 429' \
-      "$view_stderr" 2>/dev/null; then
+    if rate_limit_reported "$view_stderr"; then
       record_rate_limit "$view_stderr"
     fi
   fi
 fi
-printf 'view_status=%s\n' "$view_status"
+printf 'view_status=%s\nsnapshot=%s\n' "$view_status" "$snapshot"

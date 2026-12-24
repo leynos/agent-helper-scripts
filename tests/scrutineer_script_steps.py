@@ -90,5 +90,9 @@ def shared_libraries() -> str:
     """Return the lines that load the shared rate-limit and check libraries."""
     return "".join(
         f". {shlex.quote(str(SCRIPTS_DIR / name))}\n"
-        for name in ("scrutineer-common", "scrutineer-checks")
+        for name in (
+            "scrutineer-common",
+            "scrutineer-rate-limit",
+            "scrutineer-checks",
+        )
     )

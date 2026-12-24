@@ -916,7 +916,8 @@ recorded drift form now carries one canonical replacement for every consumer.
     syntax errors without executing any code. `SHELL_SCRIPTS` includes the
     root helpers, `bin/*.sh`, and shipped skill helpers matching
     `skills/*/scripts/*.sh`, such as the `pr-babysitting` comment helper that
-    `tests/test_pr_babysitting_comment_identity.py` exercises.
+    `tests/test_pr_babysitting_comment_identity.py` exercises. It also runs
+    `bash -n` over every file under `agents/scripts`, listed in `AGENT_SCRIPTS`.
 - `make check-home-phase-boundary`
   - Rejects APT, `sudo`, and linker mutation patterns in home-phase scripts.
   - Scans non-comment lines only.
@@ -1430,9 +1431,11 @@ the binary is replaced.
 `make parity-check`, part of `make ci`, compares the installer with the
 playbook. Run `make df12-ansible` once to fetch the commit in
 `tests/agent_install_parity/pin.toml` into `~/.cache/df12-ansible`
-(`DF12_ANSIBLE_HOME` relocates it). The gate then runs the role's provisioning
-tasks with its real modules and compares every file byte for byte, including
-each script's mode and retirement. `RESERVED_SCRIPT_NAMES` in
+(`DF12_ANSIBLE_HOME` relocates it). The command is
+`scripts/df12_ansible_cli.py`, and `scripts/df12_ansible_checkout.py` fetches
+and checks the checkout for it and for the gate. The gate then runs the role's
+provisioning tasks with its real modules and compares every file byte for byte,
+including each script's mode and retirement. `RESERVED_SCRIPT_NAMES` in
 `scripts/agent_install/manifest.py` must match the role's lists. It never
 fetches, and fails when the checkout is absent or modified. It runs outside the
 project environment, on the Python and ansible-core versions that the
@@ -1555,21 +1558,22 @@ result. The procedures are Bash scripts under `agents/scripts`, declared under
 `~/.local/bin`: `executable` files with mode `0755`, `library` files with mode
 `0644`. A renamed or retired script stays in the list with `state: absent`.
 
-| Script                           | Kind       | Procedure                                       |
-| -------------------------------- | ---------- | ----------------------------------------------- |
-| `scrutineer-common`              | library    | Options, clock, rate-limit state, child cleanup |
-| `scrutineer-checks`              | library    | Provider rollup, expected checks, decisions     |
-| `scrutineer-stream-wait`         | executable | Event Streams wait                              |
-| `scrutineer-status-wait`         | executable | Status-only wait                                |
-| `scrutineer-resolve-pr-runs`     | executable | Runs behind a PR's checks                       |
-| `scrutineer-resolve-commit-runs` | executable | Runs of one commit                              |
-| `scrutineer-verify-run`          | executable | Run identity verification                       |
-| `scrutineer-watch-run`           | executable | Bounded `gh run watch`                          |
-| `scrutineer-snapshot-attempt`    | executable | Final attempt snapshot                          |
-| `scrutineer-recheck-attempt`     | executable | Latest-attempt recheck                          |
-| `scrutineer-failed-log`          | executable | Failed-step log capture                         |
-| `scrutineer-review-threads`      | executable | GraphQL review threads                          |
-| `scrutineer-vk-watch`            | executable | Pull-request CI wait through `vk`               |
+| Script                           | Kind       | Procedure                                   |
+| -------------------------------- | ---------- | ------------------------------------------- |
+| `scrutineer-common`              | library    | Options, repository names, child cleanup    |
+| `scrutineer-rate-limit`          | library    | Clock and shared rate-limit state           |
+| `scrutineer-checks`              | library    | Provider rollup, expected checks, decisions |
+| `scrutineer-stream-wait`         | executable | Event Streams wait                          |
+| `scrutineer-status-wait`         | executable | Status-only wait                            |
+| `scrutineer-resolve-pr-runs`     | executable | Runs behind a PR's checks                   |
+| `scrutineer-resolve-commit-runs` | executable | Runs of one commit                          |
+| `scrutineer-verify-run`          | executable | Run identity verification                   |
+| `scrutineer-watch-run`           | executable | Bounded `gh run watch`                      |
+| `scrutineer-snapshot-attempt`    | executable | Final attempt snapshot                      |
+| `scrutineer-recheck-attempt`     | executable | Latest-attempt recheck                      |
+| `scrutineer-failed-log`          | executable | Failed-step log capture                     |
+| `scrutineer-review-threads`      | executable | GraphQL review threads                      |
+| `scrutineer-vk-watch`            | executable | Pull-request CI wait through `vk`           |
 
 Rules for changing them:
 
@@ -1581,6 +1585,12 @@ Rules for changing them:
 
 - A script finds its libraries beside itself through `BASH_SOURCE`, so it runs
   from the checkout and from `~/.local/bin` alike.
+- Each script names every library it sources in its `for library in` line, so
+  a missing one exits `3`.
+- `scrutineer-snapshot-attempt` prints `snapshot=current`, `incomplete` or
+  `deferred`; only `current` says `run.json` is this read.
+- Identity decisions (`candidate_identity`, `compare_identity`) are pure
+  functions in `scrutineer-checks`; scripts do the reading and writing.
 - Inputs are options only. `scrutineer_parse_options` clears every input
   variable first, so nothing leaks in from the caller's environment.
 - Each process is separate. State passes between steps through files in the

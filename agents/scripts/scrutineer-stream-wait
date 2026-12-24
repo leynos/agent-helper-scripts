@@ -30,7 +30,7 @@ set -euo pipefail
 
 scrutineer_script=${0##*/}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for library in scrutineer-common scrutineer-checks; do
+for library in scrutineer-common scrutineer-rate-limit scrutineer-checks; do
   if [ ! -r "$script_dir/$library" ]; then
     printf '%s: missing library %s; install it with install-sub-agents\n' \
       "$scrutineer_script" "$script_dir/$library" >&2
@@ -39,6 +39,8 @@ for library in scrutineer-common scrutineer-checks; do
 done
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-checks"
 
@@ -125,8 +127,7 @@ if [ "$call_seconds" -gt 0 ]; then
         2> "$bundle_dir/stream-url.stderr") \
         || pr_url_status=$?
       if [ "$pr_url_status" -ne 0 ]; then
-        if grep -qiE 'rate limit|HTTP 429' \
-          "$bundle_dir/stream-url.stderr" 2>/dev/null; then
+        if rate_limit_reported "$bundle_dir/stream-url.stderr"; then
           record_rate_limit "$bundle_dir/stream-url.stderr" graphql
           stream_paused=1
         fi
@@ -198,8 +199,8 @@ reconcile() {
   fi
   checks_status=0
   if [ "$view_status" -ne 0 ] \
-    && grep -qiE 'rate limit|HTTP 429' \
-      "$call_dir/reconcile-$checkpoint.stderr" 2>/dev/null; then
+    && rate_limit_reported \
+      "$call_dir/reconcile-$checkpoint.stderr"; then
     view_rate_limited=1
     view_rate_stderr="$call_dir/reconcile-$checkpoint.stderr"
     checks_status=125
@@ -221,8 +222,8 @@ reconcile() {
   checks_stderr_file="$call_dir/reconcile-$checkpoint-checks.stderr"
   checkpoint=$(( checkpoint + 1 ))
   if [ "$checks_status" -ne 125 ] \
-    && grep -qiE 'rate limit|HTTP 429' \
-      "$checks_stderr_file" 2>/dev/null; then
+    && rate_limit_reported \
+      "$checks_stderr_file"; then
     checks_rate_limited=1
     checks_rate_stderr="$checks_stderr_file"
   fi
@@ -231,8 +232,8 @@ reconcile() {
   elif [ "$view_status" -ne 0 ] \
     || { [ "$checks_status" -ne 0 ] && [ "$checks_status" -ne 1 ] \
       && [ "$checks_status" -ne 8 ] && [ "$checks_status" -ne 124 ]; } \
-    || grep -qiE 'rate limit|HTTP 429' \
-      "$checks_stderr_file" 2>/dev/null \
+    || rate_limit_reported \
+      "$checks_stderr_file" \
     || { [ "$checks_status" -eq 1 ] \
       && [ ! -s "$call_dir/reconcile-$(( checkpoint - 1 )).tsv" ] \
       && [ -s "$checks_stderr_file" ] \
@@ -311,8 +312,8 @@ confirm_read() {
   if [ "$confirm_status" -ne 0 ] \
     || [ ! -s "$call_dir/confirm-$latest.json" ]; then
     if [ -s "$call_dir/confirm-$latest.stderr" ] \
-      && grep -qiE 'rate limit|HTTP 429' \
-        "$call_dir/confirm-$latest.stderr" 2>/dev/null; then
+      && rate_limit_reported \
+        "$call_dir/confirm-$latest.stderr"; then
       confirm_result=rate-limited
     else
       confirm_result=failed
@@ -487,8 +488,7 @@ checkpoint_cycle() {
       apply_checkpoint_decision
       return 1
     elif [ "$live_result" -ne 0 ]; then
-      if grep -qiE 'rate limit|HTTP 429' \
-        "$call_dir/confirm-live.stderr" 2>/dev/null; then
+      if rate_limit_reported "$call_dir/confirm-live.stderr"; then
         record_rate_limit "$call_dir/confirm-live.stderr" graphql \
           "${call_deadline:-0}"
         checkpoint_decision=observation-error
@@ -538,8 +538,7 @@ else
       new_notices=$(sed -n "$(( seen_stderr + 1 )),$(( stderr_lines ))p" \
         "$stderr_log") || new_notices=""
       seen_stderr=$stderr_lines
-      if printf '%s\n' "$new_notices" | grep -qiE \
-        'rate limit|HTTP 429' \
+      if printf '%s\n' "$new_notices" | rate_limit_reported \
         && ! printf '%s\n' "$new_notices" | grep -qiE \
           'event streams|preview access|enablement|feature is not enabled'; then
         record_rate_limit "$stderr_log" graphql
@@ -579,8 +578,8 @@ else
   wait "$listen_pid" || stream_status=$?
   scrutineer_forget "$listen_pid"
   printf '%s\n' "$(now_epoch_ns)" > "$call_dir/listener-exit.time"
-  if grep -qiE 'rate limit|HTTP 429' \
-    "$stderr_log" 2>/dev/null \
+  if rate_limit_reported \
+    "$stderr_log" \
     && ! grep -qiE 'event streams|preview access|enablement|feature is not enabled' \
       "$stderr_log" 2>/dev/null; then
     record_rate_limit "$stderr_log" graphql

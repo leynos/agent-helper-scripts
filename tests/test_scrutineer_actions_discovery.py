@@ -613,8 +613,11 @@ dc_provider_result=complete
 dc_expected_head=head1
 dc_expected_base=base1
 decide_confirmation
-printf '%s %s %s %s %s\\n' "$plain" "$provider" "$workflow_only" \
-  "$checkpoint" "$checkpoint_decision"
+rate_limit_policy 100 "" 500 "" 0
+identity=$(candidate_identity 0 head1 push 1 head1)
+moved=$(compare_identity 0 head1 head1 base2 base1)
+printf '%s %s %s %s %s %s %s %s\\n' "$plain" "$provider" "$workflow_only" \
+  "$checkpoint" "$checkpoint_decision" "$policy_backoff" "$identity" "$moved"
 '''
     completed = subprocess.run(  # noqa: S603 - fixed arguments.
         [BASH, "-c", script],
@@ -630,7 +633,7 @@ printf '%s %s %s %s %s\\n' "$plain" "$provider" "$workflow_only" \
     assert stdout[2] != "0", (
         "a workflow name alone must not satisfy a plain check expectation"
     )
-    assert stdout[3:] == ["confirm", "terminal"]
+    assert stdout[3:] == ["confirm", "terminal", "500", "verified", "moved"]
     assert sorted(path.name for path in tmp_path.iterdir()) == ["rollup.json"]
 
 

@@ -166,7 +166,8 @@ def _write_stubs(tmp_path: Path, steps: list[_Step], inputs: _Inputs) -> None:
 def _install_copy(directory: Path, script: str) -> Path:
     """Install ``script`` beside its library and return its path."""
     directory.mkdir()
-    shutil.copy(SCRIPTS / "scrutineer-common", directory)
+    for library in ("scrutineer-common", "scrutineer-rate-limit"):
+        shutil.copy(SCRIPTS / library, directory)
     return _executable(directory / SCRIPT.name, script)
 
 

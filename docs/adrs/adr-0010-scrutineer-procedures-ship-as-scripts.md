@@ -37,6 +37,10 @@ for the same reason.
   also needs `vk`, and is run only where `vk watch` is available.
 - The `pr-babysitting` operations reference publishes the invocation and
   contract of `scrutineer-vk-watch` rather than its source.
+- Each entry script still owns the reads and writes of one procedure, so that
+  the order of requests and evidence can be read in one place; the libraries
+  hold the rules they share. Shared state directories and inputs are set only
+  by the option parser, never taken from the caller's environment.
 
 ## Alternatives considered
 

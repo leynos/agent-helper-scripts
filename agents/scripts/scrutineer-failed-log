@@ -12,7 +12,7 @@ set -euo pipefail
 
 scrutineer_script=${0##*/}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for library in scrutineer-common; do
+for library in scrutineer-common scrutineer-rate-limit; do
   if [ ! -r "$script_dir/$library" ]; then
     printf '%s: missing library %s; install it with install-sub-agents\n' \
       "$scrutineer_script" "$script_dir/$library" >&2
@@ -21,6 +21,8 @@ for library in scrutineer-common; do
 done
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
 
 usage() {
   cat <<'USAGE'
@@ -68,13 +70,7 @@ scrutineer_load_watch_call
 logs_status=0
 rm -f "$bundle_dir/failed-log.incomplete"
 deferred_file=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}/status-check.deferred
-state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
-live_backoff=$(cat "$state_dir/status-check.backoff" 2>/dev/null || echo 0)
-if [ -f "$deferred_file" ] \
-  && [ ! -f "$state_dir/status-check.blocked" ] \
-  && [ "$(now_epoch)" -ge "$live_backoff" ]; then
-  rm -f "$deferred_file"
-fi
+clear_expired_deferral
 run_status=$(jq -r '.status // "unknown"' "$bundle_dir/run.json" \
   2>/dev/null) || run_status=unknown
 run_conclusion=$(jq -r '.conclusion // "unknown"' \
@@ -114,8 +110,8 @@ elif [ "$run_status" = "completed" ] \
       --log-failed > "$bundle_dir/failed.log" \
       2> "$bundle_dir/failed-log.stderr" || logs_status=$?
     if [ "$logs_status" -ne 0 ] \
-      && grep -qiE 'rate limit|HTTP 429' \
-        "$bundle_dir/failed-log.stderr" 2>/dev/null; then
+      && rate_limit_reported \
+        "$bundle_dir/failed-log.stderr"; then
       record_rate_limit "$bundle_dir/failed-log.stderr"
     fi
     if [ "$logs_status" -ne 0 ]; then

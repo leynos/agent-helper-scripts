@@ -10,7 +10,7 @@ set -euo pipefail
 
 scrutineer_script=${0##*/}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for library in scrutineer-common; do
+for library in scrutineer-common scrutineer-rate-limit; do
   if [ ! -r "$script_dir/$library" ]; then
     printf '%s: missing library %s; install it with install-sub-agents\n' \
       "$scrutineer_script" "$script_dir/$library" >&2
@@ -19,6 +19,8 @@ for library in scrutineer-common; do
 done
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
 
 usage() {
   cat <<'USAGE'
@@ -90,8 +92,7 @@ else
       > "$bundle_dir/run-list.failed"
     cp "$bundle_dir/run-list.failed" "$bundle_dir/resolution.failed"
     rm -f "$bundle_dir/candidate-runs.txt"
-    if grep -qiE 'rate limit|HTTP 429' \
-      "$bundle_dir/run-list.stderr" 2>/dev/null; then
+    if rate_limit_reported "$bundle_dir/run-list.stderr"; then
       record_rate_limit "$bundle_dir/run-list.stderr"
     fi
   fi

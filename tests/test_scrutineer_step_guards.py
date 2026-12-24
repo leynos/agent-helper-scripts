@@ -14,6 +14,7 @@ import typing as typ
 import pytest
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
+from subagent_manifest import load_subagent_entry
 from test_scrutineer_incomplete_reads import _HANG, _failed_run, _read, _step
 from test_scrutineer_scripts import (
     _arguments,
@@ -398,3 +399,42 @@ def test_a_script_refuses_an_option_it_does_not_take(tmp_path: Path) -> None:
     assert completed.returncode == 2, completed.stderr
     assert "unknown option: --pr" in completed.stderr
     assert _calls(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("second", "gate", "token"),
+    [
+        (_RUN_VIEW, False, "current"),
+        ("""echo '{"headSha":"head1"}'""", False, "incomplete"),
+        ("echo 'HTTP 502' >&2; exit 1", False, "incomplete"),
+        (_RUN_VIEW, True, "deferred"),
+    ],
+    ids=("usable", "unusable-reply", "failed-read", "deferred"),
+)
+def test_a_snapshot_says_whether_run_json_is_this_read(
+    tmp_path: Path, second: str, gate: bool, token: str
+) -> None:
+    """An earlier ``run.json`` is never presented as the current snapshot."""
+    first = _step(tmp_path, "scrutineer-snapshot-attempt", _RUN_VIEW + "\n")
+    assert "\nsnapshot=current\n" in first.stdout, first.stderr
+    earlier = _read(tmp_path, "run.json")
+    if gate:
+        _write(tmp_path, "status-check.backoff", f"{int(time.time()) + 600}\n")
+
+    completed = _step(tmp_path, "scrutineer-snapshot-attempt", second + "\n")
+
+    assert completed.returncode == 0, completed.stderr
+    assert f"\nsnapshot={token}\n" in completed.stdout
+    assert _exists(tmp_path, "run.snapshot.failed") == (token == "incomplete")
+    assert _exists(tmp_path, "view.deferred") == (token == "deferred")
+    assert _read(tmp_path, "run.json") == earlier
+
+
+def test_the_instructions_use_only_a_current_snapshot() -> None:
+    """The agent is told which token makes ``run.json`` usable."""
+    instructions = " ".join(
+        str(load_subagent_entry("scrutineer")["instructions"]).split()
+    )
+
+    assert "Use `run.json` only when `snapshot=current`" in instructions
+    assert "Take the verdict from a `snapshot=current` attempt snapshot" in instructions

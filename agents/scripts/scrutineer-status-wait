@@ -23,7 +23,7 @@ set -euo pipefail
 
 scrutineer_script=${0##*/}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for library in scrutineer-common scrutineer-checks; do
+for library in scrutineer-common scrutineer-rate-limit scrutineer-checks; do
   if [ ! -r "$script_dir/$library" ]; then
     printf '%s: missing library %s; install it with install-sub-agents\n' \
       "$scrutineer_script" "$script_dir/$library" >&2
@@ -32,6 +32,8 @@ for library in scrutineer-common scrutineer-checks; do
 done
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-checks"
 
@@ -154,8 +156,7 @@ while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
       cat "$status_stderr" 2>/dev/null || true
     } > "$status_error"
     : > "$status_due_file"
-    if grep -qiE 'rate limit|HTTP 429' \
-      "$status_stderr" 2>/dev/null; then
+    if rate_limit_reported "$status_stderr"; then
       record_rate_limit "$status_stderr" graphql
       if [ -f "$status_blocked_file" ]; then
         status_only_stop=blocked
@@ -180,9 +181,8 @@ while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
     fi
     if [ "$live_head" != "$expected_head" ] \
       || [ "$live_base" != "$expected_base" ]; then
-      printf 'superseded: live %s/%s, expected %s/%s\n' \
-        "$live_head" "$live_base" "$expected_head" "$expected_base" \
-        > "$bundle_dir/attempt.superseded"
+      record_superseded \
+        "live $live_head/$live_base, expected $expected_head/$expected_base"
       status_only_stop=superseded
       break
     fi
@@ -249,8 +249,7 @@ while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
         timeout "${runs_seconds}s" \
           gh pr checks "$pr_number" --repo "$repo" \
           > "$runs_tsv" 2> "$runs_stderr" || runs_code=$?
-        if grep -qiE 'rate limit|HTTP 429' \
-          "$runs_stderr" 2>/dev/null; then
+        if rate_limit_reported "$runs_stderr"; then
           record_rate_limit "$runs_stderr" graphql
           if [ -f "$status_blocked_file" ]; then
             status_only_stop=blocked
@@ -300,15 +299,13 @@ while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
                 break
                 ;;
               1)
-                printf 'superseded: live identity changed\n' \
-                  > "$bundle_dir/attempt.superseded"
+                record_superseded "live identity changed"
                 status_only_stop=superseded
                 break
                 ;;
               *)
-                if grep -qiE 'rate limit|HTTP 429' \
-                  "$bundle_dir/status-check-status-only-new-runs.stderr" \
-                  2>/dev/null; then
+                if rate_limit_reported \
+                  "$bundle_dir/status-check-status-only-new-runs.stderr"; then
                   record_rate_limit \
                     "$bundle_dir/status-check-status-only-new-runs.stderr" \
                     graphql "${status_only_deadline:-0}"
@@ -343,9 +340,8 @@ while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
         if [ "$confirm_status" -ne 0 ] \
           || [ ! -s "$bundle_dir/status-check-status-only-confirm.json" ]; then
           if [ -s "$bundle_dir/status-check-status-only-confirm.stderr" ] \
-            && grep -qiE 'rate limit|HTTP 429' \
-              "$bundle_dir/status-check-status-only-confirm.stderr" \
-              2>/dev/null; then
+            && rate_limit_reported \
+              "$bundle_dir/status-check-status-only-confirm.stderr"; then
             record_rate_limit \
               "$bundle_dir/status-check-status-only-confirm.stderr" \
               graphql
@@ -366,10 +362,8 @@ while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
             status_only_hold=1
           elif [ "$confirm_head" != "$expected_head" ] \
             || [ "$confirm_base" != "$expected_base" ]; then
-            printf 'superseded: live %s/%s, expected %s/%s\n' \
-              "$confirm_head" "$confirm_base" \
-              "$expected_head" "$expected_base" \
-              > "$bundle_dir/attempt.superseded"
+            record_superseded \
+              "live $confirm_head/$confirm_base, expected $expected_head/$expected_base"
             status_only_stop=superseded
             break
           fi
@@ -443,15 +437,13 @@ while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
         fi
         case "$live_result" in
           1)
-            printf 'superseded: live identity changed\n' \
-              > "$bundle_dir/attempt.superseded"
+            record_superseded "live identity changed"
             status_only_stop=superseded
             break
             ;;
           2)
-            if grep -qiE 'rate limit|HTTP 429' \
-              "$bundle_dir/status-check-status-only-live.stderr" \
-              2>/dev/null; then
+            if rate_limit_reported \
+              "$bundle_dir/status-check-status-only-live.stderr"; then
               record_rate_limit \
                 "$bundle_dir/status-check-status-only-live.stderr" \
                 graphql "${status_only_deadline:-0}"

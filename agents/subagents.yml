@@ -76,6 +76,8 @@
 agent_tools_subagent_scripts:
   - name: scrutineer-common
     kind: library
+  - name: scrutineer-rate-limit
+    kind: library
   - name: scrutineer-checks
     kind: library
   - name: scrutineer-stream-wait
@@ -1115,7 +1117,10 @@ agent_tools_subagents:
            one `gh run watch` call and prints `watch_status`, `watch_seconds` and
            `watch_call`.
         2. `scrutineer-snapshot-attempt --attempt "$attempt" --deadline "$deadline_epoch"`,
-           on every watcher outcome. It writes `run.json` and prints `view_status`.
+           on every watcher outcome. It writes `run.json` and prints `view_status` and
+           `snapshot=current|incomplete|deferred`. Use `run.json` only when
+           `snapshot=current`; otherwise it is missing or from an earlier read,
+           so report incomplete evidence.
         3. `scrutineer-recheck-attempt --attempt "$attempt" --deadline "$deadline_epoch"`,
            adding `--pr "$pr_number" --expected-head "$head_sha" --expected-base "$base_sha"`
            for a PR. It writes `attempt.superseded` when the attempt, head or base
@@ -1137,8 +1142,9 @@ agent_tools_subagents:
         `*.deferred` file means incomplete evidence. Never cancel the hosted run.
       - Record the watch command, exit code, and observation timestamps. A watcher
         exit code alone is not a workflow verdict: authentication, network or API
-        errors can also stop the watcher. Take the verdict from the attempt
-        snapshot.
+        errors can also stop the watcher. Take the verdict from a
+        `snapshot=current` attempt snapshot; without one, report incomplete
+        evidence.
       - Only `status=completed` with `conclusion=success` establishes run
         success. Preserve failure and all other conclusions, including
         cancelled, timed_out, skipped, neutral, action_required, and

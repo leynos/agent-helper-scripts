@@ -13,7 +13,7 @@ set -euo pipefail
 
 scrutineer_script=${0##*/}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for library in scrutineer-common; do
+for library in scrutineer-common scrutineer-rate-limit; do
   if [ ! -r "$script_dir/$library" ]; then
     printf '%s: missing library %s; install it with install-sub-agents\n' \
       "$scrutineer_script" "$script_dir/$library" >&2
@@ -22,6 +22,8 @@ for library in scrutineer-common; do
 done
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
 
 usage() {
   cat <<'USAGE'
@@ -78,8 +80,7 @@ else
     --json number,headRefOid,baseRefName \
     > "$bundle_dir/pr.json" 2> "$bundle_dir/pr-view.stderr" \
     || read_status=$?
-  if grep -qiE 'rate limit|HTTP 429' \
-    "$bundle_dir/pr-view.stderr" 2>/dev/null; then
+  if rate_limit_reported "$bundle_dir/pr-view.stderr"; then
     record_rate_limit "$bundle_dir/pr-view.stderr" graphql
     : > "$bundle_dir/pr-checks.tsv"
     read_failed=1
@@ -92,8 +93,7 @@ else
       || read_status=$?
     # `gh pr checks` also exits 1 or 8 for failing or pending checks, so the
     # output says whether it answered: rows, or that there are none.
-    if grep -qiE 'rate limit|HTTP 429' \
-      "$bundle_dir/pr-checks.stderr" 2>/dev/null; then
+    if rate_limit_reported "$bundle_dir/pr-checks.stderr"; then
       record_rate_limit "$bundle_dir/pr-checks.stderr" graphql
       read_failed=1
     elif [ "$read_status" -eq 1 ] \

@@ -1,8 +1,8 @@
 """Property-based checks for the Scrutineer scripts' rate-limit and wait policy.
 
 Covered here: the back-off that ``record_rate_limit`` and ``rate_limit_policy``
-choose, the bound on ``probe_rate_limit``, the recovery probe and the
-nanosecond clock in ``agents/scripts/scrutineer-common``, and the precedence of
+choose, the bound on ``fetch_rate_limit_state``, the recovery probe and the
+nanosecond clock in ``agents/scripts/scrutineer-rate-limit``, and the precedence of
 ``decide_checkpoint`` and ``decide_confirmation`` in
 ``agents/scripts/scrutineer-checks``. The example tests that run the scripts
 against a doubled ``gh`` stay the readable contract.
@@ -68,6 +68,7 @@ def run_batch(body: str, cases: list[tuple], names: str) -> list[list[str]]:
         [
             "set -uo pipefail",
             f'source "{SCRIPTS_DIR / "scrutineer-common"}"',
+            f'source "{SCRIPTS_DIR / "scrutineer-rate-limit"}"',
             f'source "{SCRIPTS_DIR / "scrutineer-checks"}"',
             f"while IFS=$'\\x1f' read -r {names}; do",
             body,
@@ -212,7 +213,7 @@ def test_the_quota_is_probed_only_when_no_header_or_state_bounds_the_wait(
             assert blocked == str(int(max(known) <= now)), case
 
 
-# -- probe_rate_limit -------------------------------------------------------- #
+# -- fetch_rate_limit_state -------------------------------------------------------- #
 
 
 @SETTINGS
@@ -228,7 +229,7 @@ def test_the_probe_never_outlasts_the_deadline(cases: list[tuple]) -> None:
     """The bound is five seconds or the time left; with none left, no probe."""
     results = run_batch(
         'timeout() { echo "$1 ${6}"; }\n'
-        'probe_rate_limit core "$deadline" "$now"\n'
+        'fetch_rate_limit_state core "$deadline" "$now"\n'
         'printf "%s\\x1f%s\\n" "$probe_state" "$probe_recovery_due"',
         cases,
         "deadline now repo host",

@@ -15,7 +15,7 @@ set -euo pipefail
 
 scrutineer_script=${0##*/}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for library in scrutineer-common; do
+for library in scrutineer-common scrutineer-rate-limit scrutineer-checks; do
   if [ ! -r "$script_dir/$library" ]; then
     printf '%s: missing library %s; install it with install-sub-agents\n' \
       "$scrutineer_script" "$script_dir/$library" >&2
@@ -24,6 +24,10 @@ for library in scrutineer-common; do
 done
 # shellcheck source=/dev/null
 . "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-checks"
 
 usage() {
   cat <<'USAGE'
@@ -106,8 +110,8 @@ else
     > "$bundle_dir/candidate.json" 2> "$bundle_dir/candidate.stderr" \
     || verify_status=$?
   if [ "$verify_status" -ne 0 ] \
-    && grep -qiE 'rate limit|HTTP 429' \
-      "$bundle_dir/candidate.stderr" 2>/dev/null; then
+    && rate_limit_reported \
+      "$bundle_dir/candidate.stderr"; then
     record_rate_limit "$bundle_dir/candidate.stderr"
   fi
   observed_sha=$(jq -r '.headSha // ""' \
@@ -118,17 +122,11 @@ else
       | if type == "number" and . >= 1 and . == floor then tostring
         else empty end' \
     "$bundle_dir/candidate.json" 2>/dev/null) || observed_attempt=""
-  if [ "$verify_status" -ne 0 ] || [ -z "$observed_sha" ] \
-    || [ -z "$observed_event" ] || [ -z "$observed_attempt" ]; then
-    candidate_state=run-unread
+  candidate_state=$(candidate_identity "$verify_status" "$observed_sha" \
+    "$observed_event" "$observed_attempt" "$expected_sha")
+  if [ "$candidate_state" = run-unread ]; then
     printf 'candidate read failed: exit=%s\n' "$verify_status" \
       > "$bundle_dir/verification.incomplete"
-  elif [ "$observed_sha" != "$expected_sha" ]; then
-    candidate_state=sha-mismatch
-  elif [ "$observed_event" = "pull_request" ]; then
-    candidate_state=pr-head-synthetic-merge
-  else
-    candidate_state=verified
   fi
   if { [ "$candidate_state" = verified ] \
     || [ "$candidate_state" = pr-head-synthetic-merge ]; } \
@@ -138,22 +136,23 @@ else
       --json baseRefOid 2> "$bundle_dir/verification-base.stderr") \
       || base_status=$?
     if [ "$base_status" -ne 0 ] \
-      && grep -qiE 'rate limit|HTTP 429' \
-        "$bundle_dir/verification-base.stderr" 2>/dev/null; then
+      && rate_limit_reported \
+        "$bundle_dir/verification-base.stderr"; then
       record_rate_limit "$bundle_dir/verification-base.stderr" graphql
     fi
     base_oid=$(printf '%s' "$base_json" \
       | jq -r '.baseRefOid // ""' 2>/dev/null) || base_oid=""
-    if [ "$base_status" -ne 0 ] || [ -z "$base_oid" ]; then
-      candidate_state=base-unverified
-      printf 'base read incomplete: exit=%s\n' "$base_status" \
-        > "$bundle_dir/verification.incomplete"
-    elif [ "$base_oid" != "$expected_base" ]; then
-      candidate_state=base-mismatch
-      printf 'superseded: base %s, expected %s\n' \
-        "$base_oid" "$expected_base" \
-        > "$bundle_dir/attempt.superseded"
-    fi
+    case $(compare_identity "$base_status" "$base_oid" "$expected_base") in
+      unread)
+        candidate_state=base-unverified
+        printf 'base read incomplete: exit=%s\n' "$base_status" \
+          > "$bundle_dir/verification.incomplete"
+        ;;
+      moved)
+        candidate_state=base-mismatch
+        record_superseded "base $base_oid, expected $expected_base"
+        ;;
+    esac
   fi
   run_base_deferred=0
   if [ -n "${pr_number:-}" ] && status_gate_active \
@@ -167,18 +166,11 @@ else
   if [ -n "${pr_number:-}" ] && [ "$run_base_deferred" -eq 0 ] \
     && { [ "$candidate_state" = verified ] \
       || [ "$candidate_state" = pr-head-synthetic-merge ]; }; then
-    run_base_host=${GH_HOST:-github.com}
-    run_base_repo=$repo
-    case "$repo" in
-      */*/*)
-        run_base_host=${repo%%/*}
-        run_base_repo=${repo#*/}
-        ;;
-    esac
+    scrutineer_resolve_repository "$repo"
     run_base_status=0
     run_base_json=$(timeout 10s gh api \
-      "repos/$run_base_repo/actions/runs/$run_id" \
-      --hostname "$run_base_host" \
+      "repos/$repo_path/actions/runs/$run_id" \
+      --hostname "$repo_host" \
       2> "$bundle_dir/run-base.stderr") || run_base_status=$?
     run_base=$(printf '%s' "$run_base_json" \
       | jq -r --arg pr "$pr_number" '
@@ -187,25 +179,24 @@ else
           | .base.sha // empty
         ' 2>/dev/null | head -n 1) || run_base=""
     if [ "$run_base_status" -ne 0 ] \
-      && grep -qiE 'rate limit|HTTP 429' \
-        "$bundle_dir/run-base.stderr" 2>/dev/null; then
+      && rate_limit_reported \
+        "$bundle_dir/run-base.stderr"; then
       record_rate_limit "$bundle_dir/run-base.stderr"
     fi
-    if [ "$run_base_status" -ne 0 ]; then
-      candidate_state=base-unverified
-      printf 'run base read failed: exit=%s\n' \
-        "$run_base_status" \
-        > "$bundle_dir/verification.incomplete"
-    elif [ -z "$run_base" ]; then
-      candidate_state=base-unverified
-      printf 'no run-bound base for the assigned PR; rejecting\n' \
-        > "$bundle_dir/verification.incomplete"
-    elif [ "$run_base" != "$expected_base" ]; then
-      candidate_state=base-mismatch
-      printf 'superseded: run base %s, expected %s\n' \
-        "$run_base" "$expected_base" \
-        > "$bundle_dir/attempt.superseded"
-    fi
+    case $(compare_identity "$run_base_status" "$run_base" "$expected_base") in
+      unread)
+        candidate_state=base-unverified
+        if [ "$run_base_status" -ne 0 ]; then
+          printf 'run base read failed: exit=%s\n' "$run_base_status"
+        else
+          printf 'no run-bound base for the assigned PR; rejecting\n'
+        fi > "$bundle_dir/verification.incomplete"
+        ;;
+      moved)
+        candidate_state=base-mismatch
+        record_superseded "run base $run_base, expected $expected_base"
+        ;;
+    esac
   fi
   printf 'state=%s event=%s observed=%s expected=%s\n' \
     "$candidate_state" "$observed_event" "$observed_sha" \
