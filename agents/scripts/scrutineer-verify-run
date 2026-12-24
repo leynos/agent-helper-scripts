@@ -66,6 +66,9 @@ Writes:
   verification.incomplete: the run or its base cannot be read.
   attempt.superseded: a moved base. STATE files: on a rate limit.
 
+Removes:
+  STATE/status-check.recovery-due
+
 Prints:
   candidate_state=verified, pr-head-synthetic-merge, sha-mismatch,
   base-mismatch, base-unverified, run-unread or deferred; run-unread means
@@ -96,8 +99,8 @@ fi
 if [ -n "$pr_number" ]; then
   scrutineer_require_options --expected-base "$expected_base"
 fi
-scrutineer_require_commands gh jq timeout cat grep head mkdir mktemp mv rm \
-  rmdir sed
+scrutineer_require_commands gh jq timeout cat date grep head mkdir mktemp mv \
+  rm rmdir sed
 scrutineer_trap_children
 
 # The attempt number is known only after the read, so write beside the other

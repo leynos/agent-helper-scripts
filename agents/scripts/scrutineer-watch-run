@@ -71,6 +71,11 @@ Writes:
   Each call makes a watch-call-* directory, named by watch-latest; watch.log
   is absent when deferred. status-check-* files: with --pr.
 
+Removes:
+  STATE/status-check.deferred
+  STATE/status-check.due
+  STATE/status-check.recovery-due
+
 Prints:
   watch_status=, watch_seconds= and watch_call= lines
 
@@ -87,8 +92,8 @@ scrutineer_parse_options "repo run-id bundle-dir state-dir deadline pr allowance
 scrutineer_require_options --repo "$repo" --run-id "$run_id" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir" \
   --deadline "$deadline_epoch"
-scrutineer_require_commands gh timeout basename cat date grep head mktemp \
-  rm sed
+scrutineer_require_commands gh timeout basename cat date grep head mktemp rm \
+  sed
 scrutineer_trap_children
 
 fallback_start=$(now_epoch)
@@ -129,9 +134,9 @@ refresh_status() {
   if [ "$refresh_seconds" -le 0 ]; then
     return 1
   fi
-  status_tsv="$bundle_dir/status-check-$call_tag-$(date +%s%N).tsv"
-  status_stderr="$bundle_dir/status-check-$call_tag-$(date +%s%N).stderr"
-  status_error="$bundle_dir/status-check-$call_tag-$(date +%s%N).error"
+  status_tsv="$bundle_dir/status-check-$call_tag-$(artefact_stamp).tsv"
+  status_stderr="$bundle_dir/status-check-$call_tag-$(artefact_stamp).stderr"
+  status_error="$bundle_dir/status-check-$call_tag-$(artefact_stamp).error"
   refresh_status_code=0
   printf '%s\n' "$refresh_seconds" \
     > "$bundle_dir/status.refresh-seconds"

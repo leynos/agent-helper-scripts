@@ -492,3 +492,31 @@ def test_a_snapshot_without_jq_is_a_missing_command(
 
     assert completed.returncode == 3, completed.stdout + completed.stderr
     assert "required command not found: jq" in completed.stderr
+
+
+def test_a_snapshot_missing_a_command_is_not_current(tmp_path: Path) -> None:
+    """The state is rewritten before the command check, with builtins only."""
+    _step(tmp_path, "scrutineer-snapshot-attempt", _FAILED_VIEW + "\n")
+    assert _read(tmp_path, "snapshot.state") == "current\n"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for tool in ("bash", "env", "dirname", "cat", "timeout", "rm", "cp", "jq"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    for tool in ("grep", "head", "sed", "date"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    (tools / "gh").symlink_to(tmp_path / "bin" / "gh")
+    name = "scrutineer-snapshot-attempt"
+
+    completed = _run(
+        SCRIPTS_DIR / name,
+        _arguments(name, _bundle(tmp_path)),
+        _environment(tmp_path, path=str(tools)),
+    )
+    assert completed.returncode == 3, completed.stdout + completed.stderr
+    assert "required command not found: mv" in completed.stderr
+    before = len(_calls(tmp_path))
+    log = _step(tmp_path, "scrutineer-failed-log", "echo log\n")
+
+    assert log.returncode == 0, log.stderr
+    assert "no current snapshot" in _read(tmp_path, "failed-log.omitted")
+    assert len(_calls(tmp_path)) == before

@@ -95,6 +95,9 @@ Writes:
   Each call makes a stream-call-* directory, named by stream-latest. The
   listener files exist only when a listener started.
 
+Removes:
+  STATE/status-check.recovery-due
+
 Prints:
   stop_reason=, stream_status= and call_dir= lines
 
@@ -112,8 +115,8 @@ scrutineer_require_options --repo "$repo" --pr "$pr_number" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir" \
   --deadline "$deadline_epoch" --expected-head "$expected_head" \
   --expected-base "$expected_base"
-scrutineer_require_commands gh jq timeout awk cat cp grep head mktemp rm \
-  sed sleep wc
+scrutineer_require_commands gh jq timeout awk cat cp date grep head mktemp \
+  rm sed sleep wc
 scrutineer_trap_children
 
 call_start=$(now_epoch)

@@ -728,3 +728,27 @@ def test_repeated_rate_limit_headers_do_not_end_a_script(tmp_path: Path) -> None
 def test_each_script_checks_for_every_command_it_runs(name: str) -> None:
     """A missing program is status 3, never a failed or unusable read."""
     assert commands_required_by(name) == commands_run_by(name)
+
+
+@pytest.mark.parametrize("name", EXECUTABLES)
+def test_each_script_checks_before_it_runs_anything(
+    tmp_path: Path, name: str
+) -> None:
+    """With ``gh`` missing, no other program has run by the time it says so."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for tool in ("bash", "env", "dirname"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    for tool in commands_run_by(name) - {"gh"}:
+        stub = tools / tool
+        stub.write_text(f'#!/usr/bin/env bash\necho {tool} >> "$FAKE_DIR/ran"\n')
+        stub.chmod(0o755)
+
+    completed = _run(
+        SCRIPTS_DIR / name,
+        _arguments(name, _bundle(tmp_path)),
+        _environment(tmp_path, path=str(tools)),
+    )
+
+    assert completed.returncode == 3, completed.stdout + completed.stderr
+    assert not (tmp_path / "ran").exists()

@@ -63,6 +63,9 @@ Writes:
   verification.incomplete: a failed read or a reply with no usable attempt.
   The .deferred files: a backoff or block. STATE files: on a rate limit.
 
+Removes:
+  STATE/status-check.deferred
+
 Prints:
   recheck_status= and latest_attempt= lines
 
@@ -83,7 +86,7 @@ if [ -n "$pr_number" ]; then
   scrutineer_require_options --expected-head "$expected_head" \
     --expected-base "$expected_base"
 fi
-scrutineer_require_commands gh jq timeout cat grep head rm sed
+scrutineer_require_commands gh jq timeout cat date grep head rm sed
 scrutineer_trap_children
 scrutineer_load_watch_call
 recheck_status=0

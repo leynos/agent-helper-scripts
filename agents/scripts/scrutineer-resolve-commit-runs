@@ -51,6 +51,12 @@ Writes:
   candidates.missing: no run exists. The .failed files: a failed read. STATE
   files: on a rate limit.
 
+Removes:
+  BUNDLE/candidate-runs.txt
+  BUNDLE/resolution.failed
+  BUNDLE/run-list.failed
+  STATE/status-check.recovery-due
+
 Prints:
   resolution=done, deferred, or incomplete when the read failed
 
@@ -66,7 +72,7 @@ USAGE
 scrutineer_parse_options "repo expected-sha bundle-dir state-dir reconcile-timeout" "$@"
 scrutineer_require_options --repo "$repo" --expected-sha "$expected_sha" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir"
-scrutineer_require_commands gh jq timeout cat cp grep head rm sed sort
+scrutineer_require_commands gh jq timeout cat cp date grep head rm sed sort
 scrutineer_trap_children
 
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}

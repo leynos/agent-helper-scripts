@@ -83,6 +83,11 @@ Writes:
   observation-error, bounded-call or deadline. candidate-runs.txt gains new
   run IDs.
 
+Removes:
+  STATE/status-check.deferred
+  STATE/status-check.due
+  STATE/status-check.recovery-due
+
 Prints:
   a status_only_stop= line
 
@@ -160,7 +165,7 @@ while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
   fi
   if [ "$refresh_seconds" -le 0 ]; then break; fi
   # Nanosecond wall-clock names keep concurrent call artefacts unique.
-  status_stamp=$(date +%s%N)
+  status_stamp=$(artefact_stamp)
   status_view="$bundle_dir/status-check-status-only-$status_stamp.json"
   status_stderr="$bundle_dir/status-check-status-only-$status_stamp.stderr"
   status_error="$bundle_dir/status-check-status-only-$status_stamp.error"
@@ -263,8 +268,8 @@ while [ "$(now_epoch)" -lt "$status_only_deadline" ]; do
       if [ "$runs_seconds" -le 0 ]; then
         status_only_hold=1
       else
-        runs_tsv="$bundle_dir/status-check-status-only-$(date +%s%N).tsv"
-        runs_stderr="$bundle_dir/status-check-status-only-$(date +%s%N)-runs.stderr"
+        runs_tsv="$bundle_dir/status-check-status-only-$(artefact_stamp).tsv"
+        runs_stderr="$bundle_dir/status-check-status-only-$(artefact_stamp)-runs.stderr"
         runs_code=0
         timeout "${runs_seconds}s" \
           gh pr checks "$pr_number" --repo "$repo" \

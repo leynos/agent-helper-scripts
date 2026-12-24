@@ -58,6 +58,10 @@ Writes:
   failed-log.incomplete: the log is missing or partial. STATE files: on a rate
   limit.
 
+Removes:
+  BUNDLE/failed-log.incomplete
+  STATE/status-check.deferred
+
 Prints:
   a logs_status= line
 
@@ -74,7 +78,7 @@ scrutineer_parse_options "repo run-id attempt bundle-dir state-dir call-deadline
 scrutineer_require_options --repo "$repo" --run-id "$run_id" \
   --attempt "$attempt" --bundle-dir "$bundle_dir" \
   --state-dir "$status_state_dir"
-scrutineer_require_commands gh jq timeout cat grep head rm sed
+scrutineer_require_commands gh jq timeout cat date grep head rm sed
 scrutineer_trap_children
 scrutineer_load_watch_call
 logs_status=0

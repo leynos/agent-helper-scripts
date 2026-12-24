@@ -43,9 +43,9 @@ for the same reason.
   taken from the caller's environment.
 - Writing evidence is what every entry script is for, including shared
   rate-limit state when a read meets a limit. Each script's usage lists what it
-  writes, and a test runs every script and compares. The scripts keep their
-  names, and rate-limit recovery stays inside the steps that need it: a
-  separate step would be one more thing for the agent to remember or skip.
+  writes and removes, and a test runs every script and compares. The scripts
+  keep their names, and rate-limit recovery stays inside the steps that need
+  it: a separate step would be one more thing for the agent to remember or skip.
 
 ## Shared variables
 

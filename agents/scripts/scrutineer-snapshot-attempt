@@ -60,6 +60,12 @@ Writes:
   reply (the latter also writes verification.incomplete). view.deferred: a
   backoff or block. STATE files: on a rate limit.
 
+Removes:
+  BUNDLE/run.json.next
+  BUNDLE/watch-call-*/run.json.next
+  BUNDLE/run.snapshot.failed
+  STATE/status-check.deferred
+
 Prints:
   view_status= and snapshot= lines. snapshot=current: run.json is this read.
   incomplete: the read failed or its reply was unusable. deferred: nothing was
@@ -79,13 +85,14 @@ scrutineer_require_options --repo "$repo" --run-id "$run_id" \
   --attempt "$attempt" --bundle-dir "$bundle_dir" \
   --state-dir "$status_state_dir"
 
-# Say what run.json is, atomically, before anything can stop this read.
+# Say what run.json is, before anything can stop this read. Only builtins, so a
+# missing command cannot leave an earlier `current`. The log step compares the
+# whole word, so a torn write never reads as `current`.
 record_snapshot_state() {
-  printf '%s\n' "$1" > "$bundle_dir/snapshot.state.next"
-  mv "$bundle_dir/snapshot.state.next" "$bundle_dir/snapshot.state"
+  printf '%s\n' "$1" > "$bundle_dir/snapshot.state"
 }
 record_snapshot_state pending
-scrutineer_require_commands gh jq timeout cat cp grep head mv rm sed
+scrutineer_require_commands gh jq timeout cat cp date grep head mv rm sed
 scrutineer_trap_children
 scrutineer_load_watch_call
 view_status=0

@@ -166,9 +166,10 @@ read_page() {
 }
 
 # Print the next cursor of the connection at JQ-PATH, or nothing on its last
-# page. Fail when the page cannot be followed.
+# page. Fail when the page cannot be followed, which includes a cursor this
+# connection has given before: following it would never end.
 next_cursor() {
-  # next_cursor FILE JQ-PATH PREVIOUS-CURSOR
+  # next_cursor FILE JQ-PATH EARLIER-CURSORS, each ending in a newline
   local has_next cursor
   # Only a boolean says whether a page is the last.
   has_next=$(jq -r "$2.pageInfo.hasNextPage
@@ -180,7 +181,10 @@ next_cursor() {
     *) return 1 ;;
   esac
   cursor=$(jq -r "$2.pageInfo.endCursor // empty" "$1") || return 1
-  [ -n "$cursor" ] && [ "$cursor" != "$3" ] || return 1
+  [ -n "$cursor" ] || return 1
+  case $'\n'"$3" in
+    *$'\n'"$cursor"$'\n'*) return 1 ;;
+  esac
   printf '%s\n' "$cursor"
 }
 
@@ -188,6 +192,7 @@ threads='.data.repository.pullRequest.reviewThreads'
 all="$call_dir/all-threads.jsonl"
 : > "$all"
 thread_cursor=""
+thread_seen=""
 page=0
 while :; do
   output="$call_dir/threads-$page.json"
@@ -198,9 +203,10 @@ while :; do
   read_page "$output" "$threads_query" "${fields[@]}"
   jq -c "$threads.nodes[]" "$output" >> "$all" 2>/dev/null \
     || finish 5 incomplete unknown
-  thread_cursor=$(next_cursor "$output" "$threads" "$thread_cursor") \
+  thread_cursor=$(next_cursor "$output" "$threads" "$thread_seen") \
     || finish 5 incomplete unknown
   [ -n "$thread_cursor" ] || break
+  thread_seen+=$thread_cursor$'\n'
   page=$(( page + 1 ))
 done
 
@@ -224,6 +230,7 @@ while IFS= read -r thread; do
   jq -c '{data: {node: {comments: .comments}}}' <<<"$thread" > "$first"
   comments='.data.node.comments'
   cursor=$(next_cursor "$first" "$comments" "") || finish 5 incomplete unknown
+  comment_seen=$cursor$'\n'
   comment_page=1
   while [ -n "$cursor" ]; do
     output="$call_dir/thread-$index-comments-$comment_page.json"
@@ -231,8 +238,9 @@ while IFS= read -r thread; do
       -f threadId="$thread_id" -f commentsCursor="$cursor"
     jq -c "$comments.nodes[]" "$output" >> "$thread_file" 2>/dev/null \
       || finish 5 incomplete unknown
-    cursor=$(next_cursor "$output" "$comments" "$cursor") \
+    cursor=$(next_cursor "$output" "$comments" "$comment_seen") \
       || finish 5 incomplete unknown
+    comment_seen+=$cursor$'\n'
     comment_page=$(( comment_page + 1 ))
   done
   jq -c --slurpfile all_comments "$thread_file" \

@@ -46,6 +46,12 @@ now_epoch() {
   fi
 }
 
+# A wall-clock stamp that keeps the names of evidence files apart. It reads the
+# real clock even when SCRUTINEER_NOW pins the one that bounds waits.
+artefact_stamp() {
+  date +%s%N
+}
+
 recover_rate_limit_if_due() {
   recovery_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}
   recovery_file="$recovery_dir/status-check.recovery-due"

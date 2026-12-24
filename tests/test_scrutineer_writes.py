@@ -1,9 +1,11 @@
-"""Each entry script writes exactly what its usage text lists under ``Writes:``.
+"""Each entry script writes and removes exactly what its usage text lists.
 
 Every script is run through the situations that make it write: answers,
 failures, rate limits, a shared back-off and a moved candidate. The files
 created or changed, in the evidence bundle and in the shared state directory,
-must all be listed, and every listed path must be produced by one of them.
+must all be listed under ``Writes:``, those removed under ``Removes:``, and
+every listed path must be seen in one of them. A file created and removed by
+one run is in neither.
 Every ``gh`` and ``vk`` here is a fake; nothing reaches GitHub.
 """
 
@@ -44,11 +46,12 @@ class _Case:
     state: tuple[tuple[str, str], ...] = ()
 
 
-def _listed(name: str) -> list[str]:
-    """Return the paths one script's usage text lists under ``Writes:``."""
+def _listed(name: str, heading: str) -> list[str]:
+    """Return the paths one script's usage text lists under ``heading``."""
     text = (SCRIPTS_DIR / name).read_text(encoding="utf-8")
-    section = re.search(r"^Writes:\n(.*?)\n\n", text, re.M | re.S)
-    assert section, name
+    section = re.search(rf"^{heading}:\n(.*?)\n\n", text, re.M | re.S)
+    if not section:
+        return []
     return re.findall(r"^  ((?:BUNDLE|STATE)/\S+)$", section[1], re.M)
 
 
@@ -69,8 +72,8 @@ def _files(root: Path, label: str) -> dict[str, tuple[int, bytes]]:
     }
 
 
-def _written(tmp_path: Path, name: str, case: _Case) -> set[str]:
-    """Run one situation and return the files it created or changed."""
+def _effects(tmp_path: Path, name: str, case: _Case) -> tuple[set[str], set[str]]:
+    """Run one situation and return the files it wrote and those it removed."""
     bundle, state = tmp_path / "bundle", tmp_path / "state"
     for root, files in ((bundle, case.bundle), (state, case.state)):
         root.mkdir(parents=True)
@@ -86,7 +89,8 @@ def _written(tmp_path: Path, name: str, case: _Case) -> set[str]:
     completed = _run(SCRIPTS_DIR / name, arguments, _environment(tmp_path))
     assert completed.returncode in {0, 4, 5}, completed.stderr
     after = _files(bundle, "BUNDLE") | _files(state, "STATE")
-    return {path for path, seen in after.items() if before.get(path) != seen}
+    written = {path for path, seen in after.items() if before.get(path) != seen}
+    return written, before.keys() - after.keys()
 
 
 _FUTURE = "4102444800"
@@ -228,6 +232,35 @@ _WATCH_CALL = (
 )
 
 
+#: What earlier calls may leave behind, for a script to replace or remove.
+_LEFT_BEHIND = tuple(
+    (name, "earlier\n")
+    for name in (
+        "candidate-runs.txt", "candidates.missing", "failed-log.incomplete",
+        "resolution.failed", "run-list.failed", "run.json.next",
+        "run.snapshot.failed", "watch-call-1/run.json.next",
+    )
+)
+_LEFT_STATE = (
+    ("status-check.deferred", "backoff until 1\n"),
+    ("status-check.due", ""),
+    ("status-check.backoff", "1\n"),
+)
+
+
+def _leftovers() -> list[_Case]:
+    """Return the situations that start among an earlier call's files."""
+    old = {"bundle": _LEFT_BEHIND + _FAILED_RUN, "state": _LEFT_STATE}
+    due = {"bundle": _LEFT_BEHIND, "state": (*_DUE, *_LEFT_STATE[:2])}
+    return [
+        _Case(_github(), **old),
+        _Case(_github(row="ci\\tpass\\t1s\\thttps://ci.example/1\\t"), **old),
+        _Case(_github(list="echo '[]'", row=""), **old),
+        _Case(_github(checks="exit 1", list="exit 1"), **old),
+        _Case(_github(), **due),
+    ]
+
+
 def _limits(**where: str) -> list[_Case]:
     """Return the timed and bare limits on the reads named by ``where``."""
     return [
@@ -309,6 +342,11 @@ _CASES: dict[str, typ.Callable[[], list[_Case]]] = {
             options=("--watch-call", "WATCH"),
             bundle=_WATCH_CALL,
         ),
+        _Case(
+            _github(),
+            options=("--watch-call", "WATCH"),
+            bundle=_WATCH_CALL + _LEFT_BEHIND,
+        ),
     ),
     "scrutineer-status-wait": _wait_cases,
     "scrutineer-stream-wait": lambda: [
@@ -361,20 +399,26 @@ def test_every_script_has_situations_here() -> None:
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)
-def test_a_script_writes_exactly_what_it_lists(tmp_path: Path, name: str) -> None:
-    """Nothing is written that is not listed, and nothing listed is missing."""
-    listed = _listed(name)
+def test_a_script_changes_exactly_what_it_lists(tmp_path: Path, name: str) -> None:
+    """Nothing is written or removed unlisted, and nothing listed is missing."""
     written: set[str] = set()
-    for number, case in enumerate(_CASES[name]()):
+    removed: set[str] = set()
+    for number, case in enumerate([*_CASES[name](), *_leftovers()]):
         root = tmp_path / str(number)
         root.mkdir()
-        written |= _written(root, name, _placed(case, root))
+        made, gone = _effects(root, name, _placed(case, root))
+        written |= made
+        removed |= gone
 
-    unlisted = sorted(
-        path for path in written if not any(_matches(path, p) for p in listed)
-    )
-    unmade = [p for p in listed if not any(_matches(path, p) for path in written)]
-    assert (unlisted, unmade) == ([], []), f"unlisted={unlisted} unmade={unmade}"
+    for heading, seen in (("Writes", written), ("Removes", removed)):
+        listed = _listed(name, heading)
+        unlisted = sorted(
+            path for path in seen if not any(_matches(path, p) for p in listed)
+        )
+        unseen = [p for p in listed if not any(_matches(path, p) for path in seen)]
+        assert (unlisted, unseen) == ([], []), (
+            f"{heading}: unlisted={unlisted} unseen={unseen}"
+        )
 
 
 def _placed(case: _Case, root: Path) -> _Case:

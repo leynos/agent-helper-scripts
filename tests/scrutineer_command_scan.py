@@ -1,7 +1,8 @@
 """Find the external commands each ``scrutineer-*`` script can run.
 
-A small reading of Bash, enough for these scripts: comments, here-documents
-and single-quoted text are dropped, the rest is cut where a command may begin,
+A small reading of Bash, enough for these scripts: comments, here-documents,
+single-quoted text and case patterns are dropped, arithmetic keeps only its
+command substitutions, the rest is cut where a command may begin,
 and the first word of each piece is kept when it names a program. A script's
 commands are its own and those of every library function it reaches.
 """
@@ -19,14 +20,17 @@ _OPTIONAL_HERE = frozenset({"vk"})
 _BEFORE_ANY_CHECK = frozenset({"dirname"})
 _BUILTINS = frozenset(
     "[ cd command echo exit kill local printf read return shift trap wait "
-    "true false test type".split()
+    "true false test type pwd".split()
 )
-_FUNCTION = re.compile(r"^([a-z_]+)\(\) \{\n(.*?)^\}$", re.M | re.S)
+_FUNCTION = re.compile(
+    r"^([a-z_]+)\(\) \{(?:[ \t]+([^\n]*?)[ \t]+\}$|\n(.*?)^\}$)", re.M | re.S
+)
+_CASE_PATTERN = re.compile(r"(?m)^([ \t]*)[^\s()|]+(?:[ \t]*\|[ \t]*[^\s()|]+)*\)(?=\s)")
 _STARTS = re.compile(
     r"\$\(|<\(|\n|;|\|\||&&|\||&(?![0-9>])|(?<=\s)\{ |(?<=\s)! "
     r"|\b(?:then|do|else|if|elif|while|until)\b"
 )
-_WORD = re.compile(r"\s*(?:[A-Za-z_]+=\S*\s+)*([a-z][a-z0-9_-]*)(?=\s|$)")
+_WORD = re.compile(r"\s*(?:[A-Za-z_]+=\S*\s+)*([a-z][a-z0-9_-]*)(?=[\s);]|$)")
 _WRAPPED = re.compile(
     r"\s*(?:timeout|scrutineer_bounded)\s+(?:\"[^\"]*\"|\S+)\s+([a-z][a-z-]*)"
 )
@@ -37,7 +41,29 @@ def _clean(text: str) -> str:
     text = re.sub(r"<<-?'?(\w+)'?\n.*?\n\1\n", "\n", text, flags=re.S)
     text = re.sub(r"(?m)(^|\s)#.*$", "", text).replace("\\\n", " ")
     text = re.sub(r"'[^']*'", "Q", text)
-    return re.sub(r"\$?\(\(.*?\)\)", "Q", text)
+    return _CASE_PATTERN.sub(r"\1;", _without_arithmetic(text))
+
+
+def _without_arithmetic(text: str) -> str:
+    """Replace each arithmetic span with the command substitutions inside it."""
+    while found := re.search(r"\$?\(\(", text):
+        depth, end = 0, found.start()
+        while end < len(text):
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+            if depth == 0 and text[end - 1] == ")":
+                break
+        span = text[found.end() : end - 2]
+        inner = " ".join(re.findall(r"\$\([a-z_][^()]*\)", span))
+        text = f"{text[: found.start()]}Q {inner} {text[end:]}"
+    return text
+
+
+def _functions(text: str) -> dict[str, set[str]]:
+    """Return each function defined in ``text`` and the words it runs."""
+    return {
+        name: _words(line or body) for name, line, body in _FUNCTION.findall(text)
+    }
 
 
 def _words(code: str) -> set[str]:
@@ -56,7 +82,7 @@ def _library_functions() -> dict[str, set[str]]:
     functions = {}
     for library in ("common", "rate-limit", "checks"):
         text = (SCRIPTS_DIR / f"scrutineer-{library}").read_text(encoding="utf-8")
-        functions |= {name: _words(body) for name, body in _FUNCTION.findall(text)}
+        functions |= _functions(text)
     return functions
 
 
@@ -64,7 +90,7 @@ def commands_run_by(script: str) -> set[str]:
     """Return the external commands ``script`` can run."""
     functions = _library_functions()
     text = (SCRIPTS_DIR / script).read_text(encoding="utf-8")
-    functions |= {name: _words(body) for name, body in _FUNCTION.findall(text)}
+    functions |= _functions(text)
     pending = _words(_FUNCTION.sub("", text))
     # Traps name their handlers as text.
     pending |= {"scrutineer_cleanup"} & functions.keys()

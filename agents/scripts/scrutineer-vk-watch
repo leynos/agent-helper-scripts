@@ -71,7 +71,7 @@ scrutineer_require_options --pr-url "$pr_url" --expected-head "$expected_head" \
 # Longer numbers would overflow the shell's arithmetic.
 [ "${#deadline_epoch}" -le 15 ] \
   || scrutineer_usage_error "--deadline must be Unix seconds: $deadline_epoch"
-scrutineer_require_commands vk gh jq timeout cat
+scrutineer_require_commands vk gh jq timeout cat date
 scrutineer_trap_children
 
 vk_run=0

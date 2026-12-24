@@ -1499,8 +1499,11 @@ is missing. The behavioural modules are
 `date`, so it needs no `vk` install, GitHub App or network.
 
 `tests/test_scrutineer_writes.py` runs every entry script and compares the
-files it creates or changes with the paths its usage lists under `Writes:`. A
-script that writes a new file must list it and gain a situation there.
+files it creates or changes with the paths its usage lists under `Writes:`, and
+the files it removes with those under `Removes:`. A script that writes or
+removes another file must list it and gain a situation there.
+`tests/test_scrutineer_review_threads_properties.py` draws page chains for the
+review-thread collector.
 
 ### Scrutineer test helpers
 
