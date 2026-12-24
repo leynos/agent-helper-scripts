@@ -1864,6 +1864,12 @@ Factory Droid receives every entry. An entry with `state: absent` has its files
 removed for the CLIs it is enabled for. Other files in those directories are
 left alone, and a second run changes nothing.
 
+A manifest script may not be named `claude`, `codegraph-mcp`, `codex`, `droid`,
+`get-pr`, `get-project`, `markdownlint`, `mcp-context-pack`, `mdformat-all`,
+`notdeadyet` or `playwright-mcp-podman`, whether it is installed or retired:
+the playbook owns those executables, and the installer stops without writing
+anything.
+
 Antigravity agents are installed as subagents only, without a `tools` list, so
 they are not offered as main agents. Entries that use `haiku` on Claude Code use
 `flash` on Antigravity.
@@ -1997,6 +2003,13 @@ stateDiagram-v2
 *Hypothesis verdicts, the decision gate each one reaches, and the report status
 that follows. A verdict describes one hypothesis; a status describes the whole
 report.*
+
+`scrutineer` monitors GitHub through the `scrutineer-*` scripts in
+`agents/scripts`, which the manifest declares and provisioning installs to
+`~/.local/bin`. They need `bash`, `gh`, `jq` and `timeout`, and each takes
+`--help`. If one is missing, the agent reports `infrastructure-error` naming
+the script and the install command `install-sub-agents`; it does not improvise
+the procedure.
 
 `scrutineer` runs a summoned assignment in up to three modes: the deterministic
 local commit gates, an optional `coderabbit review --agent` pass run only when

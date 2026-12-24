@@ -12,6 +12,9 @@ ROOT_SHELL_SCRIPTS := \
 	python-setup
 SHELL_SCRIPTS := $(sort $(ROOT_SHELL_SCRIPTS) $(wildcard bin/*.sh) \
 	$(wildcard skills/*/scripts/*.sh))
+# Scripts the managed sub-agents run, installed from this directory.
+AGENT_SCRIPTS := $(sort $(wildcard agents/scripts/*))
+SHELLCHECK ?= shellcheck
 HOME_PHASE_HELPERS != awk '\
 	/^[[:space:]]*SELECTED_TOOLS=[(][[:space:]]*$$/ { in_tools=1; next } \
 	in_tools && /^[[:space:]]*[)][[:space:]]*$$/ { in_tools=0; next } \
@@ -89,7 +92,7 @@ VIDAIMOCK_PIN ?= tests/vidai_mock/pin.toml
 # - fizzbee: fetch and verify the pinned checker (the one networked step).
 # - model-check: the mandatory routine suite, part of `ci`.
 # - model-check-extended: the routine suite plus the larger explorations.
-.PHONY: all clean check-fmt fmt markdownlint nixie lint typecheck syntax-check shell-syntax-check check-home-phase-boundary skill-frontmatter-lint skill-manifest-validate skill-manifest-check spelling test-entrypoints test ci interrogate fizzbee model-check model-check-extended vidaimock vidai-mock-check df12-ansible parity-check cyclopts-floor
+.PHONY: all agent-script-lint clean check-fmt fmt markdownlint nixie lint typecheck syntax-check shell-syntax-check check-home-phase-boundary skill-frontmatter-lint skill-manifest-validate skill-manifest-check spelling test-entrypoints test ci interrogate fizzbee model-check model-check-extended vidaimock vidai-mock-check df12-ansible parity-check cyclopts-floor
 
 all: ci
 
@@ -135,6 +138,12 @@ syntax-check:
 
 shell-syntax-check:
 	@bash -n $(SHELL_SCRIPTS)
+	@for script in $(AGENT_SCRIPTS); do bash -n "$$script" || exit 1; done
+
+agent-script-lint:
+	@test -n "$(AGENT_SCRIPTS)" || { echo 'agent-script-lint: no scripts found' >&2; exit 1; }
+	@command -v $(SHELLCHECK) >/dev/null || { echo 'agent-script-lint: $(SHELLCHECK) is not installed' >&2; exit 1; }
+	@$(SHELLCHECK) $(AGENT_SCRIPTS)
 
 check-home-phase-boundary:
 	@awk 'BEGIN { forbidden = "$(HOME_PHASE_BOUNDARY_PATTERN)" } /^[[:space:]]*#/ { next } $$0 ~ forbidden { printf "%s:%d:%s\n", FILENAME, FNR, $$0; found=1 } END { exit found ? 1 : 0 }' $(HOME_PHASE_SCRIPTS)
@@ -164,7 +173,7 @@ interrogate: ## Enforce complete Python docstring coverage
 	    exit 1; \
 	  fi
 
-lint: interrogate syntax-check shell-syntax-check check-home-phase-boundary skill-manifest-check
+lint: interrogate syntax-check shell-syntax-check agent-script-lint check-home-phase-boundary skill-manifest-check
 
 skill-frontmatter-lint:
 	@set -euo pipefail; for skill_dir in $(SKILL_DIRS); do \

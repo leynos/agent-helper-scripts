@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# `vk watch` wait for pull-request CI.
+#
+# The time left is worked out before every invocation, including the one rerun
+# without `--required`, and capped at 24 hours. Every invocation keeps its own
+# numbered evidence files. `vk watch` pins the head but not the base, so a pass
+# is checked once against the live head and base.
+#
+# The variables the code reads are set by scrutineer_parse_options.
+# shellcheck disable=SC2154,SC2043
+set -euo pipefail
+
+scrutineer_script=${0##*/}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+for library in scrutineer-common scrutineer-rate-limit; do
+  if [ ! -r "$script_dir/$library" ]; then
+    printf '%s: missing library %s; install it with install-sub-agents\n' \
+      "$scrutineer_script" "$script_dir/$library" >&2
+    exit 3
+  fi
+done
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-common"
+# shellcheck source=/dev/null
+. "$script_dir/scrutineer-rate-limit"
+
+usage() {
+  cat <<'USAGE'
+Usage: scrutineer-vk-watch [options]
+
+Wait for a pull request's checks with `vk watch`. The contract, including how
+to act on each outcome, is in the pr-babysitting operations reference under
+"Prefer `vk watch`".
+
+Required:
+  --pr-url URL                 pull request URL
+  --expected-head SHA          assigned head, passed as --expect-head
+  --expected-base SHA          assigned base, as 40 lowercase hex characters
+  --bundle-dir DIR             existing evidence directory to write into
+  --deadline EPOCH             end of the observation, in Unix seconds
+Optional:
+  --help                       show this help
+
+Writes:
+  BUNDLE/vk-watch-*.json
+  BUNDLE/vk-watch-*.err
+  BUNDLE/vk-watch-*.status
+  BUNDLE/vk-watch-*.live.json
+  BUNDLE/vk-watch-*.live.err
+  Numbered after any earlier invocations; the .live files follow a pass.
+
+Prints:
+  vk_outcome=pass, pass-incomplete, failed, fallback, usage, superseded,
+  timeout, interrupted, unexpected or no-budget, with vk_status= and vk_run=
+
+Exit status:
+  0    an outcome was reported; read stdout and the files
+  2    usage error, including a malformed base or deadline; no watch ran
+  3    a library or required command is missing
+  129, 130, 143  stopped by HUP, INT or TERM; children are stopped and joined
+  other          the script failed; report infrastructure-error
+USAGE
+}
+
+scrutineer_parse_options "pr-url expected-head expected-base bundle-dir deadline" "$@"
+scrutineer_require_options --pr-url "$pr_url" --expected-head "$expected_head" \
+  --expected-base "$expected_base" --bundle-dir "$bundle_dir" \
+  --deadline "$deadline_epoch"
+[[ $expected_base =~ ^[0-9a-f]{40}$ ]] \
+  || scrutineer_usage_error "--expected-base must be the full 40-character SHA"
+# Longer numbers would overflow the shell's arithmetic.
+[ "${#deadline_epoch}" -le 15 ] \
+  || scrutineer_usage_error "--deadline must be Unix seconds: $deadline_epoch"
+scrutineer_require_commands vk gh jq timeout cat date
+scrutineer_trap_children
+
+vk_run=0
+for vk_file in "$bundle_dir"/vk-watch-*; do
+  vk_n=${vk_file##*/vk-watch-}
+  vk_n=${vk_n%%.*}
+  case $vk_n in
+    ''|*[!0-9]*) ;;
+    *) if [ "${#vk_n}" -le 9 ] && [ "$((10#$vk_n))" -gt "$vk_run" ]; then
+         vk_run=$((10#$vk_n))
+       fi ;;
+  esac
+done
+vk_status=none
+vk_code=
+vk_spent=no
+vk_watch() {
+  vk_left=$((deadline_epoch - $(now_epoch)))
+  if [ "$vk_left" -lt 1 ]; then vk_spent=yes; return 0; fi
+  if [ "$vk_left" -gt 86400 ]; then vk_left=86400; fi
+  vk_run=$((vk_run + 1))
+  vk_prefix="$bundle_dir/vk-watch-$vk_run"
+  vk_status=0
+  vk watch "$@" --expect-head "$expected_head" --timeout "${vk_left}s" --json "$pr_url" \
+    >"$vk_prefix.json" 2>"$vk_prefix.err" &
+  vk_child=$!
+  scrutineer_track "$vk_child"
+  wait "$vk_child" || vk_status=$?
+  scrutineer_forget "$vk_child"
+  printf '%s\n' "$vk_status" >"$vk_prefix.status"
+  vk_code=$(jq -r '.code // empty' "$vk_prefix.err" 2>/dev/null || true)
+}
+vk_watch --required
+if [ "$vk_status" -eq 5 ] && [ "$vk_code" = no_required_checks ]; then
+  vk_watch
+fi
+if [ "$vk_spent" = yes ]; then
+  vk_outcome=no-budget
+else
+  case $vk_status in
+    0) vk_outcome=pass
+       jq -e '.evidence_complete != false and .requirements_complete != false' \
+         "$vk_prefix.json" >/dev/null 2>&1 || vk_outcome=pass-incomplete ;;
+    1) vk_outcome=failed ;;
+    2) case $vk_code in
+         host_config_*|no_config_directory) vk_outcome=fallback ;;
+         *) vk_outcome=usage ;;
+       esac ;;
+    3|5) vk_outcome=fallback ;;
+    4) vk_outcome=superseded ;;
+    8) vk_outcome=timeout ;;
+    130) vk_outcome=interrupted ;;
+    *) vk_outcome=unexpected ;;
+  esac
+fi
+# `vk watch` pins the head but not the base, so a pass is the candidate's only
+# if the pull request still has the candidate's head and base. The identity is
+# read once, after the last watch, and kept beside that watch's files.
+if [ "$vk_outcome" = pass ] || [ "$vk_outcome" = pass-incomplete ]; then
+  # The read stays inside the budget: with none left, nothing is asked.
+  vk_left=$((deadline_epoch - $(now_epoch)))
+  if [ "$vk_left" -le 0 ]; then
+    vk_outcome=pass-incomplete
+  else
+    if [ "$vk_left" -gt 30 ]; then vk_left=30; fi
+    vk_live="$bundle_dir/vk-watch-$vk_run.live"
+    vk_live_status=0
+    timeout "${vk_left}s" gh pr view "$pr_url" --json headRefOid,baseRefOid \
+      >"$vk_live.json" 2>"$vk_live.err" || vk_live_status=$?
+    vk_live_head=$(jq -r '.headRefOid // empty' "$vk_live.json" 2>/dev/null || true)
+    vk_live_base=$(jq -r '.baseRefOid // empty' "$vk_live.json" 2>/dev/null || true)
+    if [ "$vk_live_status" -ne 0 ] || [ -z "$vk_live_head" ] || [ -z "$vk_live_base" ]; then
+      vk_outcome=pass-incomplete
+    elif [ "$vk_live_head" != "$expected_head" ] || [ "$vk_live_base" != "$expected_base" ]; then
+      vk_outcome=superseded
+    fi
+  fi
+fi
+printf 'vk_outcome=%s vk_status=%s vk_run=%s\n' "$vk_outcome" "$vk_status" "$vk_run"
