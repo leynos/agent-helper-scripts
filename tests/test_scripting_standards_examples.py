@@ -9,10 +9,10 @@ copied snippets.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import logging
 import os
-import sqlite3
 import sys
 from pathlib import Path
 from textwrap import dedent, indent
@@ -58,7 +58,6 @@ def _install_concurrent_command_stub(
             """\
             import json
             import os
-            import sqlite3
             import sys
             import time
 
@@ -66,23 +65,21 @@ def _install_concurrent_command_stub(
             state_path = os.environ["SCRIPTING_STANDARDS_CONCURRENT_STATE"]
             command_index = int(sys.argv[2])
 
-            with sqlite3.connect(state_path, timeout=10) as connection:
-                connection.execute("PRAGMA busy_timeout = 10000")
-                connection.execute("BEGIN IMMEDIATE")
-                connection.execute(
-                    "UPDATE activity SET active = active + 1, peak = "
-                    "MAX(peak, active + 1)"
-                )
-                connection.commit()
 
+            def record(mark):
+                # A one-byte append is atomic and takes no lock, so bookkeeping
+                # cannot time out and replace the command's output or status.
+                descriptor = os.open(state_path, os.O_WRONLY | os.O_APPEND)
+                try:
+                    os.write(descriptor, mark)
+                finally:
+                    os.close(descriptor)
+
+
+            record(b"+")
             time.sleep(scenario["delays_ms"][command_index] / 1000)
             print(f"result-{command_index}", flush=True)
-
-            with sqlite3.connect(state_path, timeout=10) as connection:
-                connection.execute("PRAGMA busy_timeout = 10000")
-                connection.execute("BEGIN IMMEDIATE")
-                connection.execute("UPDATE activity SET active = active - 1")
-                connection.commit()
+            record(b"-")
 
             sys.exit(scenario["exit_codes"][command_index])
             """
@@ -91,13 +88,8 @@ def _install_concurrent_command_stub(
     )
     executable.chmod(0o755)
 
-    state_path = tmp_path / "concurrent-activity.sqlite3"
-    with sqlite3.connect(state_path) as connection:
-        connection.execute("DROP TABLE IF EXISTS activity")
-        connection.execute(
-            "CREATE TABLE activity (active INTEGER NOT NULL, peak INTEGER NOT NULL)"
-        )
-        connection.execute("INSERT INTO activity VALUES (0, 0)")
+    state_path = tmp_path / "concurrent-activity.log"
+    state_path.write_bytes(b"")
 
     monkeypatch.setenv(
         CONCURRENT_SCENARIO_ENV,
@@ -135,11 +127,13 @@ def _run_concurrent_example_batch(
 
 def _maximum_concurrent_commands(state_path: Path) -> int:
     """Return the peak number of concurrent stub processes for one batch."""
-    with sqlite3.connect(state_path) as connection:
-        row = connection.execute("SELECT peak FROM activity").fetchone()
-    if row is None:
+    active = peak = 0
+    for mark in state_path.read_bytes():
+        active += 1 if mark == ord("+") else -1
+        peak = max(peak, active)
+    if peak == 0:
         raise RuntimeError("the concurrent command stub did not record activity")
-    return int(row[0])
+    return peak
 
 
 @st.composite
@@ -424,6 +418,30 @@ def test_concurrent_example_runs_bounded_commands_in_submission_order(
         "checked",
         "formatted",
     ], "concurrent results must retain command submission order"
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_concurrent_command_stub_reports_while_its_state_file_is_locked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int,
+) -> None:
+    """Bookkeeping contention must not replace a stub's output or exit status."""
+    state_path = _install_concurrent_command_stub(
+        tmp_path, monkeypatch, exit_codes=[exit_code], delays_ms=[0]
+    )
+    namespace = load_example("concurrent-commands")
+
+    with state_path.open("r+b") as state:
+        fcntl.lockf(state, fcntl.LOCK_EX)
+        aggregate = _run_concurrent_example_batch(
+            namespace, 1, concurrency=1, fail_fast=False
+        )
+
+    (result,) = aggregate.results
+    assert (result.exit_code, result.stdout) == (exit_code, "result-0\n"), (
+        f"the stub must report its own outcome, got stderr {result.stderr!r}"
+    )
 
 
 @settings(max_examples=10, derandomize=True, deadline=None)
