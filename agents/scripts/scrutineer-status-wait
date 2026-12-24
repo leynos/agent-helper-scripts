@@ -59,10 +59,29 @@ Optional:
   --help                       show this help
 
 Writes:
-  BUNDLE/status-only.stop (terminal, new-runs, superseded, blocked,
-  observation-error, bounded-call or deadline) and status-only.bound;
-  status-check-status-only-* reads; attempt.superseded on a moved candidate;
-  new run IDs appended to candidate-runs.txt; STATE/status-check.*
+  BUNDLE/status-only.stop
+  BUNDLE/status-only.bound
+  BUNDLE/status-only.new-runs
+  BUNDLE/candidate-runs.txt
+  BUNDLE/attempt.superseded
+  BUNDLE/live-candidate.json
+  BUNDLE/status-check-status-only-*.json
+  BUNDLE/status-check-status-only-*.stderr
+  BUNDLE/status-check-status-only-*.error
+  BUNDLE/status-check-status-only-*.tsv
+  BUNDLE/provider-pages.jsonl
+  BUNDLE/provider.json
+  BUNDLE/provider-graphql.stderr
+  BUNDLE/provider-graphql.headers
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  STATE/status-check.recovery-due
+  STATE/status-check.due
+  STATE/status-check.last
+  status-only.stop: terminal, new-runs, superseded, blocked,
+  observation-error, bounded-call or deadline. candidate-runs.txt gains new
+  run IDs.
 
 Prints:
   a status_only_stop= line
@@ -81,7 +100,8 @@ scrutineer_require_options --repo "$repo" --pr "$pr_number" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir" \
   --deadline "$deadline_epoch" --expected-head "$expected_head" \
   --expected-base "$expected_base"
-scrutineer_require_commands gh jq timeout
+scrutineer_require_commands gh jq timeout awk cat date grep head rm sed \
+  sleep sort
 scrutineer_trap_children
 
 # Status-only pull requests have no Actions run to watch.

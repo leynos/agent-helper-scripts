@@ -1498,9 +1498,13 @@ is missing. The behavioural modules are
 `skipif` mark, when `jq` or `timeout` is missing. It uses a stub `vk`, `gh` and
 `date`, so it needs no `vk` install, GitHub App or network.
 
+`tests/test_scrutineer_writes.py` runs every entry script and compares the
+files it creates or changes with the paths its usage lists under `Writes:`. A
+script that writes a new file must list it and gain a situation there.
+
 ### Scrutineer test helpers
 
-Four modules under `tests/` support the Scrutineer procedure tests, one per
+Five modules under `tests/` support the Scrutineer procedure tests, one per
 concern:
 
 - `scrutineer_gh_fixtures.py`: canned `gh` output, `Assignment` and the option
@@ -1510,6 +1514,9 @@ concern:
   output, records every invocation, and appends a violation rather than
   silently answering a misaddressed call.
 - `scrutineer_script_steps.py`: the lines that run the shipped scripts.
+- `scrutineer_command_scan.py`: the commands each script can run, compared
+  with the ones it checks for. Add a command to `scrutineer_require_commands`
+  when a script or a library function it reaches starts to use one.
 - `scrutineer_harness.py`: prerequisites, the isolated child environment, the
   guard against a real `gh`, `preamble()` and `run_script()`.
 
@@ -1525,7 +1532,7 @@ concern:
   `call_times(*prefix)` returns wall-clock start times for matching calls.
 - `script_step(name)` returns the line that runs one script under
   `agents/scripts` with the options bound from shell variables, and
-  `shared_libraries()` loads the two libraries so a test can call their
+  `shared_libraries()` loads the three libraries so a test can call their
   functions.
 
 `tests/fixtures/scrutineer_stream_fake_gh.sh` is the streaming fake used by
@@ -1902,8 +1909,10 @@ for one run still gates the next. The bundle also holds `run.json` and a
 `watch-call-*` directory per bounded watch call; each call writes
 `watch.bound`, and `watch-latest` points at the newest. `watch.log` and a new
 `run.json` snapshot are conditional: a call deferred by assignment-wide backoff
-starts no watcher and takes no snapshot, and a failed latest snapshot writes
-`run.snapshot.failed` so failure-log capture reads no stale status. A
+starts no watcher and takes no snapshot. Each snapshot step writes
+`snapshot.state` (`pending` before it reads, then `current`, `incomplete` or
+`deferred`), and failure-log capture uses `run.json` only when it says
+`current`, so no earlier, deferred or interrupted read supplies a status. A
 status-only wait writes `status-only.stop` with its outcome and
 `status-only.bound` with its read count, elapsed time, and end timestamp. Each
 refreshed commit-status view is retained as

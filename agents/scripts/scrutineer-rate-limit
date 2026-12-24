@@ -11,7 +11,14 @@
 # writers: a read function never records, so callers record after a read
 # returns rate-limit evidence.
 #
-# The variables these functions read are set by the calling script.
+# These functions share their caller's variables on purpose (ADR 0010).
+# Inputs: `status_state_dir`, `bundle_dir` and `repo` from the option parser
+# (`assignment_bundle_dir` is empty unless a caller sets it), and
+# `active_deadline` from the script's call bound. Outputs:
+# `parse_rate_limit` sets `parsed_retry_after` and `parsed_reset_at`;
+# `rate_limit_policy` sets `policy_backoff`; `fetch_rate_limit_state` sets
+# `probe_state` and `probe_recovery_due`; `record_rate_limit` fills
+# `status_state_dir` in when it is empty.
 # shellcheck disable=SC2034,SC2154
 
 # Whether the files, or standard input, report a rate limit.

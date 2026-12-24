@@ -45,8 +45,18 @@ Optional:
   --help                       show this help
 
 Writes:
-  BUNDLE/failed.log and failed-log.stderr; or failed-log.omitted (successful,
-  pending or unsnapshotted run) or failed-log.deferred (backoff or block)
+  BUNDLE/failed.log
+  BUNDLE/failed-log.stderr
+  BUNDLE/failed-log.omitted
+  BUNDLE/failed-log.deferred
+  BUNDLE/failed-log.incomplete
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  STATE/status-check.recovery-due
+  failed-log.omitted: successful, pending or unsnapshotted run.
+  failed-log.incomplete: the log is missing or partial. STATE files: on a rate
+  limit.
 
 Prints:
   a logs_status= line
@@ -64,7 +74,7 @@ scrutineer_parse_options "repo run-id attempt bundle-dir state-dir call-deadline
 scrutineer_require_options --repo "$repo" --run-id "$run_id" \
   --attempt "$attempt" --bundle-dir "$bundle_dir" \
   --state-dir "$status_state_dir"
-scrutineer_require_commands gh jq timeout
+scrutineer_require_commands gh jq timeout cat grep head rm sed
 scrutineer_trap_children
 scrutineer_load_watch_call
 logs_status=0
@@ -79,9 +89,10 @@ live_deferred=0
 if status_gate_active; then
   live_deferred=1
 fi
-snapshot_failed=0
-if [ -f "$bundle_dir/run.snapshot.failed" ]; then
-  snapshot_failed=1
+# run.json counts only when the latest snapshot step said it is current.
+snapshot_current=1
+if [ "$(cat "$bundle_dir/snapshot.state" 2>/dev/null)" != current ]; then
+  snapshot_current=0
   printf 'no current snapshot; failed-step log omitted\n' \
     > "$bundle_dir/failed-log.omitted"
 fi
@@ -90,7 +101,7 @@ if [ -f "$deferred_file" ] || [ "$live_deferred" -eq 1 ]; then
     printf 'failure-log retrieval deferred: '
     cat "$deferred_file" 2>/dev/null || true
   } > "$bundle_dir/failed-log.deferred"
-elif [ "$snapshot_failed" -eq 1 ]; then
+elif [ "$snapshot_current" -eq 0 ]; then
   :
 elif [ "$run_status" = "completed" ] \
   && [ "$run_conclusion" != "success" ]; then

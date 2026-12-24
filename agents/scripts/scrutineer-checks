@@ -12,7 +12,12 @@
 # `live_candidate_matches` are pure predicates; `decide_checkpoint` and
 # `decide_confirmation` are pure decisions over the `dc_*` variables.
 #
-# The variables these functions read are set by the calling script.
+# These functions share their caller's variables on purpose (ADR 0010).
+# Inputs: `bundle_dir`, `repo`, `pr_number`, `expected_head` and
+# `reconcile_timeout_seconds` from the option parser, and the `dc_*`
+# observations the stream wait sets before each decision. Outputs:
+# `provider_result` and `provider_rate_stderr` from the provider reads, and
+# `checkpoint_decision` from the two decisions.
 # shellcheck disable=SC2016,SC2034,SC2154,SC2209
 
 fetch_provider_rollup_to() {

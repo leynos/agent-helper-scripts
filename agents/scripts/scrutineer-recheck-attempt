@@ -48,10 +48,20 @@ Optional:
   --help                       show this help
 
 Writes:
-  BUNDLE/recheck.json, recheck.stderr; attempt.superseded when the attempt,
-  head or base moved; verification.incomplete on a failed read or a
-  reply with no usable attempt;
-  recheck.deferred or recheck-base.deferred while a backoff or block is active
+  BUNDLE/recheck.json
+  BUNDLE/recheck.stderr
+  BUNDLE/recheck.deferred
+  BUNDLE/recheck-base.stderr
+  BUNDLE/recheck-base.deferred
+  BUNDLE/verification.incomplete
+  BUNDLE/attempt.superseded
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  STATE/status-check.recovery-due
+  attempt.superseded: the attempt, head or base moved.
+  verification.incomplete: a failed read or a reply with no usable attempt.
+  The .deferred files: a backoff or block. STATE files: on a rate limit.
 
 Prints:
   recheck_status= and latest_attempt= lines
@@ -73,7 +83,7 @@ if [ -n "$pr_number" ]; then
   scrutineer_require_options --expected-head "$expected_head" \
     --expected-base "$expected_base"
 fi
-scrutineer_require_commands gh jq timeout
+scrutineer_require_commands gh jq timeout cat grep head rm sed
 scrutineer_trap_children
 scrutineer_load_watch_call
 recheck_status=0

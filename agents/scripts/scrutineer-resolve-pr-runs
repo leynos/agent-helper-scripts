@@ -41,10 +41,19 @@ Optional:
   --help                       show this help
 
 Writes:
-  BUNDLE/pr.json, pr-view.stderr, pr-checks.tsv, pr-checks.stderr,
-  candidate-runs.txt, non-actions-checks.txt; resolution.failed, and no run
-  list, when a read fails; or resolution.deferred while a backoff or block
-  is active; STATE/status-check.* on a rate limit
+  BUNDLE/pr.json
+  BUNDLE/pr-view.stderr
+  BUNDLE/pr-checks.tsv
+  BUNDLE/pr-checks.stderr
+  BUNDLE/candidate-runs.txt
+  BUNDLE/non-actions-checks.txt
+  BUNDLE/resolution.failed
+  BUNDLE/resolution.deferred
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  resolution.failed, and no run list: a read failed. resolution.deferred: a
+  backoff or block. STATE files: on a rate limit.
 
 Prints:
   resolution=done, deferred, or incomplete when a read failed
@@ -61,7 +70,7 @@ USAGE
 scrutineer_parse_options "repo pr bundle-dir state-dir reconcile-timeout" "$@"
 scrutineer_require_options --repo "$repo" --pr "$pr_number" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir"
-scrutineer_require_commands gh timeout
+scrutineer_require_commands gh timeout cat cut grep head rm sed sort
 scrutineer_trap_children
 
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}

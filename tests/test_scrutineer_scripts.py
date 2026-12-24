@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scrutineer_command_scan import commands_required_by, commands_run_by
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
 from subagent_manifest import load_subagent_entry
@@ -721,3 +722,9 @@ def test_repeated_rate_limit_headers_do_not_end_a_script(tmp_path: Path) -> None
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout == "60 99\n"
+
+
+@pytest.mark.parametrize("name", EXECUTABLES)
+def test_each_script_checks_for_every_command_it_runs(name: str) -> None:
+    """A missing program is status 3, never a failed or unusable read."""
+    assert commands_required_by(name) == commands_run_by(name)

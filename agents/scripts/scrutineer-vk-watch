@@ -42,8 +42,12 @@ Optional:
   --help                       show this help
 
 Writes:
-  BUNDLE/vk-watch-N.json, .err and .status for each invocation N, numbered
-  after any earlier ones; vk-watch-N.live.json and .live.err after a pass
+  BUNDLE/vk-watch-*.json
+  BUNDLE/vk-watch-*.err
+  BUNDLE/vk-watch-*.status
+  BUNDLE/vk-watch-*.live.json
+  BUNDLE/vk-watch-*.live.err
+  Numbered after any earlier invocations; the .live files follow a pass.
 
 Prints:
   vk_outcome=pass, pass-incomplete, failed, fallback, usage, superseded,
@@ -67,7 +71,7 @@ scrutineer_require_options --pr-url "$pr_url" --expected-head "$expected_head" \
 # Longer numbers would overflow the shell's arithmetic.
 [ "${#deadline_epoch}" -le 15 ] \
   || scrutineer_usage_error "--deadline must be Unix seconds: $deadline_epoch"
-scrutineer_require_commands vk gh jq timeout
+scrutineer_require_commands vk gh jq timeout cat
 scrutineer_trap_children
 
 vk_run=0

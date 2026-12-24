@@ -46,12 +46,19 @@ Optional:
   --reconcile-timeout SECONDS  bound on each read (default 30)
   --help                       show this help
 
-Writes, into a new BUNDLE/review-threads-* directory named by
-BUNDLE/review-threads-latest:
-  threads-N.json and .stderr   outer pages
-  thread-N-comments-M.json     further comment pages of one thread
-  unresolved-threads.json      unresolved threads with all their comments;
-                               written only when the collection is complete
+Writes:
+  BUNDLE/review-threads-latest
+  BUNDLE/review-threads-*/threads-*.json
+  BUNDLE/review-threads-*/threads-*.stderr
+  BUNDLE/review-threads-*/thread-*.jsonl
+  BUNDLE/review-threads-*/thread-*-comments-*.json
+  BUNDLE/review-threads-*/thread-*-comments-*.stderr
+  BUNDLE/review-threads-*/all-threads.jsonl
+  BUNDLE/review-threads-*/unresolved.jsonl
+  BUNDLE/review-threads-*/unresolved-threads.json
+  Each call makes a new review-threads-* directory, named by
+  review-threads-latest. unresolved-threads.json is written only when the
+  collection is complete.
 
 Prints:
   collection=, unresolved= and call_dir= lines
@@ -70,7 +77,7 @@ USAGE
 scrutineer_parse_options "repo pr bundle-dir reconcile-timeout" "$@"
 scrutineer_require_options --repo "$repo" --pr "$pr_number" \
   --bundle-dir "$bundle_dir"
-scrutineer_require_commands gh jq timeout
+scrutineer_require_commands gh jq timeout cat grep mktemp
 scrutineer_trap_children
 
 scrutineer_resolve_repository "$repo"

@@ -15,9 +15,9 @@ operations reference, copied by hand in the same way.
 ## Decision
 
 Ship each procedure as an executable under `agents/scripts`, with shared code
-in two libraries. Declare them in the manifest, so whatever installs the agent
-installs them too. The instructions keep the judgement: which script to run,
-what its result means and how to report it. A missing script is an
+in three libraries. Declare them in the manifest, so whatever installs the
+agent installs them too. The instructions keep the judgement: which script to
+run, what its result means and how to report it. A missing script is an
 infrastructure error; the agent never reconstructs a procedure.
 
 Inputs are options and state passes through the evidence bundle. The
@@ -39,8 +39,36 @@ for the same reason.
   contract of `scrutineer-vk-watch` rather than its source.
 - Each entry script still owns the reads and writes of one procedure, so that
   the order of requests and evidence can be read in one place; the libraries
-  hold the rules they share. Shared state directories and inputs are set only
-  by the option parser, never taken from the caller's environment.
+  hold the rules they share. Options are set only by the option parser, never
+  taken from the caller's environment.
+- Writing evidence is what every entry script is for, including shared
+  rate-limit state when a read meets a limit. Each script's usage lists what it
+  writes, and a test runs every script and compares. The scripts keep their
+  names, and rate-limit recovery stays inside the steps that need it: a
+  separate step would be one more thing for the agent to remember or skip.
+
+## Shared variables
+
+The library functions share their caller's variables on purpose. The moved
+procedure bodies run in one process with one option parser, and their behaviour
+had to stay unchanged, so these dependencies are kept and recorded here and in
+each library's header rather than threaded through as arguments.
+
+| Variable                            | Set by                                                                                            | Why the libraries use it                |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `status_state_dir`                  | the option parser; `record_rate_limit` and the entry scripts fill it from `bundle_dir` when empty | one rate-limit state for the assignment |
+| `bundle_dir`                        | the option parser; `scrutineer-verify-run` when it makes the attempt directory                    | where evidence goes                     |
+| `repo`                              | the option parser                                                                                 | the host of the quota and check reads   |
+| `pr_number`, `expected_head`        | the option parser                                                                                 | the live candidate and provider reads   |
+| `reconcile_timeout_seconds`         | the option parser, defaulted by the wait scripts                                                  | the bound on each read                  |
+| `deadline_epoch`, `active_deadline` | the option parser and each script's call bound                                                    | no quota probe past the caller's time   |
+| `scrutineer_script`                 | each entry script                                                                                 | the name in error messages              |
+| `dc_*`                              | `scrutineer-stream-wait`                                                                          | the observations a pure decision reads  |
+
+The functions answer through these variables: `repo_host` and `repo_path`;
+`watch_call`, `call_deadline` and `active_deadline`; `parsed_retry_after`,
+`parsed_reset_at`, `policy_backoff`, `probe_state` and `probe_recovery_due`;
+`provider_result` and `provider_rate_stderr`; and `checkpoint_decision`.
 
 ## Alternatives considered
 

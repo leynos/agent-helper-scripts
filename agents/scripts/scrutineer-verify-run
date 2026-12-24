@@ -51,10 +51,20 @@ Optional:
   --help                       show this help
 
 Writes:
-  BUNDLE/candidate.json, candidate.stderr, candidate-identity.txt;
-  verification.incomplete when the run or its base cannot be read;
-  attempt.superseded on a moved base; verification.deferred while a backoff
-  or block is active; STATE/status-check.* on a rate limit
+  BUNDLE/candidate.json
+  BUNDLE/candidate.stderr
+  BUNDLE/candidate-identity.txt
+  BUNDLE/verification.incomplete
+  BUNDLE/verification.deferred
+  BUNDLE/verification-base.stderr
+  BUNDLE/run-base.stderr
+  BUNDLE/attempt.superseded
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  With --attempt-root, BUNDLE is the directory printed as bundle_dir.
+  verification.incomplete: the run or its base cannot be read.
+  attempt.superseded: a moved base. STATE files: on a rate limit.
 
 Prints:
   candidate_state=verified, pr-head-synthetic-merge, sha-mismatch,
@@ -86,7 +96,8 @@ fi
 if [ -n "$pr_number" ]; then
   scrutineer_require_options --expected-base "$expected_base"
 fi
-scrutineer_require_commands gh jq timeout
+scrutineer_require_commands gh jq timeout cat grep head mkdir mktemp mv rm \
+  rmdir sed
 scrutineer_trap_children
 
 # The attempt number is known only after the read, so write beside the other

@@ -1118,8 +1118,8 @@ agent_tools_subagents:
            `watch_call`.
         2. `scrutineer-snapshot-attempt --attempt "$attempt" --deadline "$deadline_epoch"`,
            on every watcher outcome. It writes `run.json` and prints `view_status` and
-           `snapshot=current|incomplete|deferred`. Use `run.json` only when
-           `snapshot=current`; otherwise it is missing or from an earlier read,
+           `snapshot=current|incomplete|deferred`, also kept in `snapshot.state`.
+           Use `run.json` only when `snapshot=current`; otherwise it is missing or from an earlier read,
            so report incomplete evidence.
         3. `scrutineer-recheck-attempt --attempt "$attempt" --deadline "$deadline_epoch"`,
            adding `--pr "$pr_number" --expected-head "$head_sha" --expected-base "$base_sha"`
@@ -1127,7 +1127,8 @@ agent_tools_subagents:
            moved: retain the old evidence, report it as superseded and do not
            transfer its verdict to the new one.
         4. `scrutineer-failed-log --attempt "$attempt"`, on every watcher outcome,
-           success or not: the script itself decides from `run.json`. Never gate it
+           success or not: the script itself decides from `run.json`, and only when
+           `snapshot.state` is `current`. Never gate it
            on watcher success. It writes `failed.log`, `failed-log.omitted` or
            `failed-log.deferred` and prints `logs_status`. A download that
            fails, or reaches `--log-timeout` (default 300) or the call deadline,
@@ -1168,8 +1169,9 @@ agent_tools_subagents:
         `scrutineer-failed-log`, using the recorded attempt, even when the watcher
         or stream listener exited nonzero. Never use `&&` to gate failure-log
         collection on watcher success. The script reads the run's own outcome from
-        `run.json` and runs `gh run view --log-failed` only when `status` is
-        `completed` and `conclusion` is not `success`. Otherwise it records why in
+        `run.json`, only when `snapshot.state` is `current`, and runs
+        `gh run view --log-failed` only when `status` is `completed` and
+        `conclusion` is not `success`. Otherwise it records why in
         `failed-log.omitted`, or `failed-log.deferred` during a backoff or block.
       - Record the retrieval exit code separately from the Actions conclusion.
         If failed-step output is empty or lacks context, use the job ID from

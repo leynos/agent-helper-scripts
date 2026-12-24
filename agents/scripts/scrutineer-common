@@ -5,7 +5,14 @@
 # Source this file; it is not executable. Sourcing it only defines functions
 # and the `scrutineer_children` array, and changes no shell options.
 #
-# The variables these functions read are set by the calling script.
+# These functions share their caller's variables on purpose (ADR 0010).
+# Inputs: `scrutineer_script`, set by each entry script; `bundle_dir`, set by
+# the option parser. Outputs: the parser sets every option variable, among
+# them `status_state_dir` and `reconcile_timeout_seconds`;
+# `scrutineer_resolve_repository` sets `repo_host` and `repo_path`;
+# `scrutineer_load_watch_call` sets `watch_call`, `call_deadline` and
+# `active_deadline`; `scrutineer_track` and `scrutineer_forget` keep
+# `scrutineer_children`.
 # shellcheck disable=SC2034,SC2154
 
 # -- Options ----------------------------------------------------------------- #

@@ -38,10 +38,18 @@ Optional:
   --help                       show this help
 
 Writes:
-  BUNDLE/run-list.json, run-list.stderr, candidate-runs.txt;
-  run-list.failed and resolution.failed on a failed read;
-  candidates.missing when no run exists;
-  resolution.deferred while a backoff or block is active
+  BUNDLE/run-list.json
+  BUNDLE/run-list.stderr
+  BUNDLE/candidate-runs.txt
+  BUNDLE/candidates.missing
+  BUNDLE/run-list.failed
+  BUNDLE/resolution.failed
+  BUNDLE/resolution.deferred
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  candidates.missing: no run exists. The .failed files: a failed read. STATE
+  files: on a rate limit.
 
 Prints:
   resolution=done, deferred, or incomplete when the read failed
@@ -58,7 +66,7 @@ USAGE
 scrutineer_parse_options "repo expected-sha bundle-dir state-dir reconcile-timeout" "$@"
 scrutineer_require_options --repo "$repo" --expected-sha "$expected_sha" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir"
-scrutineer_require_commands gh jq timeout
+scrutineer_require_commands gh jq timeout cat cp grep head rm sed sort
 scrutineer_trap_children
 
 status_state_dir=${status_state_dir:-${assignment_bundle_dir:-$bundle_dir}}

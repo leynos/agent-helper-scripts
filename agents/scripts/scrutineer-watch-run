@@ -51,10 +51,25 @@ Optional:
   --help                       show this help
 
 Writes:
-  BUNDLE/watch-latest, naming the BUNDLE/watch-call-* directory of this call:
-  watch.bound (watcher status and bound), call.deadline, watch.log (absent
-  when deferred), status.refresh, backoff or blocked; with --pr,
-  BUNDLE/status-check-<call>-*.{tsv,stderr,error}; STATE/status-check.*
+  BUNDLE/watch-latest
+  BUNDLE/watch-call-*/watch.bound
+  BUNDLE/watch-call-*/call.deadline
+  BUNDLE/watch-call-*/watch.log
+  BUNDLE/watch-call-*/status.refresh
+  BUNDLE/watch-call-*/backoff
+  BUNDLE/watch-call-*/blocked
+  BUNDLE/status.refresh-seconds
+  BUNDLE/status-check-*.tsv
+  BUNDLE/status-check-*.stderr
+  BUNDLE/status-check-*.error
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  STATE/status-check.recovery-due
+  STATE/status-check.due
+  STATE/status-check.last
+  Each call makes a watch-call-* directory, named by watch-latest; watch.log
+  is absent when deferred. status-check-* files: with --pr.
 
 Prints:
   watch_status=, watch_seconds= and watch_call= lines
@@ -72,7 +87,8 @@ scrutineer_parse_options "repo run-id bundle-dir state-dir deadline pr allowance
 scrutineer_require_options --repo "$repo" --run-id "$run_id" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir" \
   --deadline "$deadline_epoch"
-scrutineer_require_commands gh timeout
+scrutineer_require_commands gh timeout basename cat date grep head mktemp \
+  rm sed
 scrutineer_trap_children
 
 fallback_start=$(now_epoch)

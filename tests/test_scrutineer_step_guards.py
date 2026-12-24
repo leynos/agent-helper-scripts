@@ -8,6 +8,7 @@ GitHub.
 
 from __future__ import annotations
 
+import shutil
 import time
 import typing as typ
 
@@ -438,3 +439,56 @@ def test_the_instructions_use_only_a_current_snapshot() -> None:
 
     assert "Use `run.json` only when `snapshot=current`" in instructions
     assert "Take the verdict from a `snapshot=current` attempt snapshot" in instructions
+
+
+_FAILED_VIEW = (
+    """echo '{"headSha":"head1","status":"completed",'"""
+    """'"conclusion":"failure","attempt":1}'"""
+)
+
+
+@pytest.mark.parametrize("later", ["deferred", "interrupted", "unrun"])
+def test_the_log_step_uses_only_a_current_snapshot(
+    tmp_path: Path, later: str
+) -> None:
+    """A back-off that ends between the steps does not revive an old run.json."""
+    _step(tmp_path, "scrutineer-snapshot-attempt", _FAILED_VIEW + "\n")
+    assert _read(tmp_path, "snapshot.state") == "current\n"
+    if later == "deferred":
+        _write(tmp_path, "status-check.backoff", f"{int(time.time()) + 600}\n")
+        _step(tmp_path, "scrutineer-snapshot-attempt", _FAILED_VIEW + "\n")
+        _write(tmp_path, "status-check.backoff", "1\n")
+    elif later == "interrupted":
+        killer = 'kill -KILL "$(ps -o ppid= -p $PPID | tr -d " ")"; sleep 5\n'
+        _step(tmp_path, "scrutineer-snapshot-attempt", killer)
+    else:
+        (tmp_path / "bundle" / "snapshot.state").unlink()
+    before = len(_calls(tmp_path))
+
+    completed = _step(tmp_path, "scrutineer-failed-log", "echo log\n")
+
+    assert completed.returncode == 0, completed.stderr
+    assert "no current snapshot" in _read(tmp_path, "failed-log.omitted")
+    assert len(_calls(tmp_path)) == before
+
+
+@pytest.mark.parametrize("name", ["scrutineer-snapshot-attempt"])
+def test_a_snapshot_without_jq_is_a_missing_command(
+    tmp_path: Path, name: str
+) -> None:
+    """A successful read must not be reported as an unusable reply."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    _fake_gh(tmp_path / "bin", _RUN_VIEW + "\n")
+    for tool in ("bash", "env", "dirname", "cat", "timeout", "rm", "mv", "cp"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    (tools / "gh").symlink_to(tmp_path / "bin" / "gh")
+
+    completed = _run(
+        SCRIPTS_DIR / name,
+        _arguments(name, _bundle(tmp_path)),
+        _environment(tmp_path, path=str(tools)),
+    )
+
+    assert completed.returncode == 3, completed.stdout + completed.stderr
+    assert "required command not found: jq" in completed.stderr

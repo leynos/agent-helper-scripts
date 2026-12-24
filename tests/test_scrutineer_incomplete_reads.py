@@ -141,6 +141,7 @@ def _failed_run(tmp_path: Path) -> None:
     (_bundle(tmp_path) / "run.json").write_text(
         '{"status":"completed","conclusion":"failure"}\n'
     )
+    (tmp_path / "bundle" / "snapshot.state").write_text("current\n")
 
 
 @pytest.mark.parametrize(
@@ -324,9 +325,7 @@ def test_a_recheck_without_an_attempt_is_incomplete(tmp_path: Path) -> None:
 
 def test_a_failed_log_download_is_marked_incomplete(tmp_path: Path) -> None:
     """An empty log from a failed download is not a log without failures."""
-    (_bundle(tmp_path) / "run.json").write_text(
-        '{"status":"completed","conclusion":"failure"}\n'
-    )
+    _failed_run(tmp_path)
     completed = _step(
         tmp_path, "scrutineer-failed-log", "echo 'HTTP 502' >&2; exit 1\n"
     )

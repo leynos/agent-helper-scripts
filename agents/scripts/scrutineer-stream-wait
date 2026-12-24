@@ -66,10 +66,34 @@ Optional:
   --help                       show this help
 
 Writes:
-  BUNDLE/stream-latest, naming the BUNDLE/stream-call-* directory of this call:
-  event-stream.exit (stop reason, listener status, time), expected-checks.txt,
-  and, only when a listener started, event-stream.jsonl, event-stream.stderr,
-  listener-exit.time and reconcile-N.{json,tsv,status,stderr,start}
+  BUNDLE/stream-latest
+  BUNDLE/stream-url.stderr
+  BUNDLE/stream-call-*/event-stream.exit
+  BUNDLE/stream-call-*/event-stream.jsonl
+  BUNDLE/stream-call-*/event-stream.stderr
+  BUNDLE/stream-call-*/listener-exit.time
+  BUNDLE/stream-call-*/expected-checks.txt
+  BUNDLE/stream-call-*/expected-checks.error
+  BUNDLE/stream-call-*/reconcile-*.json
+  BUNDLE/stream-call-*/reconcile-*.tsv
+  BUNDLE/stream-call-*/reconcile-*.status
+  BUNDLE/stream-call-*/reconcile-*.stderr
+  BUNDLE/stream-call-*/reconcile-*.start
+  BUNDLE/stream-call-*/reconcile-*.rate-limited
+  BUNDLE/stream-call-*/reconcile.deferred
+  BUNDLE/stream-call-*/confirm-*.json
+  BUNDLE/stream-call-*/confirm-*.stderr
+  BUNDLE/stream-call-*/live-candidate.json
+  BUNDLE/stream-call-*/provider-pages.jsonl
+  BUNDLE/stream-call-*/provider.json
+  BUNDLE/stream-call-*/provider-graphql.stderr
+  BUNDLE/stream-call-*/provider-graphql.headers
+  STATE/status-check.backoff
+  STATE/status-check.blocked
+  STATE/status-check.deferred
+  STATE/status-check.recovery-due
+  Each call makes a stream-call-* directory, named by stream-latest. The
+  listener files exist only when a listener started.
 
 Prints:
   stop_reason=, stream_status= and call_dir= lines
@@ -88,7 +112,8 @@ scrutineer_require_options --repo "$repo" --pr "$pr_number" \
   --bundle-dir "$bundle_dir" --state-dir "$status_state_dir" \
   --deadline "$deadline_epoch" --expected-head "$expected_head" \
   --expected-base "$expected_base"
-scrutineer_require_commands gh jq timeout
+scrutineer_require_commands gh jq timeout awk cat cp grep head mktemp rm \
+  sed sleep wc
 scrutineer_trap_children
 
 call_start=$(now_epoch)
