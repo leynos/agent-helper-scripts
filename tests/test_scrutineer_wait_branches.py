@@ -242,14 +242,19 @@ def test_a_block_found_in_the_gate_stops_the_status_wait(tmp_path: Path) -> None
     )
 
 
+#: A read cap a fast double meets on a loaded machine, and a read well past it.
+_CAP = 5
+_PAST_CAP = "sleep 20"
+
+
 @pytest.mark.parametrize(
     "slow",
-    [{"status": f"sleep 3; {_view()}"}, {"checks": f"sleep 3; {_checks()}"}],
+    [{"status": f"{_PAST_CAP}; {_view()}"}, {"checks": f"{_PAST_CAP}; {_checks()}"}],
     ids=("status-read", "run-discovery"),
 )
 def test_each_status_read_is_capped(tmp_path: Path, slow: dict[str, str]) -> None:
     """A read longer than the reconcile timeout is an observation error."""
-    ran = _status(tmp_path, timeout=1, **slow)
+    ran = _status(tmp_path, timeout=_CAP, **slow)
 
     _stopped(ran, "observation-error")
 
@@ -297,7 +302,7 @@ def test_a_limit_without_a_reset_blocks_the_status_wait(
     )
 
 
-_SLOW_AT_THE_END = f"{_tick(END)}; sleep 3; "
+_SLOW_AT_THE_END = f"{_tick(END)}; {_PAST_CAP}; "
 
 
 @pytest.mark.parametrize(
@@ -313,7 +318,7 @@ def test_a_slow_identity_read_holds_the_status_wait(
     tmp_path: Path, given: dict[str, str]
 ) -> None:
     """Each later read is capped, so a slow one cannot end the wait as done."""
-    ran = _status(tmp_path, files=_EXPECTED, timeout=1, **given)
+    ran = _status(tmp_path, files=_EXPECTED, timeout=_CAP, **given)
 
     _stopped(ran, "deadline")
     assert not ran.has("candidate-runs.txt"), outcome(
@@ -325,9 +330,9 @@ def test_a_slow_identity_read_holds_the_status_wait(
 
 def test_a_slow_confirming_read_is_read_again(tmp_path: Path) -> None:
     """The confirming read is capped; a timed-out one confirms nothing."""
-    slow_once = _nth(f"sleep 3; {_view()}", _view(), "confirmed")
+    slow_once = _nth(f"{_PAST_CAP}; {_view()}", _view(), "confirmed")
 
-    ran = _status(tmp_path, confirm=slow_once, timeout=1, checkpoint=0)
+    ran = _status(tmp_path, confirm=slow_once, timeout=_CAP, checkpoint=0)
 
     _stopped(ran, "terminal")
     assert ran.asked("url,statusCheckRollup") == 2, outcome(
@@ -495,7 +500,7 @@ def test_a_limited_final_identity_read_is_recorded(tmp_path: Path) -> None:
 
 def test_an_event_alone_runs_a_checkpoint(tmp_path: Path) -> None:
     """An event ends the wait at once, without waiting for the listener."""
-    ran = _stream(tmp_path, listen="sleep 0.3; echo '{}'; sleep 4; exit 1")
+    ran = _stream(tmp_path, listen="sleep 0.3; echo '{}'; sleep 20; exit 1")
 
     _stopped(ran, "terminal")
 
@@ -506,8 +511,8 @@ _HOLD = f'echo {END * 2} > "$FAKE_DIR/bundle/status-check.backoff"'
 @pytest.mark.parametrize(
     ("listen", "checkpoint"),
     [
-        (f"sleep 0.3; {_HOLD}; echo '{{}}'; sleep 2; exit 1", 60),
-        (f"sleep 0.3; {_HOLD}; {_tick(START + 5)}; sleep 2; exit 1", 1),
+        (f"sleep 0.3; {_HOLD}; echo '{{}}'; sleep 10; exit 1", 60),
+        (f"sleep 0.3; {_HOLD}; {_tick(START + 5)}; sleep 10; exit 1", 1),
     ],
     ids=("on-an-event", "on-the-interval"),
 )
