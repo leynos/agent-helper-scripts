@@ -1929,13 +1929,16 @@ resubscription notice, a status-only wake-up, and a transport error.
 `tests/test_scrutineer_scripts.py` covers option handling, exit statuses,
 installed copies, signal handling, review-thread paging, and the agreement
 between the manifest, the instructions and the shipped files.
-`tests/test_vk_watch_procedure.py` runs `scrutineer-vk-watch` against a stub
-`vk`, `gh` and `date`, and covers every exit code, the rerun, the deadline
-arithmetic, the evidence numbering and the live head and base check.
-`tests/test_subagent_definitions.py` pins the Scrutineer models and
-load-bearing instruction requirements, including foreground-only monitoring and
-the PR review workflow; update those contract assertions when the authoritative
-manifest changes.
+`tests/test_scrutineer_step_guards.py` drives each step into its guards
+(back-off, time bounds, rate limits and moved pull requests), and
+`tests/test_scrutineer_rate_limit_state.py` calls the functions of
+`scrutineer-common`. `tests/test_vk_watch_procedure.py` runs
+`scrutineer-vk-watch` against a stub `vk`, `gh` and `date`, and covers every
+exit code, the rerun, the deadline arithmetic, the evidence numbering and the
+live head and base check. `tests/test_subagent_definitions.py` pins the
+Scrutineer models and load-bearing instruction requirements, including
+foreground-only monitoring and the PR review workflow; update those contract
+assertions when the authoritative manifest changes.
 
 The Lody wait templates are executable. `tests/test_lody_automation_waits.py`
 extracts each `js` fence from
