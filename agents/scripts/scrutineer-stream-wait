@@ -487,13 +487,9 @@ checkpoint_cycle() {
           "$call_dir/provider.json" && entry_result=0 \
           || entry_result=1
       fi
+      # A limited provider read ended the cycle above, so this is a check
+      # still missing.
       if [ "$entry_result" -ne 0 ]; then
-        if [ "$provider_result" = rate-limited ]; then
-          persist_rate_limit_after_read
-          checkpoint_decision=observation-error
-          apply_checkpoint_decision
-          return 1
-        fi
         return 0
       fi
     done < "$call_expected_checks"
