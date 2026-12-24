@@ -1,0 +1,25 @@
+# Two entries for the rust-entrypoint tests of install-sub-agents, so that edits
+# to the published manifest do not churn their snapshot.
+agent_tools_subagents:
+  - name: wyvern
+    description: Wyvern fixture.
+    instructions: |
+      You are wyvern.
+    providers:
+      codex:
+        enabled: true
+        model: fixture-model
+        reasoning_effort: high
+        sandbox_mode: read-only
+        nickname_candidates: [wyvern, ashwing]
+  - name: scribe
+    description: Scribe fixture.
+    instructions: |
+      You are scribe.
+    providers:
+      codex:
+        enabled: true
+        model: fixture-model
+        reasoning_effort: high
+        sandbox_mode: workspace-write
+        nickname_candidates: [scribe, Orwell]

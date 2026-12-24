@@ -1382,10 +1382,62 @@ inherit the parent session's extensions. The resulting contract keeps Claude
 access explicit while allowing Codex and goose to inherit any other parent MCPs
 that are already configured.
 
+An `agy` provider block configures Antigravity. `enabled` defaults to `true`,
+so an entry without the block is installed there; `model` is `inherit`, `flash`
+or `pro`, and is omitted when unset. No other key is accepted.
+
+The optional top-level `agent_tools_subagent_scripts` list declares the scripts
+that the subagents run. Each entry has a unique `name` matching
+`^[a-z][a-z0-9-]*$`, a `kind` of `executable` (the default) or `library`, and a
+`state` of `present` (the default) or `absent`; any other field is an error. A
+missing key or an empty list declares none, and a key with no value is an
+error. The header comment of `agents/subagents.yml` is the schema reference.
+
 Claude `tools` lists must include exactly one `mcp__<server>__*` pattern for
 each declared `mcpServers` entry. Keep these lists synchronized: naming a
 server alone does not include its tools in an explicit tool allow-list. The
 definition tests pin both built-in tool grants and MCP tool patterns.
+
+### The Ansible-free installer
+
+`install-sub-agents` runs `scripts/install_sub_agents_cli.py`, which renders
+the manifest with the package in `scripts/agent_install/`:
+
+- `manifest_yaml.py` reads the file, the only place that parses YAML input;
+- `manifest.py` validates the parsed document into the values of `model.py`;
+- `providers/claude.py`, `codex.py`, `agy.py` and `droid.py` each hold one CLI's
+  rules, typed settings and file, and `render.py` writes the YAML and TOML;
+- `codex_config.py` edits `config.toml`, and `toml_headers.py` finds its headers
+  and comments by table name rather than spelling;
+- `install.py` plans every change before applying any.
+
+A failure in the manifest raises `ManifestError`, and one in `config.toml`
+`CodexConfigError`; the command reports either in one line and exits 1.
+`config.toml` is re-read and written while holding `config.toml.lock`, the lock
+the playbook's writers take. Its settings are defaults: only the
+`[agents.<slug>]` entries of managed agents overwrite an existing value. A new
+module must be added to `HELPER_TOOLS_SPARSE_PATHS` in `bootstrap-common`;
+`tests/test_agent_install.py` fails otherwise.
+`tests/test_agent_install_properties.py` checks the slug, quoting, config-edit
+and source-containment invariants over generated inputs.
+`tests/test_install_context_pack.py` runs the shell entry point against
+recording stubs, to check which release it fetches, how it is verified and when
+the binary is replaced.
+
+`make parity-check`, part of `make ci`, compares the installer with the
+playbook. Run `make df12-ansible` once to fetch the commit in
+`tests/agent_install_parity/pin.toml` into `~/.cache/df12-ansible`
+(`DF12_ANSIBLE_HOME` relocates it). The gate then runs the role's provisioning
+tasks with its real modules and compares every file byte for byte. It never
+fetches, and fails when the checkout is absent or modified. It runs outside the
+project environment, on the Python and ansible-core versions that the
+`Makefile` pins.
+
+Move the pin when the role's subagent tasks or the collection's subagent
+modules change. A manifest field that the playbook starts to read must be added
+to `tests/agent_install_parity/fixture.yml`.
+[ADR 0009](adrs/adr-0009-ansible-free-subagent-installer.md) records why the
+rendering is duplicated.
 
 ### Test helper: `tests/subagent_manifest.py`
 
@@ -1470,6 +1522,15 @@ behaviour.
 PyYAML is a development-only dependency, declared as `pyyaml>=6.0.3` in the
 `[dependency-groups] dev` array of `pyproject.toml`. It is not a runtime
 dependency of any bootstrap script; only the manifest test helper imports it.
+
+### tomlkit dependency
+
+tomlkit edits Codex's `config.toml` without rewriting what the user wrote. It
+is declared as `tomlkit>=0.13,<1` in three places, which change together: the
+`[dependency-groups] dev` array of `pyproject.toml`, for the tests;
+`PARITY_PYTEST` in the `Makefile`, for `make parity-check`; and the inline
+metadata of `scripts/install_sub_agents_cli.py`, through which `uv` provides it
+when `install-sub-agents` runs.
 
 ### Scrutineer operating contract
 

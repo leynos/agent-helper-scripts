@@ -1835,10 +1835,80 @@ Set `SCCACHE_BUCKET` to install and configure `sccache` for Rust builds.
 - `SCCACHE_VERSION`
   - Version of `sccache` to install.
 
+## Installing sub-agents without Ansible
+
+One command installs every managed sub-agent, and the scripts they run, for the
+current user:
+
+```bash
+./install-sub-agents
+```
+
+It needs `uv` and network access, and `rust-entrypoint` runs it as part of the
+home phase. It writes:
+
+| CLI           | Destination                                                                   |
+| ------------- | ----------------------------------------------------------------------------- |
+| Claude Code   | `~/.claude/agents/<slug>.md`                                                  |
+| Codex CLI     | `~/.codex/agents/<slug>.toml` and `[agents.<slug>]` in `~/.codex/config.toml` |
+| Factory Droid | `~/.factory/droids/<slug>.md`                                                 |
+| Antigravity   | `~/.gemini/config/agents/<slug>.md`                                           |
+| Scripts       | `~/.local/bin/<name>`                                                         |
+
+Claude Code and Codex receive an entry only when its provider block sets
+`enabled: true`. Antigravity receives it unless `agy.enabled` is false, and
+Factory Droid receives every entry. An entry with `state: absent` has its files
+removed for the CLIs it is enabled for. Other files in those directories are
+left alone, and a second run changes nothing.
+
+Antigravity agents are installed as subagents only, without a `tools` list, so
+they are not offered as main agents. Entries that use `haiku` on Claude Code use
+`flash` on Antigravity.
+
+In `~/.codex/config.toml` the installer keeps the `[agents.<slug>]` entry of
+each managed agent as the manifest describes it. It also adds
+`suppress_unstable_features_warning = true`, the `child_agents_md`, `sqlite`,
+`memories`, `js_repl` and `multi_agent` features, and `agents.max_threads` and
+`agents.max_depth`, but only where a key is missing: an existing user-set value
+wins, and is never changed. Everything else is preserved.
+
+Releases before this one appended a block of these settings to the file, which
+could leave it invalid. The installer removes a marked block whole. It removes
+the older unmarked block only when the file does not parse and the block's
+tables and values are as written, with no inline comment; comment lines are
+kept. If the block contains local edits, merge or delete it by hand. If the
+file is still not valid TOML, the installer stops without changing it or
+installing any agent; repair the reported line and run it again.
+
+If a Factory Droid file such as `~/.factory/droids/<slug>.md` is a symlink, the
+installer stops before writing anything, because writing or removing the agent
+would reach the file it points to. Replace the link with a file, or remove it.
+For the other CLIs a link is replaced by a regular file, or removed, and its
+target is left alone. A `~/.codex/config.toml` that is a symlink is different:
+it is edited through the link, which is kept.
+
+To install from a different manifest, set `INSTALL_SUB_AGENTS_MANIFEST` to its
+path. Script sources are read from the `scripts` directory beside it.
+
+Before writing anything, the installer stops if:
+
+- the manifest writes a key twice in one mapping (overriding a merged `<<` value
+  is allowed);
+- a Codex agent's slug, or its name when it has no slug, is a setting of the
+  `[agents]` table, such as `max_threads` or `max_depth`;
+- a script's source, after following every link, is not a regular file inside
+  the checkout (the directory holding `agents/`, or the manifest's own
+  directory when the manifest is not in a directory named `agents`);
+- a directory occupies a script's path; or
+- a script to be installed has a path that is a link to a directory.
+
+A link at the path of a script marked `absent` is removed and its target is
+left alone.
+
 ## Sub-agent and context-pack settings
 
-`install-sub-agents` can install `mcp-context-pack` into the user environment.
-These variables customize that installation:
+`install-sub-agents` also installs `mcp-context-pack` into the user
+environment. These variables customize that installation:
 
 - `CONTEXT_PACK_REPO`
   - Default: `AmirTlinov/mcp-context-pack`
@@ -1856,12 +1926,12 @@ These variables customize that installation:
 sub-agent definitions (currently `wyvern`, `scribe`, `alchemist`, `scrutineer`,
 `journeyman`, `artisan`, and `natural-philosopher`). Each entry carries a shared
 `description` and `instructions` body plus per-provider blocks for Codex CLI,
-Claude Code, and goose. Downstream provisioning tooling (for example the
-dev-env-rocky `agent_tools` Ansible role) loads the manifest from a checkout of
-this repository and renders each enabled provider's native configuration file.
-The schema is documented in the manifest's header comment, and the deployment
-contracts are pinned by `tests/test_subagent_definitions.py` and
-`tests/test_natural_philosopher.py`.
+Claude Code, goose, and Antigravity. Downstream provisioning tooling (for
+example the dev-env-rocky `agent_tools` Ansible role) loads the manifest from a
+checkout of this repository and renders each enabled provider's native
+configuration file. The schema is documented in the manifest's header comment,
+and the deployment contracts are pinned by `tests/test_subagent_definitions.py`
+and `tests/test_natural_philosopher.py`.
 
 For Codex, `journeyman` and `alchemist` use `gpt-6.1-sol` with medium reasoning;
 `natural-philosopher` uses the same model with high reasoning.

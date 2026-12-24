@@ -1,0 +1,37 @@
+# serializer version: 1
+# name: test_user_config_survives_the_removal_of_a_legacy_block
+  '''
+  suppress_unstable_features_warning = true
+  
+  [features]
+  user_feature = true
+  child_agents_md = true
+  sqlite = true
+  memories = true
+  js_repl = true
+  multi_agent = true
+  
+  [profiles.default]
+  model = "gpt-5.5"
+  
+  [agents]
+  max_threads = 6
+  max_depth = 1
+  
+  [agents.custom]
+  config_file = "agents/custom.toml"
+  
+  [agents.wyvern]
+  description = "Wyvern fixture."
+  config_file = "agents/wyvern.toml"
+  nickname_candidates = ["wyvern", "ashwing"]
+  
+  [agents.scribe]
+  description = "Scribe fixture."
+  config_file = "agents/scribe.toml"
+  nickname_candidates = ["scribe", "Orwell"]
+  [profiles.after]
+  approval_policy = "never"
+  
+  '''
+# ---

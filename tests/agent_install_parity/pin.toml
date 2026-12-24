@@ -1,0 +1,7 @@
+# The df12-ansible commit whose modules and role tasks `make parity-check`
+# compares `install-sub-agents` with. `make df12-ansible` fetches exactly this
+# commit; the gate never touches the network and fails when it is absent.
+# Move the pin when the role's subagent provisioning changes.
+
+repository = "https://github.com/leynos/df12-ansible.git"
+commit = "1565c267d028e264a71ffd3bd0a1847e94fefef3"

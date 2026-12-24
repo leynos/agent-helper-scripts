@@ -40,7 +40,7 @@ MOLD ?= $(shell command -v mold)
 FEMTOLOGGING_LINK_ENV := $(if $(filter Linux,$(UNAME_S)),\
 	$(if $(RUSTFLAGS),,$(if $(MOLD),,RUSTFLAGS=)),)
 
-PYTHON_SCRIPTS := $(sort $(wildcard hooks/*.py scripts/*.py scripts/*/*.py tests/*.py tests/vidai_mock/*.py))
+PYTHON_SCRIPTS := $(sort $(wildcard hooks/*.py scripts/*.py scripts/*/*.py tests/*.py tests/vidai_mock/*.py tests/agent_install_parity/*.py))
 PYTEST := $(FEMTOLOGGING_LINK_ENV) uv run --group dev python -m pytest
 # The spelling gate is the shared builder, pinned to a released tag. It owns the
 # Typos version, the phrase corrections, and the generated typos.toml, so this
@@ -89,7 +89,7 @@ VIDAIMOCK_PIN ?= tests/vidai_mock/pin.toml
 # - fizzbee: fetch and verify the pinned checker (the one networked step).
 # - model-check: the mandatory routine suite, part of `ci`.
 # - model-check-extended: the routine suite plus the larger explorations.
-.PHONY: all clean check-fmt fmt markdownlint nixie lint typecheck syntax-check shell-syntax-check check-home-phase-boundary skill-frontmatter-lint skill-manifest-validate skill-manifest-check spelling test-entrypoints test ci interrogate fizzbee model-check model-check-extended vidaimock vidai-mock-check cyclopts-floor
+.PHONY: all clean check-fmt fmt markdownlint nixie lint typecheck syntax-check shell-syntax-check check-home-phase-boundary skill-frontmatter-lint skill-manifest-validate skill-manifest-check spelling test-entrypoints test ci interrogate fizzbee model-check model-check-extended vidaimock vidai-mock-check df12-ansible parity-check cyclopts-floor
 
 all: ci
 
@@ -97,7 +97,7 @@ all: ci
 # markdownlint-cli2 action, which brings its own linter, so the workflow sets
 # CI_SKIP_MARKDOWNLINT=1 rather than repeating the list and letting the two
 # drift apart when a gate is added here.
-CI_GATES := check-fmt markdownlint lint typecheck model-check vidai-mock-check test
+CI_GATES := check-fmt markdownlint lint typecheck model-check vidai-mock-check parity-check test
 ifeq ($(CI_SKIP_MARKDOWNLINT),1)
 CI_GATES := $(filter-out markdownlint,$(CI_GATES))
 endif
@@ -220,6 +220,26 @@ vidaimock: ## Fetch and verify the pinned VidaiMock release
 # here. It fails (never skips) when the pinned binary is missing.
 vidai-mock-check: ## Validate the vidai-mock skill against the pinned VidaiMock
 	@$(PYTEST) tests/vidai_mock -v
+
+# `parity-check` compares `install-sub-agents` with the playbook's modules at a
+# pinned df12-ansible commit. It never fetches: like the gates above it fails,
+# naming `make df12-ansible`, when the checkout is absent.
+df12-ansible: ## Fetch and verify the pinned df12-ansible commit
+	@uv run --script scripts/df12_ansible_cli.py install
+
+#
+# The suite runs outside the project environment: ansible-core supports fewer
+# Python releases than this repository does, so both are pinned here. The
+# version is the one df12-ansible's CI installs.
+ANSIBLE_CORE_VERSION ?= 2.20.5
+PARITY_PYTHON ?= 3.13
+PARITY_PYTEST = uv run --no-project --python $(PARITY_PYTHON) \
+	--with 'ansible-core==$(ANSIBLE_CORE_VERSION)' --with pytest \
+	--with 'pyyaml>=6.0.4' --with 'tomlkit>=0.13,<1' \
+	python -m pytest --confcutdir=tests/agent_install_parity
+
+parity-check: ## Compare install-sub-agents with the playbook
+	@$(PARITY_PYTEST) tests/agent_install_parity -v
 
 # The published Cyclopts examples declare `cyclopts>=4.3,<5`, while the dev
 # group resolves the newest compatible release. This runs the contract tests
