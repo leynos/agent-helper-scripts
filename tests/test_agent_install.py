@@ -788,3 +788,23 @@ def test_lists_inside_lists_keep_their_shape(tmp_path: Path) -> None:
 
     front = front_matter(tmp_path / ".claude/agents/helper.md")
     assert front["examples"] == examples, "the lists changed shape"
+
+
+@pytest.mark.parametrize("state", ["present", "absent"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "get-pr", "get-project", "markdownlint", "mdformat-all", "notdeadyet",
+        "claude", "codex", "droid", "codegraph-mcp", "mcp-context-pack",
+        "playwright-mcp-podman",
+    ],
+)
+def test_a_reserved_script_name_is_refused(name: str, state: str) -> None:
+    """A script may not take the name of an executable the playbook owns."""
+    document = {
+        "agent_tools_subagents": [],
+        "agent_tools_subagent_scripts": [{"name": name, "state": state}],
+    }
+
+    with pytest.raises(manifest.ManifestError, match=f"{name!r} is reserved"):
+        manifest.parse_manifest(document)

@@ -15,6 +15,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import textwrap
 import time
 import typing as typ
@@ -25,6 +26,11 @@ import yaml
 from scrutineer_harness import MISSING_PREREQUISITES
 from scrutineer_script_steps import SCRIPTS_DIR
 from subagent_manifest import load_subagent_entry
+
+sys.path.insert(0, str(SCRIPTS_DIR.parents[1] / "scripts"))
+
+# E402: the import can only follow the insertion of scripts/ into sys.path.
+from agent_install.manifest import RESERVED_SCRIPT_NAMES  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     bool(MISSING_PREREQUISITES),
@@ -154,22 +160,11 @@ def test_the_manifest_declares_exactly_the_shipped_scripts() -> None:
     assert sorted(LIBRARIES + EXECUTABLES) == shipped
 
 
-#: Commands the provisioning role installs itself; it refuses a manifest that
-#: declares one of them, whether present or absent.
-RESERVED_NAMES = frozenset(
-    {
-        "get-pr", "get-project", "markdownlint", "mdformat-all", "notdeadyet",
-        "claude", "codex", "droid", "codegraph-mcp", "mcp-context-pack",
-        "playwright-mcp-podman",
-    }
-)
-
-
 def test_the_manifest_declares_no_reserved_script_name() -> None:
     """A reserved name would stop the role from provisioning the host."""
     declared = {entry["name"] for entry in MANIFEST_SCRIPTS}
 
-    assert sorted(declared & RESERVED_NAMES) == []
+    assert sorted(declared & RESERVED_SCRIPT_NAMES) == []
 
 
 @pytest.mark.parametrize("name", EXECUTABLES)

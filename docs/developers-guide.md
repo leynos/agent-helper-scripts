@@ -1431,7 +1431,9 @@ the binary is replaced.
 playbook. Run `make df12-ansible` once to fetch the commit in
 `tests/agent_install_parity/pin.toml` into `~/.cache/df12-ansible`
 (`DF12_ANSIBLE_HOME` relocates it). The gate then runs the role's provisioning
-tasks with its real modules and compares every file byte for byte. It never
+tasks with its real modules and compares every file byte for byte, including
+each script's mode and retirement. `RESERVED_SCRIPT_NAMES` in
+`scripts/agent_install/manifest.py` must match the role's lists. It never
 fetches, and fails when the checkout is absent or modified. It runs outside the
 project environment, on the Python and ansible-core versions that the
 `Makefile` pins.
