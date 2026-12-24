@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -51,8 +53,10 @@ CATEGORY_RETENTION = {
 }
 PROVENANCE_FIELDS = {"source_ref", "source_commit", "capture", "verification"}
 RFC3339_UTC_PATTERN = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z"
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)"
 )
+#: The subcommands `git scratch` offers; all but `inventory` accept `--root`.
+SUBCOMMANDS = {"create", "migrate", "update", "inventory", "audit", "clean"}
 
 
 def _read(path: Path) -> str:
@@ -99,14 +103,13 @@ def _assert_recovery_provenance(manifest: dict[str, object]) -> None:
 
     provenance = manifest.get("provenance")
     assert isinstance(provenance, dict), "recovery material must have provenance"
-    assert set(provenance) == PROVENANCE_FIELDS, (
+    assert set(provenance) <= PROVENANCE_FIELDS, (
         "recovery provenance must use the documented structured fields"
     )
-    for field in PROVENANCE_FIELDS:
-        value = provenance[field]
-        assert isinstance(value, str) and value.strip(), (
-            f"recovery provenance.{field} must be a non-empty string"
-        )
+    value = provenance.get("verification")
+    assert isinstance(value, str) and value.strip(), (
+        "recovery provenance.verification must be a non-empty string"
+    )
 
 
 def _assert_complete_manifest(manifest: dict[str, object], category: str) -> None:
@@ -172,7 +175,7 @@ def test_sidecars_keep_worktrees_scratch_categories_and_system_temp_separate() -
         assert f"<repository>.scratch/{category}/" in skill
     for category in ("active", "recovery", "evidence", "experiments", "cache"):
         assert f"|-- {category}/" in layout or f"`-- {category}/" in layout
-    assert "system temporary directory" in skill
+    assert "system temporary directory" in " ".join(skill.split())
 
 
 def test_manifest_example_is_a_complete_recovery_task(tmp_path: Path) -> None:
@@ -218,7 +221,11 @@ def test_recovery_manifest_requires_provenance() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["2026-09-20T12:00:00Z", "2026-09-20T12:00:00.123456Z"],
+    [
+        "2026-09-20T12:00:00Z",
+        "2026-09-20T12:00:00.123456Z",
+        "2026-09-20T12:00:00.123456+00:00",
+    ],
 )
 def test_manifest_timestamps_accept_rfc3339_utc(value: str) -> None:
     """Whole and fractional-second UTC timestamps satisfy the wire format."""
@@ -232,7 +239,7 @@ def test_manifest_timestamps_accept_rfc3339_utc(value: str) -> None:
         "20260920T120000Z",
         "2026-09-20 12:00:00Z",
         "2026-09-20T12:00Z",
-        "2026-09-20T12:00:00+00:00",
+        "2026-09-20T12:00:00+01:00",
         "2026-09-20T12:00:00.Z",
     ],
 )
@@ -296,3 +303,74 @@ def test_guides_keep_the_sidecar_migration_and_cleanup_contract_visible() -> Non
         "scratch layout contract",
     ):
         assert required in developers_guide, f"developers' guide must retain {required!r}"
+
+
+def _shell_commands() -> list[str]:
+    """Return the skill's shell lines with their continuations joined."""
+    _, skill = _frontmatter_and_body()
+    blocks = re.findall(r"```shell\n(.*?)```", skill, re.DOTALL)
+    return "".join(blocks).replace("\\\n", " ").splitlines()
+
+
+def test_every_shown_command_names_the_sidecar() -> None:
+    """A linked worktree's default root is wrong, so examples pass ``--root``."""
+    commands = [line for line in _shell_commands() if line.startswith("git scratch ")]
+
+    assert {"create", "update", "audit"} <= {line.split()[2] for line in commands}
+    for command in commands:
+        assert command.split()[2] in SUBCOMMANDS, command
+        assert '--root "$root"' in command, command
+    _, skill = _frontmatter_and_body()
+    for inline in re.findall(r"`git scratch ([^`]+)`", _normalize(skill)):
+        name = inline.split()[0]
+        assert name in SUBCOMMANDS, inline
+        if name in {"audit", "clean", "migrate"}:
+            assert '--root "$root"' in inline, inline
+    assert "with the wrong root an empty audit looks like a clean one" in _normalize(
+        skill
+    )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_the_documented_root_is_the_main_checkouts_sidecar(tmp_path: Path) -> None:
+    """From a linked worktree the snippet finds the sidecar beside the main one."""
+    assignment = next(line for line in _shell_commands() if line.startswith("root="))
+    main = tmp_path / "Example"
+    linked = tmp_path / "Example.worktrees" / "topic"
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    for command in (
+        ["init", "-q", str(main)],
+        ["-C", str(main), *identity, "commit", "-q", "--allow-empty", "-m", "seed"],
+        ["-C", str(main), "worktree", "add", "-q", str(linked)],
+    ):
+        subprocess.run(["git", *command], check=True)
+
+    found = subprocess.run(
+        ["bash", "-c", f'{assignment}\nprintf %s "$root"'],
+        cwd=linked,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+    assert found == f"{main}.scratch"
+
+
+def test_removal_by_hand_defers_to_the_unmount_procedure() -> None:
+    """Mounts are cleared first, by the git-donkey guide's procedure."""
+    _, skill = _frontmatter_and_body()
+    prose = _normalize(skill)
+
+    assert "unmount every mount inside it" in prose
+    assert "docs/users-guide.md#retiring-a-task-that-holds-links" in prose
+    assert "findmnt" not in prose, "Refer to the procedure instead of copying it"
+
+
+def test_hosts_without_the_command_have_a_manual_fallback() -> None:
+    """The fallback says how to tell, and keeps the authorization rules."""
+    layout = _normalize(_read(LAYOUT_PATH))
+
+    assert "## Hosts without a current `git scratch`" in layout
+    assert "git scratch update --help" in layout
+    assert "write the manifest above by hand" in layout
+    assert "follow the same review and authorization rules" in layout

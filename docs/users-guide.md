@@ -116,12 +116,15 @@ billing limit on the account.
 
 Use [`scratch`](../skills/scratch/SKILL.md) to create, audit, migrate, or
 retire project scratch data under a visible `<repository>.scratch` sibling. The
-skill keeps linked Git worktrees under `<repository>.worktrees`, classifies
-scratch data by recovery value, and requires an inventory and exact review
-before cleanup. Before deleting anything, verify sidecar ownership and process
-state, inspect for unpublished or unique work, produce an exact dry-run
-inventory, and obtain explicit authorization for each recovery item to delete.
-See the [cleanup procedure](../skills/scratch/SKILL.md#clean-up-safely) and the
+skill does this with `git scratch`, from
+[git-donkey](https://github.com/leynos/git-donkey), and gives a manual fallback
+for hosts without it. It keeps linked Git worktrees under
+`<repository>.worktrees`, classifies scratch data by recovery value, and
+requires an inventory and exact review before cleanup. Before deleting
+anything, verify sidecar ownership and process state, inspect for unpublished
+or unique work, produce an exact dry-run inventory, and obtain explicit
+authorization for each recovery item to delete. See the
+[cleanup procedure](../skills/scratch/SKILL.md#clean-up-safely) and the
 [retention and migration contract](../skills/scratch/references/layout.md).
 
 Its [layout and manifest contract](../skills/scratch/references/layout.md)

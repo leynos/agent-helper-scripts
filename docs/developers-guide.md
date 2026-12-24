@@ -80,7 +80,9 @@ to survive a command or session belongs in the system temporary directory.
 
 The [scratch layout contract](../skills/scratch/references/layout.md) is
 authoritative for category placement, `scratch.toml` metadata, provenance,
-retention and cleanup decisions.
+retention and cleanup decisions. `git scratch`, from git-donkey, writes that
+manifest; a change to its format or commands must be reflected in the contract
+and the skill.
 
 The `pr-babysitting` review workflow uses the same sidecar for its delivery
 ledger and retained evidence: `active/pr-<number>-review/` holds coordination
