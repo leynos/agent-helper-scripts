@@ -2,8 +2,9 @@
 
 These run the discovery, verification, and recheck scripts under
 `agents/scripts` against an argument-validating `gh` double. See
-`tests/scrutineer_actions_support.py` for the harness and for why the double
-refuses anything addressed at the wrong repository, run, attempt, or commit.
+`tests/scrutineer_harness.py` for the harness and
+`tests/scrutineer_gh_double.py` for why the double refuses anything addressed
+at the wrong repository, run, attempt, or commit.
 
 The negative controls at the end of this module are load-bearing. They point the
 double at a different assignment than the procedures are driven with, and assert

@@ -234,9 +234,9 @@ fetch_rate_limit_state() {
 }
 
 record_rate_limit() {
-  # The only writer of status-check rate-limit state. PROBE is the quota as
-  # "remaining reset", empty when there is none, or `recovery-due` when there
-  # was no time to ask.
+  # Record the rate limit a read met. The header names the other writers of
+  # this state. PROBE is the quota as "remaining reset", empty when there is
+  # none, or `recovery-due` when there was no time to ask.
   # Usage: record_rate_limit STDERR-FILE RESOURCE NOW PROBE
   rate_stderr=$1
   rate_resource=$2

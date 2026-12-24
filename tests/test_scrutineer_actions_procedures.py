@@ -1,9 +1,10 @@
 """Contract tests for Scrutineer's Actions evidence-capture procedures.
 
 These run the watch, snapshot, and failure-log scripts under `agents/scripts`
-against an argument-validating `gh` double. See
-`tests/scrutineer_actions_support.py` for the harness, the network-isolation
-guards, and why the double refuses calls addressed at the wrong run or attempt.
+against an argument-validating `gh` double. See `tests/scrutineer_harness.py`
+for the harness and the network-isolation guards, and
+`tests/scrutineer_gh_double.py` for why the double refuses calls addressed at
+the wrong run or attempt.
 
 `tests/test_scrutineer_actions_discovery.py` covers the resolution and
 verification procedures that select a candidate before any of this runs.
