@@ -1420,6 +1420,9 @@ module must be added to `HELPER_TOOLS_SPARSE_PATHS` in `bootstrap-common`;
 `tests/test_agent_install.py` fails otherwise.
 `tests/test_agent_install_properties.py` checks the slug, quoting, config-edit
 and source-containment invariants over generated inputs.
+`tests/test_install_context_pack.py` runs the shell entry point against
+recording stubs, to check which release it fetches, how it is verified and when
+the binary is replaced.
 
 `make parity-check`, part of `make ci`, compares the installer with the
 playbook. Run `make df12-ansible` once to fetch the commit in
