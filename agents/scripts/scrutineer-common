@@ -333,14 +333,20 @@ rate_limit_policy() {
     policy_reset_at=${policy_api_state##* }
     if [ "$policy_remaining" -eq 0 ] 2>/dev/null \
       && [ "$policy_reset_at" -gt 0 ]; then
-      policy_backoff=$policy_reset_at
+      # The quota never brings forward a bound the headers already named.
+      if [ "$policy_reset_at" -gt "$policy_backoff" ]; then
+        policy_backoff=$policy_reset_at
+      fi
       policy_had_reset=1
       policy_floor=$(( policy_now + 60 ))
       if [ "$policy_floor" -gt "$policy_backoff" ]; then
         policy_backoff=$policy_floor
       fi
     elif [ "$policy_remaining" -gt 0 ] 2>/dev/null; then
-      policy_backoff=$(( policy_now + 60 ))
+      policy_floor=$(( policy_now + 60 ))
+      if [ "$policy_floor" -gt "$policy_backoff" ]; then
+        policy_backoff=$policy_floor
+      fi
     fi
   fi
   if [ -z "$policy_retry" ] && [ "$policy_had_reset" -eq 1 ]; then
@@ -393,7 +399,10 @@ record_rate_limit() {
     "$status_state_dir/status-check.backoff" 2>/dev/null || echo 0)
   rate_api_state=""
   rate_deadline=${3:-${active_deadline:-0}}
+  # Probe only when neither header bounds the wait; a reset that has already
+  # passed bounds nothing.
   if [ -z "$parsed_retry_after" ] \
+    && [ "${parsed_reset_at:-0}" -le "$now" ] \
     && [ "$existing_backoff" -le "$now" ]; then
     probe_rate_limit "$rate_resource" "$rate_deadline" "$now"
     rate_api_state=$probe_state
