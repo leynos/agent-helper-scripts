@@ -52,10 +52,8 @@ subagent.
   are, at any depth, so its front matter differs from the playbook's for those
   shapes only.
 - Like the playbook role, it refuses a script source that resolves outside its
-  checkout, and a script path that a write would redirect. It reserves the
-  names of the executables the role owns. The parity gate compares the files in
-  `~/.local/bin`, their modes and the retired ones, and checks the reserved
-  names against the role's own lists.
+  checkout, and a script path that a write would redirect. The pinned role
+  predates the scripts step, so the parity gate does not compare the two yet.
 - The installer is stricter than the playbook in five ways: it rejects a value
   of the wrong type that Ansible would coerce, it validates the whole manifest
   before writing anything, it refuses a Factory Droid file that is a symlink,
@@ -66,3 +64,12 @@ subagent.
 - It refuses a Codex `config.toml` that is not valid TOML. Earlier releases
   could produce one, by appending a second `[features]` table; the installer
   removes that block before parsing, but only if the block is unedited.
+
+## Addendum (2026-12-24): the role's scripts are now compared
+
+The parity pin moved to `d8a8db7476570274443dd2b8f3ea8a6c76242d5f`, whose role
+installs declared scripts. The statement above that the pinned role predates
+the scripts step, so that the parity gate does not compare the two, no longer
+applies. The installer now reserves the names of the executables the role owns.
+The parity gate compares the files in `~/.local/bin`, their modes and the
+retired ones, and checks the reserved names against the role's own lists.
