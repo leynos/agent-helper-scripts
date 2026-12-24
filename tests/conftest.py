@@ -21,9 +21,8 @@ in ``tests/test_tested_example_contract.py``.
 
 It loads the suite's Hypothesis profile, which sets no per-example deadline, so
 a property test fails on what it checks and not on a busy machine. The module
-also re-exports the
-fixtures that more than one test module requests from a sibling
-``*_test_support`` module.
+also re-exports the fixtures that more than one test module requests from a
+sibling ``*_test_support`` module.
 """
 
 from collections.abc import Iterator

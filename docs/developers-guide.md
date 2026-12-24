@@ -521,12 +521,6 @@ clone_or_update_repo \
 The Makefile provides the standard validation entrypoints used locally and in
 CI:
 
-### Hypothesis deadlines
-
-`tests/conftest.py` loads one Hypothesis profile with `deadline=None`, so no
-property test fails because the machine is busy. A test that means to bound
-time must measure it explicitly.
-
 ### Gate recipes
 
 Each shared gate is one command that lists the files it examines, so no recipe
@@ -932,6 +926,12 @@ recorded drift form now carries one canonical replacement for every consumer.
     `uv run python -m pytest`.
   - Use this when iterating on `rust-entrypoint`, `rust-entrypoint-system`, or
     `rust-entrypoint-home`.
+
+### Hypothesis deadlines
+
+`tests/conftest.py` loads one Hypothesis profile with `deadline=None`, so no
+property test fails because the machine is busy. A test that means to bound
+time must measure it explicitly.
 
 ## ExecPlan implementation and PR delivery
 
