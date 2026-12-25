@@ -3,7 +3,8 @@
 The commands come from ``SKILL.md`` and the handwritten manifest from
 ``references/layout.md``. They run in a temporary home, from a linked worktree
 under a path with a space. The tests skip only when ``git scratch`` is not
-installed; ``REQUIRE_GIT_SCRATCH=1``, which CI sets, turns that into a failure.
+installed, or where process inspection held a step; ``REQUIRE_GIT_SCRATCH=1``,
+which CI sets, turns either into a failure.
 
 ``update --to``, ``migrate`` and ``clean`` depend on which processes this
 machine lets the command inspect, so each may also refuse for that reason and
@@ -152,42 +153,20 @@ class Checkout:
         assert result.returncode == 0, f"{command} must succeed\n{result.stderr}"
         return json.loads(result.stdout)
 
-    def succeed_unless_uninspected(self, command: str) -> bool:
-        """Accept success, or the refusal for uninspectable processes alone.
-
-        Parameters
-        ----------
-        command : str
-            A shell command that may use ``$root``.
-
-        Returns
-        -------
-        bool
-            ``True`` if the command succeeded, ``False`` if it was refused.
-
-        Raises
-        ------
-        AssertionError
-            If the command fails in any other way.
-        """
-        result = self.run(command)
-        if result.returncode == 0:
-            return True
-        _inspection_reasons(command, result)
-        return False
-
-    def renew(self, command: str) -> bool:
+    def renew(self, command: str, reviewed: set[int]) -> list[str]:
         """Run a manifest-only update, which a current command cannot refuse.
 
         Parameters
         ----------
         command : str
             An ``update`` command without ``--to``.
+        reviewed : set of int
+            Processes passed as reviewed, which an older command may need.
 
         Returns
         -------
-        bool
-            Whether the manifest was replaced.
+        list of str
+            What held an older command; empty when the manifest was replaced.
 
         Raises
         ------
@@ -197,8 +176,8 @@ class Checkout:
         """
         if self.current:
             self.succeed(command)
-            return True
-        return self.succeed_unless_uninspected(command)
+            return []
+        return _exercise(self, command, reviewed)
 
 
 @pytest.fixture
@@ -375,7 +354,7 @@ def _retry_reviewed(
 
 def _run_reviewed(
     checkout: Checkout, command: str, reviewed: set[int]
-) -> subprocess.CompletedProcess[str]:
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run a reviewed command here; a required run must not stay blocked."""
     result, held = _retry_reviewed(
         checkout.run, _read_process, os.getuid(), command, reviewed
@@ -384,7 +363,22 @@ def _run_reviewed(
         pytest.fail(
             f"REQUIRE_GIT_SCRATCH is set but {command} is blocked:\n" + "\n".join(held)
         )
-    return result
+    return result, held
+
+
+def _exercise(checkout: Checkout, command: str, reviewed: set[int]) -> list[str]:
+    """Run a step that must succeed unless a process holds it, and say which."""
+    result, held = _run_reviewed(checkout, command, reviewed)
+    if not held:
+        assert result.returncode == 0, f"{command} must succeed\n{result.stderr}"
+    return held
+
+
+def _skip_if_held(held: list[str]) -> None:
+    """Report a test that could not exercise a step as skipped, not passed."""
+    if held:
+        reasons = "; ".join(dict.fromkeys(held))
+        pytest.skip(f"process inspection held a step: {reasons}")
 
 
 def _refusal_for(pid: int, command: str) -> subprocess.CompletedProcess[str]:
@@ -470,19 +464,20 @@ def test_every_documented_command_runs_from_a_linked_worktree(
 
     promotion = _promotion()
     reviewed: set[int] = set()
+    unexercised: list[str] = []
     promoted = False
     for command in (line for line in shell_commands() if line.startswith("git ")):
         if command == promotion:
-            result = _run_reviewed(checkout, command, reviewed)
-            promoted = result.returncode == 0
+            held = _exercise(checkout, command, reviewed)
+            unexercised += held
+            promoted = not held
         elif command.startswith("git scratch update "):
-            checkout.renew(command)
+            unexercised += checkout.renew(command, reviewed)
         elif command.startswith("git scratch audit "):
             _read_only(checkout.sidecar, lambda: checkout.succeed(command))
         else:
             checkout.succeed(command)
 
-    assert promoted or not checkout.required, "a required promotion must succeed"
     category, retention = (
         ("evidence", "evidence") if promoted else ("experiments", "experiment")
     )
@@ -507,8 +502,9 @@ def test_every_documented_command_runs_from_a_linked_worktree(
         SOURCE=str(source),
         TEXT="Keep old notes",
     )
-    migrated = _run_reviewed(checkout, migration, reviewed).returncode == 0
-    assert migrated or not checkout.required, "a required migration must succeed"
+    held = _exercise(checkout, migration, reviewed)
+    unexercised += held
+    migrated = not held
     assert source.exists() is not migrated, "only a successful migrate moves SOURCE"
     if migrated:
         task = checkout.sidecar / "experiments" / "old-notes"
@@ -525,6 +521,7 @@ def test_every_documented_command_runs_from_a_linked_worktree(
     clean = _documented("clean", CATEGORY="cache", TASK="issue-42-deps")
     preview = _read_only(checkout.sidecar, lambda: checkout.succeed(clean))
     _assert_only_unexpired_or_uninspected(preview)
+    _skip_if_held(unexercised)
 
 
 def test_a_handwritten_manifest_is_audited_renewed_and_previewed(
@@ -546,12 +543,12 @@ def test_a_handwritten_manifest_is_audited_renewed_and_previewed(
         ("recovery", "unexpired")
     ], "audit must list the one handwritten recovery task as unexpired"
 
-    renewed = checkout.renew(
-        'git scratch update recovery pr-123-rebase --root "$root" --hours 72'
+    held = checkout.renew(
+        'git scratch update recovery pr-123-rebase --root "$root" --hours 72', set()
     )
     after = tomllib.loads((task / "scratch.toml").read_text(encoding="utf-8"))
     moved = after.pop("expires_at") != before.pop("expires_at")
-    assert moved is renewed, "the expiry must change exactly when update succeeds"
+    assert moved is not held, "the expiry must change exactly when update succeeds"
     assert after == before, "renewal must leave the other fields alone"
 
     clean = _documented("clean", CATEGORY="recovery", TASK="pr-123-rebase")
@@ -561,11 +558,11 @@ def test_a_handwritten_manifest_is_audited_renewed_and_previewed(
 
 def _previewed_expired_task(
     checkout: Checkout,
-) -> tuple[Path, str, str | None, set[int]]:
+) -> tuple[Path, str, str | None, set[int], list[str]]:
     """Write an expired experiment by hand and preview its removal.
 
-    Returns the task, the documented command, the token issued and the processes
-    passed as reviewed.
+    Returns the task, the documented command, the token issued, the processes
+    passed as reviewed and what still held the preview.
     """
     manifest_text = (
         manifest_example_text()
@@ -576,7 +573,7 @@ def _previewed_expired_task(
     clean = _documented("clean", CATEGORY="experiments", TASK="old-probe")
 
     reviewed: set[int] = set()
-    result = _read_only(
+    result, held = _read_only(
         checkout.sidecar, lambda: _run_reviewed(checkout, clean, reviewed)
     )
     preview = json.loads(result.stdout)
@@ -584,7 +581,8 @@ def _previewed_expired_task(
     assert (token is None) is bool(preview["blockers"]), (
         "a token must be issued exactly when nothing blocks"
     )
-    return task, clean, token, reviewed
+    assert token is not None or held, "only a held preview may lack a token"
+    return task, clean, token, reviewed, held
 
 
 def test_an_expired_handwritten_task_is_removed_only_with_its_token(
@@ -593,21 +591,22 @@ def test_an_expired_handwritten_task_is_removed_only_with_its_token(
     """A wrong or absent token keeps the task; the preview's token removes it.
 
     The user's systemd processes cannot be inspected, so they are passed as
-    reviewed, to the preview and to every confirmation, as the skill says. A
-    host where something else blocks issues no token. That is accepted unless
-    ``REQUIRE_GIT_SCRATCH`` is set, as in CI, where removal must happen.
+    reviewed, to the preview and to every confirmation, as the skill says. Where
+    something else holds a step the test is skipped, after every step that can
+    run; with ``REQUIRE_GIT_SCRATCH``, as in CI, it fails instead.
     """
-    task, clean, token, reviewed = _previewed_expired_task(checkout)
+    task, clean, token, reviewed, unexercised = _previewed_expired_task(checkout)
     manifest = (task / "scratch.toml").read_text(encoding="utf-8")
 
     for wrong in ("0" * 64, ""):
         confirm = f"{clean} --confirm {shlex.quote(wrong)}"
-        result = _run_reviewed(checkout, confirm, set(reviewed))
+        result, held = _run_reviewed(checkout, confirm, set(reviewed))
+        unexercised += held
         assert result.returncode == 1, f"the token {wrong!r} must be refused"
         assert task.is_dir(), f"the token {wrong!r} must not remove the task"
-        error = json.loads(result.stderr)["error"]
-        if token is not None:
-            assert error == UNCONFIRMED or not checkout.required, (
+        if not held:
+            error = json.loads(result.stderr)["error"]
+            assert error == UNCONFIRMED, (
                 f"the token {wrong!r} must be the only reason for the refusal: {error}"
             )
     bare = checkout.run(f"{clean}{_flags(reviewed)} --confirm")
@@ -619,22 +618,22 @@ def test_an_expired_handwritten_task_is_removed_only_with_its_token(
         "refused removals must leave the task as it was"
     )
 
-    if token is None:
-        return
-    confirm = f"{clean} --confirm {shlex.quote(token)}"
-    result = _run_reviewed(checkout, confirm, set(reviewed))
-    if result.returncode != 0:
-        assert not checkout.required, f"the token must remove the task: {result.stderr}"
-        assert task.is_dir(), "a refused confirmation must keep the task"
-        return
-    assert not task.exists(), "the preview's token must remove the task"
+    if token is not None:
+        confirm = f"{clean} --confirm {shlex.quote(token)}"
+        held = _exercise(checkout, confirm, set(reviewed))
+        unexercised += held
+        if held:
+            assert task.is_dir(), "a refused confirmation must keep the task"
+        else:
+            assert not task.exists(), "the preview's token must remove the task"
+    _skip_if_held(unexercised)
 
 
 def test_no_other_token_removes_the_task(checkout: Checkout) -> None:
     """Arbitrary text and near misses of the issued token are all refused."""
-    task, clean, token, reviewed = _previewed_expired_task(checkout)
+    task, clean, token, reviewed, unexercised = _previewed_expired_task(checkout)
     if token is None:
-        pytest.skip("this host's processes block the preview, so no token exists")
+        _skip_if_held(unexercised)
     manifest = (task / "scratch.toml").read_bytes()
     changed = ("0" if token[0] != "0" else "1") + token[1:]
     near_misses = [token[:-1], changed, token.upper(), f" {token}", f"{token} "]
@@ -650,7 +649,8 @@ def test_no_other_token_removes_the_task(checkout: Checkout) -> None:
         """Require one token to be refused and to change nothing."""
         # The ``=`` form keeps a value that starts with ``-`` a value.
         command = f"{clean} --confirm={shlex.quote(wrong)}"
-        result = _run_reviewed(checkout, command, set(reviewed))
+        result, held = _run_reviewed(checkout, command, set(reviewed))
+        unexercised.extend(held)
         assert result.returncode == 1, f"the token {wrong!r} must be refused"
         assert task.is_dir(), f"the token {wrong!r} must not remove the task"
         assert (task / "scratch.toml").read_bytes() == manifest, (
@@ -661,3 +661,4 @@ def test_no_other_token_removes_the_task(checkout: Checkout) -> None:
         assert near_miss != token, "a near miss must differ from the issued token"
         refused = example(wrong=near_miss)(refused)
     refused()
+    _skip_if_held(unexercised)

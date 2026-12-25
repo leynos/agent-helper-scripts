@@ -594,3 +594,15 @@ def test_hosts_without_the_command_have_a_manual_fallback() -> None:
     assert "follow the same review and authorization rules" in layout, (
         "the fallback must keep the authorization rules"
     )
+    fallback = _paragraph("The command is current when")
+    assert "with `expires_at` 48 hours ahead" in fallback, (
+        "a hand-made task must expire after 48 hours"
+    )
+    assert "Edit the manifest by hand to renew it." in fallback, (
+        "the fallback must say how to renew a hand-made task"
+    )
+    held = (
+        "or one while a same-user process cannot be inspected and has no "
+        "`--reviewed-pid`."
+    )
+    assert held in fallback, "an older update's refusal must be described"
