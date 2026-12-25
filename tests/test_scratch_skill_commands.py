@@ -505,7 +505,7 @@ def test_every_documented_command_runs_from_a_linked_worktree(
     held = _exercise(checkout, migration, reviewed)
     unexercised += held
     migrated = not held
-    assert source.exists() is not migrated, "only a successful migrate moves SOURCE"
+    assert source.exists() != migrated, "only a successful migrate moves SOURCE"
     if migrated:
         task = checkout.sidecar / "experiments" / "old-notes"
         kept = task / source.name / "note.txt"
@@ -548,12 +548,13 @@ def test_a_handwritten_manifest_is_audited_renewed_and_previewed(
     )
     after = tomllib.loads((task / "scratch.toml").read_text(encoding="utf-8"))
     moved = after.pop("expires_at") != before.pop("expires_at")
-    assert moved is not held, "the expiry must change exactly when update succeeds"
+    assert moved is (not held), "the expiry must change exactly when update succeeds"
     assert after == before, "renewal must leave the other fields alone"
 
     clean = _documented("clean", CATEGORY="recovery", TASK="pr-123-rebase")
     preview = _read_only(checkout.sidecar, lambda: checkout.succeed(clean))
     _assert_only_unexpired_or_uninspected(preview)
+    _skip_if_held(held)
 
 
 def _previewed_expired_task(
