@@ -65,7 +65,7 @@ jobs:
       # `make check-fmt` runs `mdtablefix --check --git`; 0.6.1 is the first
       # release with `--check` and `--git`.
       - name: Install mdtablefix
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           version: "0.6.1"
 
