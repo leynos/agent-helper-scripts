@@ -2149,7 +2149,7 @@ configuration points.
 
 ## Compiler progress with notdeadyet
 
-Use `notdeadyet rustc ...` for standalone invocations. As proposed in
+Use `notdeadyet rustc ...` for standalone invocations. As jointly ratified in
 [Buildlimits #139](https://github.com/leynos/buildlimits/issues/139), each
 active pulse on standard error keeps the `[rustc-heartbeat]` prefix, crate
 label and UTC timestamp. It adds whole elapsed seconds from a monotonic clock.
@@ -2169,3 +2169,22 @@ Standalone cache discovery and the `RUSTC_HEARTBEAT_VERBOSE` and
 wrapper owns progress and cache selection, omit notdeadyet or set
 `RUSTC_HEARTBEAT_OWNER=external` to pass through the original command and input
 directly without starting a ticker or inserting sccache.
+
+The standalone wrapper passes the original arguments and standard input to the
+compiler. Signals sent to the wrapper reach that compiler with their original
+meaning. An ignored signal lets the compiler finish normally. Active reporting
+stops after cancellation. A stalled diagnostic reader cannot hold compiler
+startup or keep the wrapper open indefinitely. Optional cache statistics have a
+0.2-second command budget and at most a 0.3-second reporting wait after
+compiler completion. Their output may be dropped. Elapsed time starts
+immediately before compiler launch.
+
+To compare standalone progress with an installed Buildlimits checkout, select
+its virtual environment explicitly. This test imports its actual heartbeat
+implementation and compares the shared active example, elapsed progression,
+minimum interval and invalid-setting fallback. It adds no package dependency.
+
+```bash
+BUILDLIMITS_CONTRACT_PYTHON=/path/to/buildlimits/.venv/bin/python \
+  uv run --group dev python -m pytest -q tests/test_notdeadyet_buildlimits_contract.py
+```

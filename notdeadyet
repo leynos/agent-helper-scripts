@@ -2,8 +2,8 @@
 
 # Wrap rustc with heartbeat logging while preserving the compiler invocation.
 # The script can optionally insert sccache in front of the real compiler when
-# sccache-related environment variables are present, and it cleans up temporary
-# stdin files and background heartbeat processes on exit.
+# sccache-related environment variables are present. Reporting runs on daemon
+# threads so losing or stalling its observer cannot hold the compiler open.
 
 set -euo pipefail
 
@@ -20,10 +20,6 @@ show_sccache_stats="${RUSTC_HEARTBEAT_SCCACHE_STATS:-0}"
 verbose="${RUSTC_HEARTBEAT_VERBOSE:-0}"
 
 crate_name="unknown"
-stdin_arg_index=""
-stdin_file=""
-ticker=""
-status=0
 
 compiler_cmd=()
 compiler_chain_message=""
@@ -53,39 +49,6 @@ compiler_basename() {
 }
 
 # Purpose:
-#   Interpret common truthy strings.
-# Parameters:
-#   $1 - Value to inspect.
-# Returns:
-#   0 for truthy values; non-zero otherwise.
-# Side effects:
-#   None.
-is_truthy() {
-  case "$1" in
-    1|true|TRUE|yes|YES|on|ON)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-# Purpose:
-#   Emit verbose diagnostics when verbose mode is enabled.
-# Parameters:
-#   $1 - Message to write.
-# Returns:
-#   0 after checking the verbosity flag.
-# Side effects:
-#   Writes to stderr when RUSTC_HEARTBEAT_VERBOSE is truthy.
-log_verbose() {
-  if is_truthy "$verbose"; then
-    echo "$1" >&2 || true
-  fi
-}
-
-# Purpose:
 #   Build the compiler command, optionally prefixed with sccache.
 # Parameters:
 #   None; reads global compiler and sccache state.
@@ -101,133 +64,126 @@ build_compiler_cmd() {
       return 0
     fi
 
-    log_verbose "[rustc-heartbeat] SCCACHE_BUCKET, SCCACHE_WEBDAV_ENDPOINT or SCCACHE_DIR is set, but sccache is not on PATH; proceeding without sccache"
+    compiler_chain_message="[rustc-heartbeat] sccache is unavailable; proceeding without it. "
   fi
 
   compiler_cmd=("$real_compiler")
-  compiler_chain_message="[rustc-heartbeat] Compiler chain: ${compiler_cmd[*]}"
+  compiler_chain_message+="[rustc-heartbeat] Compiler chain: ${compiler_cmd[*]}"
 }
-
-# Purpose:
-#   Determine whether the active compiler command is sccache.
-# Parameters:
-#   None.
-# Returns:
-#   0 when compiler_cmd starts with sccache; non-zero otherwise.
-# Side effects:
-#   Reads compiler_cmd.
-is_sccache_wrapper() {
-  [[ "${#compiler_cmd[@]}" -gt 0 ]] && [[ "$(compiler_basename "${compiler_cmd[0]}")" == "sccache" ]]
-}
-
-# Purpose:
-#   Print sccache statistics when enabled and sccache is active.
-# Parameters:
-#   None.
-# Returns:
-#   0 even if sccache statistics fail.
-# Side effects:
-#   May run sccache --show-stats and write to stderr.
-print_sccache_stats() {
-  if is_truthy "$show_sccache_stats" && is_sccache_wrapper; then
-    {
-      echo "[rustc-heartbeat] sccache stats:"
-      "${compiler_cmd[0]}" --show-stats
-    } >&2 || true
-  fi
-}
-
-# Purpose:
-#   Stop the heartbeat process and remove temporary stdin files.
-# Parameters:
-#   None.
-# Returns:
-#   0 after cleanup attempts.
-# Side effects:
-#   May kill and wait for the ticker process and remove a temporary file.
-# shellcheck disable=SC2329
-cleanup() {
-  trap '' INT TERM
-  if [[ -n "$compiler_pid" ]]; then
-    kill -TERM "$compiler_pid" 2>/dev/null || true
-    wait "$compiler_pid" 2>/dev/null || true
-  fi
-  if [[ -n "$ticker" ]]; then
-    kill "$ticker" 2>/dev/null || true
-    wait "$ticker" 2>/dev/null || true
-  fi
-  if [[ -n "$stdin_file" && -f "$stdin_file" ]]; then
-    rm -f "$stdin_file"
-  fi
-}
-
-# An explicit wait lets cancellation reach the compiler before removing input.
-compiler_pid=""
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 build_compiler_cmd
 
-log_verbose "$compiler_chain_message"
-
-# Try to extract a crate name for nicer logs.
+# Extract metadata without consuming or rewriting the compiler input.
 for ((i=1; i<=$#; i++)); do
   if [[ "${!i}" == "--crate-name" ]]; then
     j=$((i + 1))
     crate_name="${!j:-unknown}"
   fi
-
-  if [[ "${!i}" == "-" ]]; then
-    stdin_arg_index="$i"
-  fi
 done
 
-if [[ -n "$stdin_arg_index" ]] && [[ ! -t 0 ]]; then
-  stdin_file="$(mktemp)"
-  cat >"$stdin_file"
-fi
-
-python3 - "$interval" "$crate_name" <<'PY' &
+# Python owns child waiting and signal forwarding. The original stdin remains
+# inherited, while blocked diagnostics live only on daemon threads. Capture
+# invocation time before spawning either the compiler or its observer.
+exec python3 -c '
+import functools
 import math
+import os
+import signal
+import subprocess
 import sys
+import threading
 import time
 
-try:
-    interval = float(sys.argv[1])
-except ValueError:
-    interval = 45
-if not math.isfinite(interval) or interval <= 0:
-    interval = 45
-interval = min(86400, max(0.1, interval))
-crate_name = "".join(c if c.isprintable() else "?" for c in sys.argv[2][:128])
-started = time.monotonic()
-
-while True:
-    time.sleep(interval)
-    elapsed = int(time.monotonic() - started)
-    timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+def interval_seconds(interval):
     try:
-        print(
-            f"[rustc-heartbeat] crate={crate_name} still compiling at {timestamp} elapsed={elapsed}s",
-            file=sys.stderr,
-            flush=True,
-        )
+        interval = float(interval)
+    except ValueError:
+        interval = 45
+    if not math.isfinite(interval) or interval <= 0:
+        interval = 45
+    return min(86400, max(0.1, interval))
+
+
+def write(line):
+    try:
+        os.write(2, (line + "\n").encode())
     except OSError:
-        break
-PY
-ticker=$!
+        pass
 
-args=("$@")
-if [[ -n "$stdin_file" ]]; then
-  args[stdin_arg_index - 1]="$stdin_file"
-fi
-"${compiler_cmd[@]}" "${args[@]}" <&0 &
-compiler_pid=$!
-wait "$compiler_pid" || status=$?
-compiler_pid=""
 
-trap - EXIT
-cleanup
-print_sccache_stats
-exit "$status"
+def forward(child, stopping, signum, _frame):
+    stopping.set()
+    try:
+        child.send_signal(signum)
+    except ProcessLookupError:
+        pass
+
+
+def report(stopping, options):
+    if options["verbose"] in options["truthy"]:
+        write(options["message"])
+    while not stopping.wait(options["interval"]):
+        elapsed = int(time.monotonic() - options["started"])
+        timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        crate = options["crate"]
+        write(f"[rustc-heartbeat] crate={crate} still compiling at {timestamp} elapsed={elapsed}s")
+
+
+def show_stats(command):
+    try:
+        output = subprocess.run([command[0], "--show-stats"], capture_output=True, timeout=0.2)
+        write("[rustc-heartbeat] sccache stats:")
+        os.write(2, output.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def launch(command):
+    try:
+        return subprocess.Popen(command)
+    except FileNotFoundError:
+        os._exit(127)
+    except PermissionError:
+        os._exit(126)
+
+def mirror_exit(status):
+    if status < 0:
+        signum = -status
+        if signum not in {signal.SIGKILL, signal.SIGSTOP}:
+            signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+    os._exit(status)
+
+
+def main():
+    interval, crate, verbose, stats, message = sys.argv[1:6]
+    command = sys.argv[6:]
+    started = time.monotonic()
+    interval = interval_seconds(interval)
+    crate = "".join(c if c.isprintable() else "?" for c in crate[:128])
+    truthy = {"1", "true", "TRUE", "yes", "YES", "on", "ON"}
+    stopping = threading.Event()
+    child = launch(command)
+
+    # Preserve inherited ignored signals, as a direct invocation would.
+    for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+        if signal.getsignal(signum) != signal.SIG_IGN:
+            signal.signal(signum, functools.partial(forward, child, stopping))
+
+
+    options = dict(interval=interval, crate=crate, verbose=verbose,
+                   message=message, started=started, truthy=truthy)
+    threading.Thread(target=report, args=(stopping, options), daemon=True).start()
+    status = child.wait()
+    stopping.set()
+    # Statistics are diagnostic too. Bound the command separately and let a blocked
+    # observer drop its output when this process exits.
+    if stats in truthy and os.path.basename(command[0]) == "sccache":
+        reporter = threading.Thread(target=show_stats, args=(command,), daemon=True)
+        reporter.start()
+        reporter.join(0.3)
+    mirror_exit(status)
+
+
+main()
+' "$interval" "$crate_name" "$verbose" "$show_sccache_stats" "$compiler_chain_message" "${compiler_cmd[@]}" "$@"
