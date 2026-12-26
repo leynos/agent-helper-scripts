@@ -66,7 +66,8 @@ def _install_concurrent_command_stub(
             command_index = int(sys.argv[2])
 
 
-            def record(mark):
+            def record(mark: bytes) -> None:
+                \"\"\"Append one activity mark to the shared state file.\"\"\"
                 # A one-byte append is atomic and takes no lock, so bookkeeping
                 # cannot time out and replace the command's output or status.
                 descriptor = os.open(state_path, os.O_WRONLY | os.O_APPEND)
@@ -426,7 +427,17 @@ def test_concurrent_command_stub_reports_while_its_state_file_is_locked(
     monkeypatch: pytest.MonkeyPatch,
     exit_code: int,
 ) -> None:
-    """Bookkeeping contention must not replace a stub's output or exit status."""
+    """Bookkeeping contention must not replace a stub's output or exit status.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Directory for the stub and its state file.
+    monkeypatch : pytest.MonkeyPatch
+        Puts the stub on ``PATH`` and passes it its scenario.
+    exit_code : int
+        Status the stub is told to exit with, and must still exit with.
+    """
     state_path = _install_concurrent_command_stub(
         tmp_path, monkeypatch, exit_codes=[exit_code], delays_ms=[0]
     )
