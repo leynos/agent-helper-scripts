@@ -7,6 +7,11 @@
 
 set -euo pipefail
 
+# An outer owner controls both reporting and cache composition.
+if [[ "${RUSTC_HEARTBEAT_OWNER:-}" == external ]]; then
+  exec "$@"
+fi
+
 real_compiler="$1"
 shift
 
@@ -76,7 +81,7 @@ is_truthy() {
 #   Writes to stderr when RUSTC_HEARTBEAT_VERBOSE is truthy.
 log_verbose() {
   if is_truthy "$verbose"; then
-    echo "$1" >&2
+    echo "$1" >&2 || true
   fi
 }
 
@@ -142,6 +147,11 @@ print_sccache_stats() {
 #   May kill and wait for the ticker process and remove a temporary file.
 # shellcheck disable=SC2329
 cleanup() {
+  trap '' INT TERM
+  if [[ -n "$compiler_pid" ]]; then
+    kill -TERM "$compiler_pid" 2>/dev/null || true
+    wait "$compiler_pid" 2>/dev/null || true
+  fi
   if [[ -n "$ticker" ]]; then
     kill "$ticker" 2>/dev/null || true
     wait "$ticker" 2>/dev/null || true
@@ -151,7 +161,11 @@ cleanup() {
   fi
 }
 
-trap cleanup EXIT INT TERM
+# An explicit wait lets cancellation reach the compiler before removing input.
+compiler_pid=""
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 build_compiler_cmd
 
@@ -175,39 +189,45 @@ if [[ -n "$stdin_arg_index" ]] && [[ ! -t 0 ]]; then
 fi
 
 python3 - "$interval" "$crate_name" <<'PY' &
-import signal
+import math
 import sys
 import time
 
-
-def handle_signal(_signum, _frame):
-    raise SystemExit(0)
-
-
-signal.signal(signal.SIGTERM, handle_signal)
-signal.signal(signal.SIGINT, handle_signal)
-
-interval = float(sys.argv[1])
-crate_name = sys.argv[2]
+try:
+    interval = float(sys.argv[1])
+except ValueError:
+    interval = 45
+if not math.isfinite(interval) or interval <= 0:
+    interval = 45
+interval = min(86400, max(0.1, interval))
+crate_name = "".join(c if c.isprintable() else "?" for c in sys.argv[2][:128])
+started = time.monotonic()
 
 while True:
     time.sleep(interval)
+    elapsed = int(time.monotonic() - started)
     timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    print(
-        f"[rustc-heartbeat] crate={crate_name} still compiling at {timestamp}",
-        file=sys.stderr,
-        flush=True,
-    )
+    try:
+        print(
+            f"[rustc-heartbeat] crate={crate_name} still compiling at {timestamp} elapsed={elapsed}s",
+            file=sys.stderr,
+            flush=True,
+        )
+    except OSError:
+        break
 PY
 ticker=$!
 
+args=("$@")
 if [[ -n "$stdin_file" ]]; then
-  args=("$@")
   args[stdin_arg_index - 1]="$stdin_file"
-  "${compiler_cmd[@]}" "${args[@]}" || status=$?
-else
-  "${compiler_cmd[@]}" "$@" || status=$?
 fi
+"${compiler_cmd[@]}" "${args[@]}" <&0 &
+compiler_pid=$!
+wait "$compiler_pid" || status=$?
+compiler_pid=""
 
+trap - EXIT
+cleanup
 print_sccache_stats
 exit "$status"

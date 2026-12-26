@@ -2146,3 +2146,26 @@ helper is not part of the default `rust-entrypoint` helper list.
 Internal variables such as `SELECTED_TOOLS`, `PACKAGE_SCRIPTS`, and
 `HELPER_TOOLS_SPARSE_PATHS` are implementation details. They are not stable
 configuration points.
+
+## Compiler progress with notdeadyet
+
+Use `notdeadyet rustc ...` for standalone invocations. As proposed in
+[Buildlimits #139](https://github.com/leynos/buildlimits/issues/139), each
+active pulse on standard error keeps the `[rustc-heartbeat]` prefix, crate
+label and UTC timestamp. It adds whole elapsed seconds from a monotonic clock.
+A pulse means the invocation is outstanding. It cannot establish admission,
+queue position, cache outcome or resource ownership. Completion stops reporting
+silently and preserves the command status.
+
+Set `RUSTC_HEARTBEAT_SECS` to a positive finite number. The default and
+fallback are 45 seconds. The interval is clamped to 0.1 through 86,400 seconds.
+Standalone operation ignores Buildlimits interval settings. For example, with
+`RUSTC_HEARTBEAT_SECS=0.1` and crate `shared_probe`, expect an active pulse
+containing `still compiling` if the command lasts long enough. Missed pulses
+are never replayed.
+
+Standalone cache discovery and the `RUSTC_HEARTBEAT_VERBOSE` and
+`RUSTC_HEARTBEAT_SCCACHE_STATS` diagnostics remain available. When another
+wrapper owns progress and cache selection, omit notdeadyet or set
+`RUSTC_HEARTBEAT_OWNER=external` to pass through the original command and input
+directly without starting a ticker or inserting sccache.
