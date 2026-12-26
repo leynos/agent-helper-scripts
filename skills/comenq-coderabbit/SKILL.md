@@ -119,16 +119,21 @@ When the session runs under Lody, prefer a Lody automation wait to a long
 `comenq await`, because a queued request can sit for longer than one turn.
 Register the comenq template in
 [waiting through Lody automation](../pr-babysitting/references/lody-automation-waits.md#a-queued-comenq-request-has-left-the-queue),
-then end the turn. Run `comenq isdone --help` first: when it succeeds, use
-`comenq isdone QUEUE_ID` in the predicate: it exits `0` once the request has
-left the queue and prints how it ended, `1` while it is queued, and `2` when it
-cannot tell. When it fails, register the `comenq list` template instead, which
-matches the identifier exactly; the predicate does not fall back by itself.
-Lody runs the predicate without `XDG_RUNTIME_DIR`, so pass the daemon socket
-with `--socket`. On the wake, confirm the outcome, then wait for the review
-itself with the formal-review template. The predicate runs on the Lody host and
-reaches only a local daemon: when the queue is on another host, keep the
-foreground `comenq await` over the SSH route below.
+then end the turn. The predicate is `comenq isdone QUEUE_ID`: exit `0` means
+the request was posted or removed (read standard output, because a removed
+request was not necessarily posted), `1` that it is still queued, and `2` that
+it could not tell, which is neither done nor not done. Done means the comment
+was posted, not that CodeRabbit has reviewed. `isdone` needs a `comenq` and
+`comenqd` that have it, and older ones exit `2` with a message. Run
+`comenq isdone QUEUE_ID` once before registering: on
+`unrecognized subcommand 'isdone'` or `comenqd is too old for isdone`, register
+the `comenq list` template instead, which matches the identifier exactly; the
+predicate does not fall back by itself. Lody runs the predicate without
+`XDG_RUNTIME_DIR`, so pass the daemon socket with `--socket`. On the wake,
+confirm the outcome, then wait for the review itself with the formal-review
+template. The predicate runs on the Lody host and reaches only a local daemon:
+when the queue is on another host, keep the foreground `comenq await` over the
+SSH route below.
 
 For remote invocation, preserve the comment body as one remote argument. Use
 the configured host in place of the placeholder:

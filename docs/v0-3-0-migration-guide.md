@@ -352,11 +352,19 @@ restart, and resumes the session as a new turn when the predicate holds. The
 templates for the four waits that can outlast a turn live in
 [waiting through Lody automation](../skills/pr-babysitting/references/lody-automation-waits.md):
 a queued `comenq` request leaving the queue (`comenq isdone`, with a
-`comenq list` fallback for older releases), every CI check in the complete
+`comenq list` fallback for an older `comenq` or `comenqd`, which exit `2` with
+a message when asked for `isdone`), every CI check in the complete
 `statusCheckRollup` becoming terminal with every expected check present,
 CodeRabbit's formal review reaching a terminal status, and a reply to a posted
 assessment question. A wait counts as monitoring only once registration has
 returned a wait ID.
+
+The `comenq` predicate treats exit `0` from `isdone` as posted or removed and
+reads standard output to tell which, `1` as still queued, and `2` as unknown,
+neither done nor not done. A posted comment is not a CodeRabbit review. To use
+`isdone`, install a `comenq` and `comenqd` that have it, as comenq's
+[v0.4.0 to v0.5.0 migration guide](https://github.com/leynos/comenq/blob/main/docs/migration-0.5.0.md)
+describes, and restart the daemon.
 
 The preference applies only when `LODY_SESSION_ID` is set or the
 `lody_automation` tool is available. Without either, every procedure keeps its
@@ -395,7 +403,8 @@ checks are in the
 Inventory the projects directory and classify registered worktrees separately
 from standalone repositories, directories, symlinks and files. Move related
 scratch artefacts into a task directory under the matching category in
-`<repository>.scratch`, add `scratch.toml`, and verify paths recorded in
+`<repository>.scratch` with `git scratch migrate` (or by hand, with a
+`scratch.toml`, where the command is missing), and verify paths recorded in
 patches, receipts and scripts. Keep registered worktrees under
 `<repository>.worktrees`. Migration is not mandatory immediately when the
 existing flat layout remains usable; migrate before cleanup or when adopting

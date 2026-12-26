@@ -91,6 +91,10 @@ jobs:
       - name: Fetch the pinned df12-ansible commit
         run: make df12-ansible
 
+      # The scratch skill's tests run its documented `git scratch` commands.
+      - name: Install the pinned git-donkey
+        run: uv tool install --python 3.13 "git+https://github.com/leynos/git-donkey@a4a62e676f3b77212401a2bc93436d9afed3e946"
+
       # Record the resolved toolchain so a failure can be attributed to the
       # version the gate actually used.
       - name: Record Rust toolchain
@@ -107,6 +111,7 @@ jobs:
         run: make ci CI_SKIP_MARKDOWNLINT=1
         env:
           RUSTFLAGS: ""
+          REQUIRE_GIT_SCRATCH: "1"
 
       # The scripting standards declare `cyclopts>=4.3,<5`; `make ci`
       # exercises the resolved dev version. Run the declared floor separately
