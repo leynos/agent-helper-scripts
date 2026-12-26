@@ -20,9 +20,9 @@ The log state lives in ``ExampleExecutionLog`` in
 in ``tests/test_tested_example_contract.py``.
 
 It loads the suite's Hypothesis profile, which sets no per-example deadline, so
-a property test fails on what it checks and not on a busy machine. The module
-also re-exports the fixtures that more than one test module requests from a
-sibling ``*_test_support`` module.
+no property test fails because one example took too long. The ``too_slow`` health
+check stays on. The module also re-exports the fixtures that more than one test
+module requests from a sibling ``*_test_support`` module.
 """
 
 from collections.abc import Iterator
