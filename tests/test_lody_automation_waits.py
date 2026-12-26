@@ -51,16 +51,43 @@ pytestmark = pytest.mark.skipif(
 SOCKET = "/run/user/1000/comenq/comenq.sock"
 
 
-def test_isdone_exit_zero_resumes_with_the_outcome() -> None:
-    """Exit 0 means the request left the queue; the outcome is reported."""
-    out = run(render(ISDONE), {"isdone": reply(0, "posted\n")})
+@pytest.mark.parametrize(
+    "line",
+    ["posted", "posted https://github.com/example-owner/example/pull/7#c1"],
+)
+def test_isdone_posted_resumes_to_observe_the_review(line: str) -> None:
+    """A posted comment is done, and is still not a review."""
+    out = run(render(ISDONE), {"isdone": reply(0, f"{line}\n")})
     assert out.resumes, f"exit 0 must resume, got {out}"
-    assert "q-42 has left the queue: posted" in out.text, (
+    assert f"q-42 is done: {line}." in out.text, (
         f"resume text must carry the isdone outcome, got {out.text!r}"
+    )
+    assert "that is not a review" in out.text, (
+        f"resume text must not read a post as a review, got {out.text!r}"
     )
     assert out.calls == [["comenq", "isdone", "q-42", "--socket", SOCKET]], (
         f"expected one `comenq isdone q-42 --socket` call, got {out.calls}"
     )
+
+
+@pytest.mark.parametrize("line", ["removed", "removed, but it may have been posted"])
+def test_isdone_removed_exit_zero_is_not_reported_as_posted(line: str) -> None:
+    """A removed request also exits 0, so standard output must be read."""
+    out = run(render(ISDONE), {"isdone": reply(0, f"{line}\n")})
+    assert out.resumes, f"exit 0 must resume, got {out}"
+    assert f"without a confirmed post: {line}." in out.text, (
+        f"resume text must say the post is unconfirmed, got {out.text!r}"
+    )
+    assert "is done" not in out.text, (
+        f"a removal must not read as done, got {out.text!r}"
+    )
+
+
+@pytest.mark.parametrize("stdout", ["", "queued (due now)\n", "postedX\n"])
+def test_isdone_unrecognized_exit_zero_output_throws(stdout: str) -> None:
+    """Exit 0 with output that names no known outcome cannot tell."""
+    out = run(render(ISDONE), {"isdone": reply(0, stdout)})
+    assert out.threw is not None, f"{stdout!r} must throw, got {out}"
 
 
 def test_isdone_exit_one_keeps_waiting() -> None:
@@ -115,13 +142,17 @@ def test_list_fallback_throws_when_the_command_fails() -> None:
     )
 
 
-def test_comenq_prose_makes_the_agent_select_the_template_by_isdone_help() -> None:
-    """The agent runs `isdone --help` and picks the template; no auto-fallback."""
+def test_comenq_prose_makes_the_agent_select_the_template_by_probing_isdone() -> None:
+    """The agent runs `isdone` once and picks the template; no auto-fallback."""
     text = normalize(WAITS.read_text(encoding="utf-8"))
     for required in (
-        "Run `comenq isdone --help` before registering",
-        "the predicate does not check for support",
-        "When `comenq isdone --help` fails, register this template instead",
+        "run `comenq isdone QUEUE_ID --socket SOCKET_PATH` once before registering",
+        "unrecognized subcommand 'isdone'",
+        "comenqd is too old for isdone",
+        "The `isdone` predicate does not fall back by itself",
+        "Exit `2` is neither done nor not done",
+        "not that CodeRabbit has reviewed",
+        "needs both `comenq` and `comenqd`",
     ):
         assert required in text, f"the wait reference must retain {required!r}"
 
@@ -526,7 +557,10 @@ def test_comenq_skill_prefers_a_lody_wait_over_a_long_await() -> None:
     for required in (
         "prefer a Lody automation wait to a long `comenq await`",
         "lody-automation-waits.md#a-queued-comenq-request-has-left-the-queue",
-        "Run `comenq isdone --help` first",
+        "The predicate is `comenq isdone QUEUE_ID`",
+        "neither done nor not done",
+        "not that CodeRabbit has reviewed",
+        "Run `comenq isdone QUEUE_ID` once before registering",
         "register the `comenq list` template instead",
         "the predicate does not fall back by itself",
         "pass the daemon socket with `--socket`",

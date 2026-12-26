@@ -60,7 +60,7 @@ a suffix only to distinguish concurrent attempts.
 
 ## `scratch.toml`
 
-Every substantial task directory should contain `scratch.toml`:
+Every task directory holds one `scratch.toml`, written by `git scratch`:
 
 ```toml
 schema_version = 1
@@ -82,13 +82,19 @@ verification = "bundle lists source commit; patch passes git apply --check"
 ```
 
 Required fields are `schema_version`, `owner`, `purpose`, `source_repository`,
-`created_at`, `retention` and `reproducible`. Use RFC 3339 UTC timestamps. The
-optional fields are `expires_at`, `related_pull_requests`, `related_issues` and
-`provenance`. For `retention = "recovery"`, the structured `[provenance]` table
-is required and its `verification` field must be a non-empty string. For
-non-recovery material, `provenance` may be omitted when no source-specific
-provenance is needed. `expires_at` is optional for recovery data and expected
-for evidence, experiments and caches.
+`created_at`, `retention` and `reproducible`. Use RFC 3339 UTC timestamps,
+ending in `Z` or `+00:00`; the command writes `+00:00`. The optional fields are
+`expires_at`, `related_pull_requests`, `related_issues` and `provenance`. The
+command always sets `expires_at` when it creates a task, records `reproducible`
+as false and `owner` as the login name unless told otherwise, and writes a
+related list only for `--issue` or `--pr`, replacing it on update. It keeps
+fields it does not know.
+
+For `retention = "recovery"`, the structured `[provenance]` table is required
+and its `verification` field must be a non-empty string. The `source_ref`,
+`source_commit` and `capture` fields are optional. For non-recovery material,
+`provenance` may be omitted when no source-specific provenance is needed. A
+`cache` task must be reproducible.
 
 Allowed retention values are `active`, `recovery`, `evidence`, `experiment` and
 `cache`. The value should agree with the parent category. A mismatch blocks
@@ -98,6 +104,20 @@ Use `provenance` for data whose value depends on a particular ref, commit,
 input, tool version or capture method. Recovery material must describe how its
 contents were verified. Reproducible data should name the command or source
 needed to rebuild it.
+
+## Hosts without a current `git scratch`
+
+The command is current when `git scratch update --help` says that an update
+without a category change reads only `scratch.toml`. If the command is missing,
+create the task directory and write the manifest above by hand, with
+`expires_at` 48 hours ahead unless there is a reason for another time. Edit the
+manifest by hand to renew it. An older command still creates and cleans tasks,
+but its update inspects the task even without a category change, so it refuses
+one that holds links, or one while a same-user process cannot be inspected and
+has no `--reviewed-pid`. Edit the manifest by hand where it refuses. Without
+the command, promote a task by moving its directory and changing `retention`,
+and clean up by following the skill's review steps. Hand-made tasks follow the
+same review and authorization rules.
 
 ## Retention and deletion decisions
 
@@ -124,8 +144,8 @@ Inventory before moving anything. Classify registered worktrees separately from
 standalone Git repositories, ordinary directories, symlinks and files. Do not
 infer safety from a filename such as `offline`, `review`, `proof` or `old`.
 
-Move related artefacts into one task directory, write the manifest and verify
-that paths recorded inside patches, receipts or scripts remain meaningful. Keep
+Move related artefacts into one task with `git scratch migrate` and verify that
+paths recorded inside patches, receipts or scripts remain meaningful. Keep
 registered worktrees under the worktree manager's layout. After migration, the
 projects directory should contain the repository, its `<repository>.worktrees`
 sidecar and its `<repository>.scratch` sidecar rather than a flat collection of

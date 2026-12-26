@@ -80,7 +80,16 @@ to survive a command or session belongs in the system temporary directory.
 
 The [scratch layout contract](../skills/scratch/references/layout.md) is
 authoritative for category placement, `scratch.toml` metadata, provenance,
-retention and cleanup decisions.
+retention and cleanup decisions. `git scratch`, from git-donkey, writes that
+manifest; a change to its format or commands must be reflected in the contract
+and the skill. `tests/test_scratch_skill_commands.py` runs the skill's
+documented commands. It skips where `git scratch` is not installed, or where
+process inspection holds a step. CI installs git-donkey at a pinned commit and
+sets `REQUIRE_GIT_SCRATCH=1`, under which a missing or outdated command fails,
+and so does a promotion, migration or removal that process inspection blocks.
+Those tests pass `--reviewed-pid` only for the user's `systemd --user` and
+`(sd-pam)` processes. Leave the variable unset on a host where other processes
+of the same user cannot be inspected.
 
 The `pr-babysitting` review workflow uses the same sidecar for its delivery
 ledger and retained evidence: `active/pr-<number>-review/` holds coordination
@@ -927,6 +936,14 @@ recorded drift form now carries one canonical replacement for every consumer.
   - Use this when iterating on `rust-entrypoint`, `rust-entrypoint-system`, or
     `rust-entrypoint-home`.
 
+### Hypothesis deadlines
+
+`tests/conftest.py` loads one Hypothesis profile with `deadline=None`, so no
+property test fails because one example took too long. Hypothesis's `too_slow`
+health check stays on: it can still fail a test whose inputs are slow to
+generate, on a busy machine as well. A test that means to bound time must
+measure it explicitly.
+
 ## ExecPlan implementation and PR delivery
 
 `sdlc-implementation` owns approved-plan implementation, milestone evidence,
@@ -1714,11 +1731,14 @@ as proof of a clean review.
 The Lody handoff detects Lody from `LODY_SESSION_ID` (or the `lody_automation`
 tool, for an agent that has it). The templates run on the Lody host with a
 limited environment, so they need `gh` logged in under `HOME` without a token,
-and `comenq` with an explicit `--socket`; the `isdone` predicate does not test
-for support or fall back itself. The agent runs `comenq isdone --help` before
-registering and selects the `isdone` template when it succeeds, or the
-`comenq list` template, which matches the identifier exactly, when it fails; an
-`isdone` predicate registered against a release that lacks the command throws.
+and `comenq` with an explicit `--socket`. The `isdone` predicate reads both the
+exit status and standard output: a `posted` line and a `removed` line both exit
+`0` and resume with different instructions, `1` keeps waiting, and `2` throws,
+as does an unrecognized outcome. It does not test for support or fall back
+itself. The agent runs `comenq isdone` once before registering and selects the
+`comenq list` template, which matches the identifier exactly, when the client
+does not know the subcommand or the daemon is too old for it. `--help` is not a
+sufficient probe, because it succeeds against an older daemon.
 
 Actions monitoring requires an authenticated `gh` CLI and `jq`. For a
 github.com pull request the scrutineer first tries `vk watch`, which is

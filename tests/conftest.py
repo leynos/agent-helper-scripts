@@ -17,14 +17,18 @@ that each marked item executed the examples it declares.
 The log state lives in ``ExampleExecutionLog`` in
 ``tests/scripting_standards_example_support.py`` and is exposed through the
 ``execution_log`` fixture. The identifier-level comparison with the guide lives
-in ``tests/test_tested_example_contract.py``. The module also re-exports the
-fixtures that more than one test module requests from a sibling
-``*_test_support`` module.
+in ``tests/test_tested_example_contract.py``.
+
+It loads the suite's Hypothesis profile, which sets no per-example deadline, so
+no property test fails because one example took too long. The ``too_slow`` health
+check stays on. The module also re-exports the fixtures that more than one test
+module requests from a sibling ``*_test_support`` module.
 """
 
 from collections.abc import Iterator
 import sys
 
+from hypothesis import settings
 import pytest
 
 from gate_runner_test_support import gate_fixture
@@ -40,6 +44,11 @@ pytest_plugins = ("cmd_mox.pytest_plugin", "pytester")
 __all__ = ("gate_fixture", "vendor_fixture")
 
 EXECUTION_LOG_KEY = pytest.StashKey[ExampleExecutionLog]()
+
+# Loaded at import, before any test module reads the default settings. It
+# inherits the profile already active, so example counts stay as they were.
+settings.register_profile("repository", deadline=None)
+settings.load_profile("repository")
 
 
 def pytest_configure(config: pytest.Config) -> None:
