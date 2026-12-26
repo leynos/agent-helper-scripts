@@ -936,6 +936,14 @@ recorded drift form now carries one canonical replacement for every consumer.
   - Use this when iterating on `rust-entrypoint`, `rust-entrypoint-system`, or
     `rust-entrypoint-home`.
 
+### Hypothesis deadlines
+
+`tests/conftest.py` loads one Hypothesis profile with `deadline=None`, so no
+property test fails because one example took too long. Hypothesis's `too_slow`
+health check stays on: it can still fail a test whose inputs are slow to
+generate, on a busy machine as well. A test that means to bound time must
+measure it explicitly.
+
 ## ExecPlan implementation and PR delivery
 
 `sdlc-implementation` owns approved-plan implementation, milestone evidence,
