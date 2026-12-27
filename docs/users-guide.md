@@ -2171,13 +2171,13 @@ wrapper owns progress and cache selection, omit notdeadyet or set
 directly without starting a ticker or inserting sccache.
 
 The standalone wrapper passes the original arguments and standard input to the
-compiler. Signals sent to the wrapper reach that compiler with their original
-meaning. An ignored signal lets the compiler finish normally. Active reporting
-stops after cancellation. A stalled diagnostic reader cannot hold compiler
-startup or keep the wrapper open indefinitely. Optional cache statistics have a
-0.2-second command budget and at most a 0.3-second reporting wait after
-compiler completion. Their output may be dropped. Elapsed time starts
-immediately before compiler launch.
+compiler. The compiler replaces the wrapper process, retaining its PID,
+inherited file descriptors and signal delivery. An ignored signal lets the
+compiler finish normally. Active reporting ends when the compiler exits. A
+stalled diagnostic reader cannot hold compiler startup or keep the wrapper open
+indefinitely. Optional cache statistics have a 0.2-second command budget and at
+most a 0.3-second reporting wait after compiler completion. Their output may be
+dropped. Elapsed time starts immediately before compiler launch.
 
 To compare standalone progress with an installed Buildlimits checkout, select
 its virtual environment explicitly. This test imports its actual heartbeat

@@ -81,15 +81,16 @@ for ((i=1; i<=$#; i++)); do
   fi
 done
 
-# Python owns child waiting and signal forwarding. The original stdin remains
-# inherited, while blocked diagnostics live only on daemon threads. Capture
-# invocation time before spawning either the compiler or its observer.
-exec python3 -c '
-import functools
+# Keep the compiler in this process so inherited descriptors and signal delivery
+# retain exec semantics. The helper forks only the observer, then returns before
+# exec. Its pidfd observes completion without becoming a child of the compiler.
+started=$(python3 -c 'import time; print(time.monotonic())') || started=0
+python3 -c '
 import math
 import os
 import signal
 import subprocess
+import select
 import sys
 import threading
 import time
@@ -108,14 +109,6 @@ def write(line):
     try:
         os.write(2, (line + "\n").encode())
     except OSError:
-        pass
-
-
-def forward(child, stopping, signum, _frame):
-    stopping.set()
-    try:
-        child.send_signal(signum)
-    except ProcessLookupError:
         pass
 
 
@@ -138,43 +131,63 @@ def show_stats(command):
         pass
 
 
-def launch(command):
+def close_inherited():
+    # Enumerate actual descriptors, including inherited ones above a lowered
+    # soft limit. Without procfs, omit this optional observer entirely.
     try:
-        return subprocess.Popen(command)
-    except FileNotFoundError:
-        os._exit(127)
-    except PermissionError:
-        os._exit(126)
+        descriptors = os.listdir("/proc/self/fd")
+    except OSError:
+        return False
+    for descriptor in map(int, descriptors):
+        if descriptor > 2:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+    return True
 
-def mirror_exit(status):
-    if status < 0:
-        signum = -status
-        if signum not in {signal.SIGKILL, signal.SIGSTOP}:
-            signal.signal(signum, signal.SIG_DFL)
-        os.kill(os.getpid(), signum)
-    os._exit(status)
+
+def detach_observer(parent):
+    # Optional reporting must leave compiler execution available on platforms
+    # without a stable process handle, or when resource allocation fails.
+    if not hasattr(os, "pidfd_open"):
+        return None
+    try:
+        descriptor = os.pidfd_open(parent)
+        if os.fork() != 0:
+            os.close(descriptor)
+            return None
+        return descriptor
+    except OSError:
+        return None
 
 
 def main():
-    interval, crate, verbose, stats, message = sys.argv[1:6]
-    command = sys.argv[6:]
-    started = time.monotonic()
+    interval, crate, verbose, stats, message, parent, started = sys.argv[1:8]
+    command = sys.argv[8:]
+    parent = int(parent)
+    started = float(started)
+    if started <= 0:
+        return
+    # Never keep jobserver or lease descriptors alive after the compiler exits.
+    if not close_inherited():
+        return
+    for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+        signal.signal(signum, signal.SIG_IGN)
+    descriptor = detach_observer(parent)
+    if descriptor is None:
+        return
     interval = interval_seconds(interval)
     crate = "".join(c if c.isprintable() else "?" for c in crate[:128])
     truthy = {"1", "true", "TRUE", "yes", "YES", "on", "ON"}
     stopping = threading.Event()
-    child = launch(command)
-
-    # Preserve inherited ignored signals, as a direct invocation would.
-    for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
-        if signal.getsignal(signum) != signal.SIG_IGN:
-            signal.signal(signum, functools.partial(forward, child, stopping))
-
-
     options = dict(interval=interval, crate=crate, verbose=verbose,
                    message=message, started=started, truthy=truthy)
     threading.Thread(target=report, args=(stopping, options), daemon=True).start()
-    status = child.wait()
+    completion = select.poll()
+    completion.register(descriptor, select.POLLIN)
+    completion.poll()
+    os.close(descriptor)
     stopping.set()
     # Statistics are diagnostic too. Bound the command separately and let a blocked
     # observer drop its output when this process exits.
@@ -182,8 +195,9 @@ def main():
         reporter = threading.Thread(target=show_stats, args=(command,), daemon=True)
         reporter.start()
         reporter.join(0.3)
-    mirror_exit(status)
+    os._exit(0)
 
 
 main()
-' "$interval" "$crate_name" "$verbose" "$show_sccache_stats" "$compiler_chain_message" "${compiler_cmd[@]}" "$@"
+' "$interval" "$crate_name" "$verbose" "$show_sccache_stats" "$compiler_chain_message" "$$" "$started" "${compiler_cmd[@]}" </dev/null >/dev/null || true
+exec "${compiler_cmd[@]}" "$@"
