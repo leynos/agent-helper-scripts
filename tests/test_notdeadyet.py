@@ -64,10 +64,10 @@ def test_active_contract(environment: dict[str, str]) -> None:
 
 @pytest.mark.parametrize("interval", ["nan", "inf", "0", "-1", "invalid"])
 def test_bad_interval(environment: dict[str, str], interval: str) -> None:
-    """Invalid intervals preserve compiler input and suppress early pulses."""
+    """Invalid intervals preserve input and produce no early heartbeat."""
     environment["RUSTC_HEARTBEAT_SECS"] = interval
     result = subprocess.run(
-        [WRAPPER, "cat", "-"],
+        [WRAPPER, "bash", "-c", "sleep .3; cat"],
         input=b"source",
         capture_output=True,
         check=False,
@@ -99,7 +99,7 @@ def test_external_owner(environment: dict[str, str], tmp_path: Path) -> None:
 
 
 def test_cancellation(environment: dict[str, str]) -> None:
-    """A direct termination request reaches the compiler and reaps the ticker."""
+    """Termination preserves compiler status and closes inherited pipes."""
     with subprocess.Popen(
         [WRAPPER, "bash", "-c", "echo $$; exec sleep 15", "compiler", "-"],
         env=environment,
@@ -218,7 +218,6 @@ def test_stalled_observer_cannot_hold_verbose_start(
 
 def test_elapsed_and_interval_are_monotonic(environment: dict[str, str]) -> None:
     """The active fixture uses increasing elapsed values and bounded cadence."""
-    environment["BUILD_LIMITS_HEARTBEAT_SECS"] = "40"
     environment["RUSTC_HEARTBEAT_SECS"] = "0.01"
     with subprocess.Popen(
         [WRAPPER, "sleep", "1.3"], env=environment, stderr=subprocess.PIPE, text=True
@@ -230,7 +229,7 @@ def test_elapsed_and_interval_are_monotonic(environment: dict[str, str]) -> None
                 (time.monotonic(), int(re.search(r"elapsed=(\d+)s", line)[1]))
             )
         assert child.wait(timeout=5) == 0
-    assert len(samples) >= 3
+    assert 3 <= len(samples) <= 15
     assert samples[-1][1] >= 1
     assert [elapsed for _, elapsed in samples] == sorted(
         elapsed for _, elapsed in samples

@@ -231,14 +231,19 @@ no observer and inserts no sccache layer. The
 [`test_external_owner` case](../tests/test_notdeadyet.py) pins this boundary.
 
 Sourcing the script exposes the Python module in the `observer` shell variable
-without running the wrapper. The interval policy returns a value and optional
-diagnostic reason. Only the reporting thread writes interval diagnostics.
-Exercise the embedded functions with `tests/test_notdeadyet_properties.py`. The
-lifecycle tests inject failed and stalled interpreters and delayed launches.
-The direct Rust and Cargo smoke tests keep shared admission. Set
-`BUILDLIMITS_CONTRACT_PYTHON` to the sibling checkout's virtual environment
-interpreter to run `tests/test_notdeadyet_buildlimits_contract.py`. Use the
-paired revision recorded on the pull request.
+without running the wrapper. The interval policy returns a duration and an
+optional status. The reporting thread renders clamp and fallback notices before
+its first wait. A broken diagnostic pipe drops the write without retrying. The
+fork helper closes its copy of the compiler handle on failure and propagates
+the error to the entry point. Only the entry point terminates the observer
+process. The monitor accepts the boot clock, image sampler, handoff reader,
+diagnostic writers and statistics runner as arguments. Exercise the embedded
+functions with `tests/test_notdeadyet_properties.py`. The lifecycle tests
+inject failed and stalled interpreters and delayed launches. The direct Rust
+and Cargo smoke tests keep shared admission. Set `BUILDLIMITS_CONTRACT_PYTHON`
+to the sibling checkout's virtual environment interpreter to run
+`tests/test_notdeadyet_buildlimits_contract.py`. Use the paired revision
+recorded on the pull request.
 
 ### `rust-entrypoint`
 

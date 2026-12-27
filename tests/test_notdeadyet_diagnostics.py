@@ -1,0 +1,119 @@
+"""Check that optional cache diagnostics cannot block compiler startup."""
+
+import os
+import shutil
+import signal
+import subprocess
+from pathlib import Path
+
+import pytest
+
+WRAPPER = Path(__file__).resolve().parents[1] / "notdeadyet"
+
+
+def _restricted_path(directory: Path, *, include_basename: bool) -> str:
+    """Expose the wrapper tools needed by a case and omit other commands."""
+    directory.mkdir()
+    names = ["bash", "timeout", "python3"]
+    if include_basename:
+        names.append("basename")
+    for name in names:
+        executable = shutil.which(name)
+        assert executable, f"required executable is missing: {name}"
+        (directory / name).symlink_to(executable)
+    return str(directory)
+
+
+def _without_uptime_handoff(directory: Path) -> Path:
+    """Use a wrapper copy whose optional uptime handoff is unavailable."""
+    source = WRAPPER.read_text()
+    marker = " </proc/uptime; then"
+    assert source.count(marker) == 1
+    missing_uptime = directory / "missing-uptime"
+    wrapper = directory / "notdeadyet-no-uptime"
+    wrapper.write_text(source.replace(marker, f' <"{missing_uptime}"; then'))
+    wrapper.chmod(0o700)
+    return wrapper
+
+
+@pytest.mark.parametrize(
+    ("sccache_is_available", "expected_messages"),
+    [
+        (
+            False,
+            (
+                "sccache is unavailable; proceeding without it.",
+                "Compiler chain:",
+            ),
+        ),
+        (
+            True,
+            ("Auto-wrapping compiler with sccache", "Compiler chain:"),
+        ),
+    ],
+)
+def test_verbose_cache_composition_message_survives_missing_uptime(
+    tmp_path: Path,
+    sccache_is_available: bool,
+    expected_messages: tuple[str, ...],
+) -> None:
+    """Fast compilers retain cache diagnostics when uptime cannot be read."""
+    bin_dir = tmp_path / "bin"
+    path = _restricted_path(bin_dir, include_basename=True)
+    if sccache_is_available:
+        sccache = bin_dir / "sccache"
+        sccache.write_text('#!/bin/sh\nexec "$@"\n')
+        sccache.chmod(0o700)
+    compiler = tmp_path / "compiler"
+    compiler.write_text("#!/bin/sh\nprintf prefix:\n/bin/cat\nexit 7\n")
+    compiler.chmod(0o700)
+    result = subprocess.run(
+        [_without_uptime_handoff(tmp_path), compiler],
+        input=b"source",
+        capture_output=True,
+        check=False,
+        env={
+            "PATH": path,
+            "SCCACHE_DIR": str(tmp_path),
+            "RUSTC_HEARTBEAT_VERBOSE": "1",
+        },
+        timeout=5,
+    )
+    assert result.returncode == 7
+    assert result.stdout == b"prefix:source"
+    for message in expected_messages:
+        assert message.encode() in result.stderr
+
+
+def test_stats_detection_without_basename_cannot_block_full_stderr(
+    tmp_path: Path,
+) -> None:
+    """Missing basename cannot block an optional stats check on stderr."""
+    path = _restricted_path(tmp_path / "bin", include_basename=False)
+    read_fd, write_fd = os.pipe()
+    try:
+        os.set_blocking(write_fd, False)
+        try:
+            while True:
+                os.write(write_fd, b"x" * 4096)
+        except BlockingIOError:
+            os.set_blocking(write_fd, True)
+        environment = {
+            "PATH": path,
+            "RUSTC_HEARTBEAT_SCCACHE_STATS": "1",
+        }
+        with subprocess.Popen(
+            [WRAPPER, "/bin/true"],
+            env=environment,
+            stderr=write_fd,
+            start_new_session=True,
+        ) as child:
+            try:
+                assert child.wait(timeout=1.5) == 0
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
+                pytest.fail("missing basename blocked compiler startup on stderr")
+    finally:
+        os.close(write_fd)
+        os.close(read_fd)

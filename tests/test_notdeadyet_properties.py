@@ -332,3 +332,57 @@ def test_report_elapsed_is_monotonic(clock_values: list[float]) -> None:
     )
     elapsed = [int(message.rsplit("elapsed=", 1)[1][:-1]) for message in messages]
     assert elapsed == sorted(elapsed)
+
+
+def test_detach_failure_closes_handle_without_exiting() -> None:
+    """A failed fork returns control to the caller that owns startup policy."""
+    from unittest.mock import Mock
+
+    import pytest
+
+    close = Mock()
+    with pytest.raises(OSError, match="fork failed"):
+        OBSERVER.detach_observer(
+            7, lambda pid: pid + 1, Mock(side_effect=OSError("fork failed")), close
+        )
+    close.assert_called_once_with(8)
+
+
+def test_closed_diagnostic_pipe_drops_text_and_statistics(monkeypatch) -> None:
+    """A broken diagnostic sink cannot interrupt observation or trigger retries."""
+    from unittest.mock import Mock, call
+
+    sink = Mock(side_effect=BrokenPipeError)
+    monkeypatch.setattr(OBSERVER.os, "write", sink)
+    OBSERVER.write("pulse")
+    OBSERVER.write_bytes(b"stats")
+    assert sink.call_args_list == [call(3, b"pulse\n"), call(3, b"stats")]
+
+
+def test_interval_status_is_independent_of_rendering() -> None:
+    """Only presentation turns a fallback or clamp into a verbose message."""
+    assert OBSERVER.interval_seconds("-1") == (45, "invalid")
+    assert OBSERVER.interval_seconds("0.001") == (0.1, "clamped")
+    assert OBSERVER.interval_seconds("9") == (9, None)
+
+
+def test_detach_transfers_the_handle_only_to_the_child() -> None:
+    """The launching parent relinquishes its copy of the compiler pidfd."""
+    from unittest.mock import Mock
+
+    close = Mock()
+    role, handle = OBSERVER.detach_observer(12, lambda pid: pid + 2, lambda: 0, close)
+    assert (role, handle) == (OBSERVER.ObserverRole.CHILD, 14)
+    close.assert_not_called()
+    role, handle = OBSERVER.detach_observer(12, lambda pid: pid + 2, lambda: 17, close)
+    assert (role, handle) == (OBSERVER.ObserverRole.PARENT, None)
+    close.assert_called_once_with(14)
+
+
+def test_verbose_clamp_reports_the_effective_interval_before_the_chain() -> None:
+    """Announce the effective limit even when no heartbeat is due."""
+    lines = []
+    OBSERVER.announce(
+        {"reason": "clamped", "interval": 0.1, "message": "chain"}, lines.append
+    )
+    assert lines == ["[rustc-heartbeat] interval clamped to 0.1 seconds", "chain"]

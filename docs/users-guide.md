@@ -2165,8 +2165,12 @@ containing `still compiling` if the command lasts long enough. Missed pulses
 are never replayed.
 
 Standalone cache discovery and the `RUSTC_HEARTBEAT_VERBOSE` and
-`RUSTC_HEARTBEAT_SCCACHE_STATS` diagnostics remain available. When another
-wrapper owns progress and cache selection, omit notdeadyet or set
+`RUSTC_HEARTBEAT_SCCACHE_STATS` diagnostics remain available. Verbose mode
+reports the selected compiler chain and warns when a requested cache is
+unavailable. The observer can still send that notice without a launch
+timestamp, but it omits elapsed pulses in that case.
+
+When another wrapper owns progress and cache selection, omit notdeadyet or set
 `RUSTC_HEARTBEAT_OWNER=external` to pass through the original command and input
 directly without starting a ticker or inserting sccache.
 
