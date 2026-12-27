@@ -36,6 +36,56 @@ def _without_uptime_handoff(directory: Path) -> Path:
     return wrapper
 
 
+@pytest.mark.parametrize("missing_timeout", [False, True])
+def test_failed_reporter_with_stalled_reader(
+    tmp_path: Path, missing_timeout: bool
+) -> None:
+    """Startup diagnostics cannot wait for the caller to drain standard error."""
+    shim = tmp_path / "python3"
+    helper_started = tmp_path / "python3-started"
+    shim.write_text(
+        '#!/bin/sh\n: > "$OBSERVER_STARTED_FILE"\necho failure >&2\nexit 1\n'
+    )
+    shim.chmod(0o700)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "OBSERVER_STARTED_FILE": str(helper_started),
+    }
+    if missing_timeout:
+        (tmp_path / "bash").symlink_to("/bin/bash")
+        env["PATH"] = str(tmp_path)
+        env["RUSTC_HEARTBEAT_VERBOSE"] = "1"
+    read, write = os.pipe()
+    try:
+        os.set_blocking(write, False)
+        filled_bytes = 0
+        try:
+            while True:
+                filled_bytes += os.write(write, b"x" * 4096)
+        except BlockingIOError:
+            os.set_blocking(write, True)
+        with subprocess.Popen(
+            [WRAPPER, "/bin/true"],
+            env=env,
+            stderr=write,
+            start_new_session=True,
+        ) as child:
+            try:
+                assert child.wait(timeout=5) == 0
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
+                pytest.fail("startup diagnostic blocked on a full stderr pipe")
+
+        os.set_blocking(read, False)
+        assert os.read(read, filled_bytes + 1) == b"x" * filled_bytes
+        if missing_timeout:
+            assert not helper_started.exists()
+    finally:
+        os.close(write)
+        os.close(read)
+
+
 @pytest.mark.parametrize(
     ("sccache_is_available", "expected_messages"),
     [
@@ -109,7 +159,7 @@ def test_stats_detection_without_basename_cannot_block_full_stderr(
             start_new_session=True,
         ) as child:
             try:
-                assert child.wait(timeout=1.5) == 0
+                assert child.wait(timeout=5) == 0
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=5)

@@ -270,6 +270,7 @@ def _run_real_tool(
 def test_a_documented_package_passes_the_real_gate(tmp_path: Path) -> None:
     """A package whose every definition has a docstring passes the real tool."""
     result = _run_real_tool(tmp_path, definitions=5, undocumented=0)
+    assert "observer.py" in result.stdout, "the tool must scan the embedded module"
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -300,11 +301,14 @@ def test_the_target_passes_when_the_tool_reports_no_gap(tmp_path: Path) -> None:
 
 
 def test_the_target_passes_the_configured_flags_and_targets(tmp_path: Path) -> None:
-    """The tool receives exactly the configured flags, then the targets."""
+    """The tool receives the configured arguments followed by the embedded module."""
     _run_target(tmp_path, "exit 0\n")
     received = (tmp_path / "args.txt").read_text(encoding="utf-8").split()
     expected = _variable("INTERROGATE_FLAGS").split() + _variable("INTERROGATE_TARGETS").split()
-    assert received == expected
+    assert received[:-1] == expected
+    observer = Path(received[-1])
+    assert observer.name == "observer.py"
+    assert not observer.exists(), "the extracted module is temporary"
 
 
 def test_the_target_fails_when_the_tool_fails(tmp_path: Path) -> None:

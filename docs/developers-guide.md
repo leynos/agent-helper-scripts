@@ -207,24 +207,27 @@ Keep the wrapper directly copyable. The Rust bootstrap installs this one file.
 Bash snapshots its process identity and clock, starts the observer in the
 background and replaces itself with the compiler without waiting. The
 background shell closes inherited jobserver and lease descriptors before
-starting Python under a two-second GNU `timeout`. Python checks descriptors
-again before detaching. A pidfd tracks completion. The process start time must
-match the wrapper sample to protect against PID reuse before the pidfd opens.
-The observer compares the executable mapping, initial stack and argument region
-in the wrapper's procfs statistics to detect replacement without matching
-command text. It excludes observed pre-launch delays. The monotonic clock is
-read after each successful image read. A first sample that sees the compiler
-gives a conservative elapsed origin, but omits time since `exec`; a prior
-wrapper sample is retained when the image changes. Because procfs and clock
-reads cannot make the `exec` instant observable between samples, delayed
-sampling can over- or undercount actual runtime. For example, if the observer
-sees the wrapper at second 10, the wrapper executes the compiler at second 12
-and the observer resumes at second 13, the elapsed origin is second 10. The
-five-millisecond retry interval cannot bound scheduling delays. Use elapsed
-seconds for progress diagnostics only. Later pulses accumulate from the
-selected origin. If the two images are indistinguishable, reporting stays
-silent until exit. The clock uses Linux boot time throughout. Verbose startup
-errors are bounded.
+starting Python under a two-second GNU `timeout`. A Bash relay polls a private
+pipe every 200 ms until Python signals readiness. If the compiler exits first,
+the relay stops at the next timeout, so a stalled interpreter cannot hold the
+caller's standard error open. After readiness, `/bin/cat` copies diagnostic
+bytes unchanged. Python checks descriptors again before detaching. A pidfd
+tracks completion. The process start time must match the wrapper sample to
+protect against PID reuse before the pidfd opens. The observer compares the
+executable mapping, initial stack and argument region in the wrapper's procfs
+statistics to detect replacement without matching command text. It excludes
+observed pre-launch delays. The monotonic clock is read after each successful
+image read. A first sample that sees the compiler gives a conservative elapsed
+origin, but omits time since `exec`; a prior wrapper sample is retained when
+the image changes. Because procfs and clock reads cannot make the `exec`
+instant observable between samples, delayed sampling can over- or undercount
+actual runtime. For example, if the observer sees the wrapper at second 10, the
+wrapper executes the compiler at second 12 and the observer resumes at second
+13, the elapsed origin is second 10. The five-millisecond retry interval cannot
+bound scheduling delays. Use elapsed seconds for progress diagnostics only.
+Later pulses accumulate from the selected origin. If the two images are
+indistinguishable, reporting stays silent until exit. The clock uses Linux boot
+time throughout. Verbose startup errors are bounded.
 
 When composing with Buildlimits, set `RUSTC_HEARTBEAT_OWNER=external` so
 `notdeadyet` uses `exec` with the original command and standard input. The
@@ -259,12 +262,36 @@ The wrapper and observer handle failures at these boundaries.
   timeout or launch error permits a verbose notice. The observer bounds both
   worker joins and exits even when stderr remains blocked.
 
-Exercise the embedded functions with `tests/test_notdeadyet_properties.py`. The
-lifecycle tests inject failed and stalled interpreters and delayed launches.
-The direct Rust and Cargo smoke tests keep shared admission. Set
-`BUILDLIMITS_CONTRACT_PYTHON` to the sibling checkout's virtual environment
-interpreter to run `tests/test_notdeadyet_buildlimits_contract.py`. Use the
-paired revision recorded on the pull request.
+Exercise the embedded functions with `tests/test_notdeadyet_properties.py`.
+`tests/notdeadyet_support.py` loads the Python observer embedded in the
+single-file wrapper for monitor, clock and output tests. The wrapper supplies
+the configured interval to Python, which owns both the 45-second default and
+the invalid-value fallback. After the monitor returns, the entry point requests
+optional statistics separately. `make syntax-check` and `make interrogate`
+extract that same embedded module into temporary files. The lifecycle tests
+inject failed and stalled interpreters and delayed launches. The direct Rust
+and Cargo smoke tests keep shared compiler admission.
+
+### Paired Buildlimits host acceptance
+
+The default test job skips the cross-repository checks. To run them, check out
+the exact Buildlimits and agent-helper-scripts SHAs recorded by the paired PR
+and prepare each repository's development environment. The Buildlimits host
+checks need Linux with a user systemd manager. From the clean checkouts, run:
+
+```sh
+(cd "$B" && BUILD_LIMITS_HOST_ACCEPTANCE=1 \
+  BUILDLIMITS_PROGRESS_WRAPPER="$A/notdeadyet" \
+  .venv/bin/python -m pytest -q tests/test_progress_transport.py)
+(cd "$A" && BUILDLIMITS_CONTRACT_PYTHON="$B/.venv/bin/python" \
+  .venv/bin/python -m pytest -q tests/test_notdeadyet_buildlimits_contract.py)
+```
+
+Set `B` and `A` to the Buildlimits and agent-helper-scripts checkout paths. The
+first command runs the adapter transport tests, including their opt-in systemd
+case. The second runs the standalone wrapper comparisons against the
+Buildlimits interpreter. Keep both checkouts on the pinned revisions while
+recording the results so the paired evidence identifies the tested code.
 
 ### `rust-entrypoint`
 
@@ -958,7 +985,7 @@ recorded drift form now carries one canonical replacement for every consumer.
 - `make interrogate`
   - Needs `uv`; runs the pinned interrogate (`INTERROGATE_VERSION`) at
     `-vv --fail-under 100` over `INTERROGATE_TARGETS` (`scripts`, `tests` and
-    `skills`). It fails on any undocumented definition it scans, on any
+    `skills`) and the embedded observer. It fails on missing docstrings, on any
     `MISSED` row even when the rounded percentage passes, and when the tool
     itself fails. Interrogate 1.7.0 skips a path whose first component below a
     target begins with `.tox`, `.venv`, `venv`, `.git` or `.hg`.

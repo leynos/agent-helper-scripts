@@ -79,7 +79,7 @@ def _observer_pid(pid_file: Path, timeout: float) -> int:
 
 
 def _pipe_data_until_eof(descriptor: int, timeout: float) -> bytes:
-    """Read compiler output through EOF or until the deadline expires."""
+    """Require EOF even after all expected bytes have arrived."""
     output = bytearray()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -90,7 +90,7 @@ def _pipe_data_until_eof(descriptor: int, timeout: float) -> bytes:
         if not data:
             return bytes(output)
         output.extend(data)
-    return bytes(output)
+    raise AssertionError("compiler pipe remained open after exit")
 
 
 def test_stalled_python_releases_inherited_descriptors(tmp_path: Path) -> None:
@@ -104,6 +104,8 @@ def test_stalled_python_releases_inherited_descriptors(tmp_path: Path) -> None:
         os.kill(observer_pid, 0)
         assert child.wait(timeout=5) == 7
         assert _pipe_data_until_eof(pipe_read, timeout=1) == b"compiler-fd\n"
+        assert child.stderr is not None
+        assert _pipe_data_until_eof(child.stderr.fileno(), timeout=1) == b""
         os.kill(observer_pid, 0)
 
 
@@ -115,10 +117,12 @@ def _rustc_has_source_open(source: Path) -> bool:
             continue
         try:
             executable = Path(os.readlink(process / "exe")).name
-            arguments = (process / "cmdline").read_bytes()
+            if executable != "rustc":
+                continue
+            arguments = (process / "cmdline").read_bytes().split(b"\0")
         except OSError:
             continue
-        if executable == "rustc" and source_argument in arguments:
+        if source_argument in arguments:
             return True
     return False
 
@@ -299,7 +303,11 @@ def _feed_fifo_until_exit(
     deadline = time.monotonic() + 180
     while child.poll() is None:
         _fail_if_deadline_passed(deadline, diagnostics)
-        _capture_available_output(child.stderr, diagnostics)
+        try:
+            _capture_available_output(child.stderr, diagnostics)
+        except EOFError:
+            # Both pulses arrived. stderr can close before poll sees exit.
+            break
         writes += _send_fifo_payload(fifo, payload)
     _, remainder = child.communicate(timeout=10)
     diagnostics.extend(remainder)

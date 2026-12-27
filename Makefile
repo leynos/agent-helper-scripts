@@ -133,8 +133,17 @@ nixie:
 	@uv run --script scripts/gate_runner_cli.py nixie \
 		--validator '$(NIXIE)'
 
+# The installed wrapper is self-contained. Check its exact embedded module
+# alongside the ordinary Python sources, even on a syntax-only gate run.
+define extract_observer
+directory=$$(mktemp -d) || exit 1; \
+trap 'rm -f "$$directory/observer.py"; rm -rf "$$directory/__pycache__"; rmdir "$$directory"' EXIT; \
+bash -ec 'source ./notdeadyet; printf "%s" "$$observer"' > "$$directory/observer.py" || exit 1; \
+test -s "$$directory/observer.py" || exit 1
+endef
+
 syntax-check:
-	@python3 -m py_compile $(PYTHON_SCRIPTS)
+	@$(extract_observer); python3 -m py_compile $(PYTHON_SCRIPTS) "$$directory/observer.py"
 
 shell-syntax-check:
 	@bash -n $(SHELL_SCRIPTS)
@@ -164,7 +173,8 @@ INTERROGATE = uv tool run \
 # Interrogate rounds its percentage to one decimal, so `--fail-under 100` alone
 # passes a lone gap in a large repository; fail on any MISSED row as well.
 interrogate: ## Enforce complete Python docstring coverage
-	@report="$$($(INTERROGATE) $(INTERROGATE_FLAGS) $(INTERROGATE_TARGETS))"; \
+	@$(extract_observer); \
+	report="$$($(INTERROGATE) $(INTERROGATE_FLAGS) $(INTERROGATE_TARGETS) "$$directory/observer.py")"; \
 	  status=$$?; \
 	  printf '%s\n' "$$report"; \
 	  test "$$status" -eq 0 || exit "$$status"; \

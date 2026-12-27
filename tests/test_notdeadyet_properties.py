@@ -8,7 +8,6 @@ variants are covered in the wrapper snapshot test.
 import errno
 import math
 import os
-from types import SimpleNamespace
 
 import pytest
 from hypothesis import example, given
@@ -85,20 +84,16 @@ def test_report_uses_injected_utc() -> None:
     ]
 
 
-def test_clock_uses_boottime_when_wall_clock_steps_backwards(monkeypatch) -> None:
-    """Elapsed time uses CLOCK_BOOTTIME even when wall time moves backwards."""
-    clock_id = OBSERVER.time.CLOCK_BOOTTIME
-    initial = OBSERVER.time.clock_gettime(clock_id)
-    wall_values = iter((initial + 10, initial - 10))
-    monkeypatch.setattr(OBSERVER.time, "time", lambda: next(wall_values))
+def test_clock_uses_injected_boottime_readings() -> None:
+    """A wall-clock substitute cannot reproduce the supplied boot readings."""
+    samples = iter((12.25, 13.75))
 
-    before = OBSERVER.time.clock_gettime(clock_id)
-    first = OBSERVER.clock()
-    between = OBSERVER.time.clock_gettime(clock_id)
-    second = OBSERVER.clock()
-    after = OBSERVER.time.clock_gettime(clock_id)
+    def read(clock_id: int) -> float:
+        """Serve samples only for the boot clock, including suspended time."""
+        assert clock_id == OBSERVER.time.CLOCK_BOOTTIME
+        return next(samples)
 
-    assert before <= first <= between <= second <= after
+    assert [OBSERVER.clock(read), OBSERVER.clock(read)] == [12.25, 13.75]
 
 
 def test_observer_resumes_after_image_sample() -> None:
@@ -328,20 +323,18 @@ def test_detach_failure_closes_handle_without_exiting() -> None:
         assert closed.value.errno == errno.EBADF
 
 
-def test_closed_diagnostic_pipe_drops_text_and_statistics(monkeypatch) -> None:
+def test_closed_diagnostic_pipe_drops_text_and_statistics() -> None:
     """Losing one diagnostic cannot prevent delivery to a recovered sink."""
     reader, writer = os.pipe()
     os.close(reader)
     with os.fdopen(writer, "wb"):
-        sink = SimpleNamespace(write=lambda _fd, data: os.write(writer, data))
-        monkeypatch.setattr(OBSERVER, "os", sink)
-        OBSERVER.write("pulse")
-        OBSERVER.write_bytes(b"stats")
+        OBSERVER.write("pulse", lambda data: os.write(writer, data))
+        OBSERVER.write_bytes(b"stats", lambda data: os.write(writer, data))
     reader, writer = os.pipe()
     with os.fdopen(reader, "rb") as source:
         with os.fdopen(writer, "wb"):
-            OBSERVER.write("next")
-            OBSERVER.write_bytes(b"stats")
+            OBSERVER.write("next", lambda data: os.write(writer, data))
+            OBSERVER.write_bytes(b"stats", lambda data: os.write(writer, data))
         assert source.read() == b"next\nstats"
 
 

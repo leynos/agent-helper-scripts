@@ -37,8 +37,6 @@ def test_monitor_uses_supplied_utc() -> None:
                 sample=lambda _: "compiler",
                 read=lambda: 10.0,
                 emit=emit,
-                binary=None,
-                run=None,
                 now_utc=lambda: "2001-02-03T04:05:06Z",
             )
         finally:
