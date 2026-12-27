@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 WRAPPER = Path(__file__).resolve().parents[1] / "notdeadyet"
 
 
@@ -86,36 +88,6 @@ def test_early_cancellation_releases_observer_pipes() -> None:
         assert child.returncode == -signal.SIGTERM
 
 
-def test_direct_rust_wrapper_with_jobserver_descriptors() -> None:
-    """The real Rust query retains the inherited admission chain and jobserver."""
-    compiler = shutil.which("rustc")
-    assert compiler
-    read, write = os.pipe()
-    try:
-        env = os.environ.copy()
-        for name in ("SCCACHE_DIR", "SCCACHE_BUCKET", "SCCACHE_WEBDAV_ENDPOINT"):
-            env.pop(name, None)
-        env["CARGO_MAKEFLAGS"] = f"-j --jobserver-auth={read},{write}"
-        command = [WRAPPER]
-        if wrapper := env.get("RUSTC_WRAPPER"):
-            command.append(wrapper)
-        command.extend([compiler, "--version"])
-        result = subprocess.run(
-            command,
-            env=env,
-            pass_fds=(read, write),
-            capture_output=True,
-            check=False,
-            timeout=30,
-        )
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.startswith(b"rustc ")
-        assert b"jobserver" not in result.stderr.lower()
-    finally:
-        os.close(read)
-        os.close(write)
-
-
 def test_compiler_can_wait_for_all_children() -> None:
     """The observer cannot become a child that the compiler waits to finish."""
     result = subprocess.run(
@@ -129,14 +101,23 @@ def test_compiler_can_wait_for_all_children() -> None:
     assert result.stdout == b"complete\n"
 
 
-def test_missing_pidfd_disables_only_optional_reporting(tmp_path: Path) -> None:
-    """A platform without pidfd still executes the untouched compiler invocation."""
+@pytest.mark.parametrize(
+    "restriction",
+    [
+        "if hasattr(os, 'pidfd_open'): del os.pidfd_open",
+        "def unavailable(path): raise PermissionError()\nos.listdir = unavailable",
+    ],
+)
+def test_missing_observer_support_disables_only_reporting(
+    tmp_path: Path, restriction: str
+) -> None:
+    """A platform without observer support still executes the untouched compiler invocation."""
     shim = tmp_path / "python3"
     actual = shutil.which("python3")
     assert actual
     shim.write_text(
         f"#!{actual}\nimport os,sys\n"
-        "if hasattr(os, 'pidfd_open'): del os.pidfd_open\n"
+        f"{restriction}\n"
         "code=sys.argv[2]; sys.argv=sys.argv[2:]; exec(code)\n"
     )
     shim.chmod(0o700)
@@ -168,3 +149,46 @@ def test_observer_startup_failure_does_not_change_compilation(tmp_path: Path) ->
     )
     assert result.returncode == 7
     assert result.stdout == b"output\n"
+
+
+def test_failed_reporter_with_stalled_reader(tmp_path: Path) -> None:
+    """Startup diagnostics cannot wait for the caller to drain standard error."""
+    shim = tmp_path / "python3"
+    shim.write_text("#!/bin/sh\necho failure >&2\nexit 1\n")
+    shim.chmod(0o700)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    read, write = os.pipe()
+    try:
+        os.set_blocking(write, False)
+        try:
+            while True:
+                os.write(write, b"x" * 4096)
+        except BlockingIOError:
+            os.set_blocking(write, True)
+        with subprocess.Popen([WRAPPER, "true"], env=env, stderr=write) as child:
+            try:
+                assert child.wait(timeout=2) == 0
+            finally:
+                os.close(read)
+    finally:
+        os.close(write)
+
+
+def test_delayed_helper_exit_excluded_from_elapsed(tmp_path: Path) -> None:
+    """An observer ready before helper exit waits until the compiler launch."""
+    shim = tmp_path / "python3"
+    actual = shutil.which("python3")
+    assert actual
+    shim.write_text(f'#!/bin/sh\n"{actual}" "$@"\nsleep 1.2\n')
+    shim.chmod(0o700)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUSTC_HEARTBEAT_SECS": ".1"}
+    result = subprocess.run(
+        [WRAPPER, "bash", "-c", "echo launched >&2; sleep .4"],
+        env=env,
+        capture_output=True,
+        check=True,
+        timeout=6,
+    )
+    assert result.stderr.startswith(b"launched\n")
+    assert b"elapsed=0s" in result.stderr
+    assert b"elapsed=1s" not in result.stderr

@@ -84,8 +84,9 @@ done
 # Keep the compiler in this process so inherited descriptors and signal delivery
 # retain exec semantics. The helper forks only the observer, then returns before
 # exec. Its pidfd observes completion without becoming a child of the compiler.
-started=$(python3 -c 'import time; print(time.monotonic())') || started=0
-python3 -c '
+# Keep startup diagnostics off a potentially blocked stream. Only the detached
+# observer writes to descriptor 3. EOF on its input marks the launch boundary.
+exec {launch}> >(python3 -c '
 import math
 import os
 import signal
@@ -107,7 +108,7 @@ def interval_seconds(interval):
 
 def write(line):
     try:
-        os.write(2, (line + "\n").encode())
+        os.write(3, (line + "\n").encode())
     except OSError:
         pass
 
@@ -126,7 +127,7 @@ def show_stats(command):
     try:
         output = subprocess.run([command[0], "--show-stats"], capture_output=True, timeout=0.2)
         write("[rustc-heartbeat] sccache stats:")
-        os.write(2, output.stdout)
+        os.write(3, output.stdout)
     except (OSError, subprocess.TimeoutExpired):
         pass
 
@@ -139,7 +140,7 @@ def close_inherited():
     except OSError:
         return False
     for descriptor in map(int, descriptors):
-        if descriptor > 2:
+        if descriptor > 3:
             try:
                 os.close(descriptor)
             except OSError:
@@ -163,12 +164,9 @@ def detach_observer(parent):
 
 
 def main():
-    interval, crate, verbose, stats, message, parent, started = sys.argv[1:8]
-    command = sys.argv[8:]
+    interval, crate, verbose, stats, message, parent = sys.argv[1:7]
+    command = sys.argv[7:]
     parent = int(parent)
-    started = float(started)
-    if started <= 0:
-        return
     # Never keep jobserver or lease descriptors alive after the compiler exits.
     if not close_inherited():
         return
@@ -177,6 +175,8 @@ def main():
     descriptor = detach_observer(parent)
     if descriptor is None:
         return
+    os.read(0, 1)
+    started = time.monotonic()
     interval = interval_seconds(interval)
     crate = "".join(c if c.isprintable() else "?" for c in crate[:128])
     truthy = {"1", "true", "TRUE", "yes", "YES", "on", "ON"}
@@ -199,5 +199,7 @@ def main():
 
 
 main()
-' "$interval" "$crate_name" "$verbose" "$show_sccache_stats" "$compiler_chain_message" "$$" "$started" "${compiler_cmd[@]}" </dev/null >/dev/null || true
+' "$interval" "$crate_name" "$verbose" "$show_sccache_stats" "$compiler_chain_message" "$$" "${compiler_cmd[@]}" 3>&2 2>/dev/null >/dev/null)
+wait "$!" || true
+exec {launch}>&-
 exec "${compiler_cmd[@]}" "$@"

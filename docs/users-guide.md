@@ -2179,6 +2179,14 @@ indefinitely. Optional cache statistics have a 0.2-second command budget and at
 most a 0.3-second reporting wait after compiler completion. Their output may be
 dropped. Elapsed time starts immediately before compiler launch.
 
+Standalone reporting supports Linux with Python 3, readable `/proc/self/fd` and
+a working `os.pidfd_open`. These requirements let the observer close inherited
+jobserver and lease descriptors and follow the original process without
+confusing it with a reused PID. When these facilities are unavailable, the
+compiler still runs with its original input and status. Heartbeats, verbose
+messages and cache statistics are then omitted. The observer waits for the
+wrapper to finish starting the helper before starting its clock.
+
 To compare standalone progress with an installed Buildlimits checkout, select
 its virtual environment explicitly. This test imports its actual heartbeat
 implementation and compares the shared active example, elapsed progression,

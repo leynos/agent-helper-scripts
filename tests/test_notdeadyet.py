@@ -3,6 +3,7 @@
 import itertools
 import os
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -267,32 +268,36 @@ def test_rust_command_keeps_compiler_admission(tmp_path: Path) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     ) as child:
-        last_progress = time.monotonic()
-        while True:
-            try:
-                _, stderr = child.communicate(timeout=30)
-                break
-            except subprocess.TimeoutExpired as pending:
-                # Admission heartbeats establish a healthy queued request. Only
-                # unexplained execution time consumes the smoke-test budget.
-                output = pending.stderr or b""
-                recent = output[-32768:]
-                lock_position = output.rfind(b"Blocking waiting for file lock")
-                compiling_position = max(
-                    output.rfind(b"Checking "), output.rfind(b"Compiling ")
-                )
-                if (
-                    b"waiting for a compile slot" in recent
-                    or lock_position > compiling_position
-                ):
-                    last_progress = time.monotonic()
-                if time.monotonic() - last_progress > 300:
-                    child.terminate()
-                    child.communicate(timeout=30)
-                    pytest.fail(
-                        "Rust smoke exceeded 300 seconds without queue progress"
-                    )
-        assert child.returncode == 0, stderr.decode()
+        _wait_for_compilation(child)
+
+
+def _wait_for_compilation(child: subprocess.Popen[bytes]) -> bytes:
+    """Wait for a Rust smoke test while admission continues to make progress."""
+    last_progress = time.monotonic()
+    while True:
+        try:
+            _, stderr = child.communicate(timeout=30)
+            break
+        except subprocess.TimeoutExpired as pending:
+            # Admission heartbeats establish a healthy queued request. Only
+            # unexplained execution time consumes the smoke-test budget.
+            output = pending.stderr or b""
+            recent = output[-32768:]
+            lock_position = output.rfind(b"Blocking waiting for file lock")
+            compiling_position = max(
+                output.rfind(b"Checking "), output.rfind(b"Compiling ")
+            )
+            if (
+                b"waiting for a compile slot" in recent
+                or lock_position > compiling_position
+            ):
+                last_progress = time.monotonic()
+            if time.monotonic() - last_progress > 300:
+                child.terminate()
+                child.communicate(timeout=30)
+                pytest.fail("Rust smoke exceeded 300 seconds without queue progress")
+    assert child.returncode == 0, stderr.decode()
+    return stderr
 
 
 @pytest.mark.parametrize("termination", [signal.SIGKILL, signal.SIGTERM, signal.SIGINT])
@@ -338,3 +343,39 @@ def test_stats_wait_cannot_emit_active_pulses(
     assert result.returncode == 0
     assert b"statistics" in result.stderr
     assert b"still compiling" not in result.stderr
+
+
+def test_direct_rust_wrapper_with_jobserver_descriptors(tmp_path: Path) -> None:
+    """The real Rust query retains the inherited admission chain and jobserver."""
+    compiler = shutil.which("rustc")
+    assert compiler
+    read, write = os.pipe()
+    try:
+        env = os.environ.copy()
+        for name in ("SCCACHE_DIR", "SCCACHE_BUCKET", "SCCACHE_WEBDAV_ENDPOINT"):
+            env.pop(name, None)
+        env["CARGO_MAKEFLAGS"] = f"-j --jobserver-auth={read},{write}"
+        command = [WRAPPER]
+        if wrapper := env.get("RUSTC_WRAPPER"):
+            command.append(wrapper)
+        source = tmp_path / "example.rs"
+        source.write_text("fn main() {}")
+        target = WRAPPER.parent / "target" / "heartbeat-smoke"
+        target.mkdir(parents=True, exist_ok=True)
+        output = target / f"example-{os.getpid()}.rmeta"
+        output.unlink(missing_ok=True)
+        command.extend([compiler, str(source), "--emit=metadata", "-o", str(output)])
+        with subprocess.Popen(
+            command,
+            env=env,
+            pass_fds=(read, write),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as child:
+            stderr = _wait_for_compilation(child)
+        assert output.is_file()
+        output.unlink()
+        assert b"jobserver" not in stderr.lower()
+    finally:
+        os.close(read)
+        os.close(write)
