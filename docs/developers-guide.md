@@ -211,7 +211,12 @@ enumeration closes inherited jobserver and lease descriptors before forking. A
 pidfd tracks completion. The observer compares the executable mapping, initial
 stack and argument region in the wrapper's procfs statistics to detect
 replacement without matching command text. It excludes observed pre-launch
-delays and uses the handed-off clock when scheduled late. If the two images are
+delays. The monotonic clock is read after each successful image read. A first
+sample that sees the compiler gives a conservative elapsed origin, but omits
+time since `exec`; a prior wrapper sample is retained when the image changes.
+Because procfs and clock reads cannot make the `exec` instant observable
+between samples, delayed sampling can over- or undercount actual runtime. Later
+pulses accumulate from the selected origin. If the two images are
 indistinguishable, reporting stays silent until exit. The clock uses Linux boot
 time throughout. Verbose startup errors are bounded.
 

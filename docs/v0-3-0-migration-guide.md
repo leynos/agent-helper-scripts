@@ -14,7 +14,12 @@ for absent or invalid input. When Buildlimits already owns progress and cache
 selection, remove the nested wrapper or set `RUSTC_HEARTBEAT_OWNER=external` to
 pass the command through unchanged. Standalone reporting requires Linux procfs,
 Python 3 with pidfd support and GNU `timeout`. The compiler can continue
-without diagnostics. See the
+without diagnostics. Elapsed time starts from the last observed wrapper sample
+or, if the observer first runs after `exec`, from a clock reading after its
+first compiler image sample. Procfs and clock sampling cannot identify the exact
+`exec` instant between observations, so elapsed can over- or undercount actual
+runtime when sampling is delayed. Later pulses accumulate from the selected
+origin. See the
 [standalone progress guide](users-guide.md#compiler-progress-with-notdeadyet).
 
 ## TypeScript skills moved to a separate catalogue

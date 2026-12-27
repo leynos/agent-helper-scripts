@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from types import ModuleType
 
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 
@@ -33,6 +33,30 @@ def _load_observer() -> ModuleType:
 OBSERVER = _load_observer()
 
 
+def test_named_protocol_preserves_the_compiler_tail() -> None:
+    """The wrapper protocol keeps compiler options intact after its separator."""
+    options = OBSERVER.parse_options(
+        [
+            "--interval",
+            ".1",
+            "--crate",
+            "example",
+            "--verbose",
+            "0",
+            "--message",
+            "chain",
+            "--parent",
+            "123",
+            "--",
+            "sccache",
+            "rustc",
+            "--crate-name",
+            "example",
+        ]
+    )
+    assert options.command == ("sccache", "rustc", "--crate-name", "example")
+
+
 @given(st.floats())
 def test_interval_is_finite_and_bounded(value: float) -> None:
     """Invalid values fall back and finite positive values saturate."""
@@ -53,36 +77,36 @@ def test_label_is_one_printable_line(value: str) -> None:
     assert OBSERVER.crate_label(result) == result
 
 
-def test_interval_policy_is_silent(monkeypatch) -> None:
-    """Even verbose mode leaves diagnostic delivery to the reporter."""
-    messages = []
-    monkeypatch.setenv("RUSTC_HEARTBEAT_VERBOSE", "1")
-    monkeypatch.setattr(OBSERVER, "write", messages.append)
+def test_interval_policy_returns_diagnostics_without_emitting() -> None:
+    """Interval validation returns a reason for the reporter to emit."""
     for value, expected in (("bad", 45), ("0.01", 0.1), ("999999", 86400)):
         interval, reason = OBSERVER.interval_seconds(value)
         assert interval == expected
         assert reason
-    assert messages == []
 
 
-def test_report_uses_injected_utc(monkeypatch) -> None:
+def test_report_uses_injected_utc() -> None:
     """The reporter combines the supplied UTC instant and monotonic elapsed time."""
     from unittest.mock import Mock
 
     stopping = Mock()
     stopping.wait.side_effect = [False, True]
     messages = []
-    monkeypatch.setattr(OBSERVER, "write", messages.append)
-    monkeypatch.setattr(OBSERVER, "clock", lambda: 25.9)
     options = {"interval": 1, "started": 21, "verbose": False, "crate": "example"}
-    OBSERVER.report(stopping, options, lambda: "2001-02-03T04:05:06Z")
+    OBSERVER.report(
+        stopping,
+        options,
+        lambda: "2001-02-03T04:05:06Z",
+        lambda: 25.9,
+        messages.append,
+    )
     assert messages == [
         "[rustc-heartbeat] crate=example still compiling at 2001-02-03T04:05:06Z elapsed=4s"
     ]
 
 
-def test_observer_resumes_after_image_sample(monkeypatch) -> None:
-    """A descheduled observer must not advance the start past compiler launch."""
+def test_observer_resumes_after_image_sample() -> None:
+    """Clock readings follow image reads and cannot precede a late launch."""
     from unittest.mock import Mock
 
     completion = Mock()
@@ -96,7 +120,167 @@ def test_observer_resumes_after_image_sample(monkeypatch) -> None:
         now = 15.0
         return sampled
 
-    monkeypatch.setattr(OBSERVER, "os", Mock(read=Mock(return_value=b"10.0")))
-    monkeypatch.setattr(OBSERVER, "clock", lambda: now)
-    monkeypatch.setattr(OBSERVER, "image_identity", sample)
-    assert OBSERVER.await_launch(123, "wrapper", completion) == 11.0
+    assert (
+        OBSERVER.await_launch(
+            123,
+            "wrapper",
+            completion,
+            monotonic_clock=lambda: now,
+            sample_identity=sample,
+            read_timestamp=lambda: 10.0,
+        )
+        == 15.0
+    )
+
+
+def test_first_compiler_sample_uses_a_post_sample_clock() -> None:
+    """A late first image sample cannot reuse an earlier clock reading."""
+    from unittest.mock import Mock
+
+    completion = Mock()
+    completion.poll.return_value = []
+    now = 10.0
+
+    def sample_identity(_parent):
+        """Model exec after the timestamp handoff and before image sampling."""
+        nonlocal now
+        now = 20.0
+        return "compiler"
+
+    assert (
+        OBSERVER.await_launch(
+            123,
+            "wrapper",
+            completion,
+            monotonic_clock=lambda: now,
+            sample_identity=sample_identity,
+            read_timestamp=lambda: 9.0,
+        )
+        == 20.0
+    )
+
+
+def test_late_compiler_sample_elapsed_accumulates_from_its_origin() -> None:
+    """Elapsed pulses accumulate from the first observed compiler image."""
+    from unittest.mock import Mock
+
+    completion = Mock()
+    completion.poll.return_value = []
+    started = OBSERVER.await_launch(
+        123,
+        "wrapper",
+        completion,
+        monotonic_clock=lambda: 30.0,
+        sample_identity=lambda _parent: "compiler",
+        read_timestamp=lambda: 10.0,
+    )
+    assert started == 30.0
+
+    stopping = Mock()
+    stopping.wait.side_effect = [False, False, True]
+    clock_values = iter((30.9, 31.9))
+    messages = []
+    OBSERVER.report(
+        stopping,
+        {"interval": 1, "started": started, "verbose": False, "crate": "example"},
+        lambda: "2001-02-03T04:05:06Z",
+        lambda: next(clock_values),
+        messages.append,
+    )
+    assert [message.rsplit("elapsed=", 1)[1] for message in messages] == ["0s", "1s"]
+
+
+@given(
+    st.lists(st.sampled_from(("match", "mismatch", "error", "complete")), max_size=24)
+)
+@example(["error", "error", "error"])
+@example(["error", "error", "match", "error", "error", "mismatch"])
+def test_launch_sampling_state_machine(outcomes: list[str]) -> None:
+    """Generated process samples preserve failure, reset, and launch rules."""
+    events = list(outcomes)
+    if not events or events[-1] != "complete":
+        events.append("complete")
+
+    class Completion:
+        """Model pidfd completion between image samples."""
+
+        def poll(self, timeout=0):
+            """Consume a completion event only when it is next in the trace."""
+            assert timeout in (0, 5), (
+                "poll takes milliseconds, including the retry delay"
+            )
+            if events and events[0] == "complete":
+                events.pop(0)
+                return True
+            return False
+
+    expected = _expected_launch_start(outcomes)
+    clock_values = iter(range(11, 50))
+
+    def sample_identity(_parent):
+        """Return or fail with the next generated process image outcome."""
+        event = events.pop(0)
+        if event == "error":
+            raise OSError("temporary process sample failure")
+        return "wrapper" if event == "match" else "compiler"
+
+    result = OBSERVER.await_launch(
+        123,
+        "wrapper",
+        Completion(),
+        monotonic_clock=lambda: next(clock_values),
+        sample_identity=sample_identity,
+        read_timestamp=lambda: 10.0,
+    )
+    assert result == expected
+
+
+def _expected_launch_start(outcomes: list[str]) -> float | None:
+    """Model the last confirmed wrapper sample across generated events."""
+    sample_times = iter(range(11, 50))
+    last_confirmed = None
+    consecutive_errors = 0
+    for event in outcomes:
+        if event == "complete":
+            return None
+        if event == "error" and consecutive_errors >= 2:
+            return None
+        if event == "error":
+            consecutive_errors += 1
+            continue
+
+        sampled_at = next(sample_times)
+        if event == "match":
+            last_confirmed = sampled_at
+            consecutive_errors = 0
+            continue
+        return last_confirmed if last_confirmed is not None else sampled_at
+    return None
+
+
+@given(
+    st.lists(
+        st.floats(
+            min_value=1, max_value=100_000, allow_nan=False, allow_infinity=False
+        ),
+        min_size=1,
+        max_size=12,
+    ).map(sorted)
+)
+def test_report_elapsed_is_monotonic(clock_values: list[float]) -> None:
+    """Generated non-decreasing clock readings produce non-decreasing pulses."""
+    from unittest.mock import Mock
+
+    stopping = Mock()
+    stopping.wait.side_effect = [False] * len(clock_values) + [True]
+    values = iter(clock_values)
+    messages = []
+    OBSERVER.report(
+        stopping,
+        {"interval": 1, "started": 0, "verbose": False, "crate": "example"},
+        lambda: "2001-02-03T04:05:06Z",
+        lambda: next(values),
+        messages.append,
+    )
+    elapsed = [int(message.rsplit("elapsed=", 1)[1][:-1]) for message in messages]
+    assert elapsed == sorted(elapsed)

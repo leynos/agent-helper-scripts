@@ -1,4 +1,8 @@
-"""Exercise the standalone compiler heartbeat through real child processes."""
+"""Exercise the Bash wrapper by launching real compiler-like child processes.
+
+These tests keep the ``notdeadyet`` process, stream, signal, and cache-composition
+boundaries observable instead of calling the embedded observer functions.
+"""
 
 import itertools
 import os

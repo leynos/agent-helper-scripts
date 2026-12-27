@@ -227,6 +227,42 @@ def test_stalled_python_releases_inherited_descriptors(tmp_path: Path) -> None:
         os.close(read)
 
 
+def test_unavailable_uptime_read_cannot_block_a_full_stderr_pipe(
+    tmp_path: Path,
+) -> None:
+    """A /proc/uptime open failure remains isolated from compiler startup."""
+    source = WRAPPER.read_text()
+    marker = " </proc/uptime; then"
+    assert source.count(marker) == 1
+    unavailable_uptime = tmp_path / "missing-uptime"
+    wrapper = tmp_path / "notdeadyet-missing-uptime"
+    wrapper.write_text(source.replace(marker, f' <"{unavailable_uptime}"; then'))
+    wrapper.chmod(0o700)
+
+    read, write = os.pipe()
+    try:
+        os.set_blocking(write, False)
+        try:
+            while True:
+                os.write(write, b"x" * 4096)
+        except BlockingIOError:
+            os.set_blocking(write, True)
+        child = subprocess.Popen(
+            [wrapper, "/bin/true"],
+            env={"PATH": os.environ["PATH"]},
+            stderr=write,
+        )
+        try:
+            assert child.wait(timeout=5) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    finally:
+        os.close(write)
+        os.close(read)
+
+
 def test_delay_before_exec_cannot_emit_a_pulse(tmp_path: Path) -> None:
     """Delay only the wrapper between its launch handoff and actual exec."""
     init = tmp_path / "delay"
@@ -238,10 +274,43 @@ def test_delay_before_exec_cannot_emit_a_pulse(tmp_path: Path) -> None:
         "BASH_ENV": str(init),
         "RUSTC_HEARTBEAT_SECS": ".1",
     }
-    first = _first_pulse(env)
-    assert first.startswith(b"launched\n")
-    assert b"elapsed=0s" in first
-    assert b"elapsed=1s" not in first
+    _assert_first_heartbeat_starts_at_zero(env)
+
+
+def _delayed_python3(tmp_path: Path, delay_seconds: float) -> Path:
+    """Delay the observer after it receives the wrapper's timestamp."""
+    actual = shutil.which("python3")
+    assert actual
+    shim = tmp_path / "python3"
+    shim.write_text(
+        f"#!{actual}\nimport os,sys,time\n"
+        "original=os.read\n"
+        "def delayed(fd,size):\n"
+        "    data=original(fd,size)\n"
+        f"    if fd==0: time.sleep({delay_seconds})\n"
+        "    return data\n"
+        "os.read=delayed\n"
+        "code=sys.argv[2]; sys.argv=sys.argv[2:]; exec(code)\n"
+    )
+    shim.chmod(0o700)
+    return shim
+
+
+def test_post_handoff_delays_use_first_compiler_sample(
+    tmp_path: Path,
+) -> None:
+    """Unobserved pre-launch delay is excluded when both processes run late."""
+    _delayed_python3(tmp_path, 1.4)
+    init = tmp_path / "delay-wrapper"
+    init.write_text(
+        "trap 'if [[ $BASH_COMMAND == \"exec \"*compiler_cmd* ]]; then sleep 1.2; fi' DEBUG\n"
+    )
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "BASH_ENV": str(init),
+        "RUSTC_HEARTBEAT_SECS": ".1",
+    }
+    _assert_first_heartbeat_starts_at_zero(env)
 
 
 def _first_pulse(env: dict[str, str]) -> bytes:
@@ -271,22 +340,17 @@ def _first_pulse(env: dict[str, str]) -> bytes:
                 child.kill()
 
 
-def test_late_observer_retains_launch_timestamp(tmp_path: Path) -> None:
-    """Delay the observer after launch while the actual compiler runs."""
-    shim = tmp_path / "python3"
-    actual = shutil.which("python3")
-    assert actual
-    shim.write_text(
-        f"#!{actual}\nimport os,sys,time\n"
-        "original=os.read\n"
-        "def delayed(fd, size):\n"
-        "    data=original(fd,size)\n"
-        "    if fd==0: time.sleep(1.2)\n"
-        "    return data\n"
-        "os.read=delayed\n"
-        "code=sys.argv[2]; sys.argv=sys.argv[2:]; exec(code)\n"
-    )
-    shim.chmod(0o700)
+def _assert_first_heartbeat_starts_at_zero(env: dict[str, str]) -> None:
+    """Verify that observer startup is excluded from the first pulse."""
+    lines = _first_pulse(env).splitlines()
+    assert next(x for x in lines if b"still compiling" in x).endswith(b"elapsed=0s")
+
+
+def test_late_observer_starts_elapsed_at_compiler_sample_lower_bound(
+    tmp_path: Path,
+) -> None:
+    """A late observer starts from its first compiler image observation."""
+    _delayed_python3(tmp_path, 1.2)
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUSTC_HEARTBEAT_SECS": ".1"}
     result = subprocess.run(
         [WRAPPER, "sleep", "1.8"],
@@ -295,8 +359,10 @@ def test_late_observer_retains_launch_timestamp(tmp_path: Path) -> None:
         check=True,
         timeout=6,
     )
-    assert b"elapsed=1s" in result.stderr
-    assert b"elapsed=0s" not in result.stderr
+    heartbeats = [
+        line for line in result.stderr.splitlines() if b"still compiling" in line
+    ]
+    assert heartbeats[0].endswith(b"elapsed=0s")
 
 
 def test_verbose_bootstrap_failure(tmp_path: Path) -> None:

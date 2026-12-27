@@ -2177,7 +2177,13 @@ compiler finish normally. Active reporting ends when the compiler exits. A
 stalled diagnostic reader cannot hold compiler startup or keep the wrapper open
 indefinitely. Optional cache statistics have a 0.2-second command budget and at
 most a 0.3-second reporting wait after compiler completion. Their output may be
-dropped. Elapsed time starts immediately before compiler launch.
+dropped. The observer uses its last confirmed wrapper sample as the elapsed
+origin when it sees the wrapper before `exec`. If it first runs after `exec`,
+it samples the clock after the first compiler image read; that late-observer
+case omits time since the actual launch. Process-image reads and clock reads
+cannot identify the exact `exec` instant between observations, so elapsed can
+over- or undercount actual runtime when sampling is delayed. Later pulses
+accumulate from the selected origin.
 
 Standalone reporting requires Linux, GNU `timeout`, Python 3 with working
 `os.pidfd_open`, readable `/proc/self/fd` and `/proc/uptime`, and access to the
