@@ -5,6 +5,18 @@ this repository behave, and what to do about work produced under the previous
 behaviour. It documents changes staged for the next release and is not yet
 published as a tagged version.
 
+## notdeadyet progress follows the shared convention
+
+Standalone `[rustc-heartbeat]` lines now include whole `elapsed=<N>s` values.
+Allow this field in log parsers. `RUSTC_HEARTBEAT_SECS` accepts positive finite
+values, clamps them to 0.1 through 86,400 seconds and defaults to 45 seconds
+for absent or invalid input. When Buildlimits already owns progress and cache
+selection, remove the nested wrapper or set `RUSTC_HEARTBEAT_OWNER=external` to
+pass the command through unchanged. Standalone reporting requires Linux procfs,
+Python 3 with pidfd support and GNU `timeout`. The compiler can continue
+without diagnostics. See the
+[standalone progress guide](users-guide.md#compiler-progress-with-notdeadyet).
+
 ## TypeScript skills moved to a separate catalogue
 
 The following skills have been removed from this repository and are now

@@ -201,6 +201,27 @@ distinction visible when adding new bootstrap behaviour.
 
 ## Script responsibilities
 
+### `notdeadyet`
+
+Keep the wrapper directly copyable. The Rust bootstrap installs this one file.
+Bash composes the command, hands off the launch timestamp from `/proc/uptime`
+and replaces itself with the compiler. The embedded Python 3 observer runs
+under a two-second GNU `timeout` during bootstrap. Linux `/proc/self/fd`
+enumeration closes inherited jobserver and lease descriptors before forking. A
+pidfd tracks completion. The observer compares the executable mapping, initial
+stack and argument region in the wrapper's procfs statistics to detect
+replacement without matching command text. It excludes observed pre-launch
+delays and uses the handed-off clock when scheduled late. If the two images are
+indistinguishable, reporting stays silent until exit. The clock uses Linux boot
+time throughout. Verbose startup errors are bounded.
+
+Exercise the embedded functions with `tests/test_notdeadyet_properties.py`. The
+lifecycle tests inject failed and stalled interpreters and delayed launches.
+The direct Rust and Cargo smoke tests keep shared admission. Set
+`BUILDLIMITS_CONTRACT_PYTHON` to the sibling checkout's virtual environment
+interpreter to run `tests/test_notdeadyet_buildlimits_contract.py`. Use the
+paired revision recorded on the pull request.
+
 ### `rust-entrypoint`
 
 - Dispatches to `rust-entrypoint-system`, `rust-entrypoint-home`, or both based

@@ -1,6 +1,7 @@
 """Process identity and inherited resources across compiler execution."""
 
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -192,3 +193,135 @@ def test_delayed_helper_exit_excluded_from_elapsed(tmp_path: Path) -> None:
     assert result.stderr.startswith(b"launched\n")
     assert b"elapsed=0s" in result.stderr
     assert b"elapsed=1s" not in result.stderr
+
+
+def test_stalled_python_releases_inherited_descriptors(tmp_path: Path) -> None:
+    """A stalled bootstrap cannot hold the compiler or its jobserver open."""
+    shim = tmp_path / "python3"
+    shim.write_text("#!/bin/sh\nexec sleep 5\n")
+    shim.chmod(0o700)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    read, write = os.pipe()
+    try:
+        started = time.monotonic()
+        result = subprocess.run(
+            [WRAPPER, "bash", "-c", "echo done; exit 7"],
+            pass_fds=(write,),
+            env=env,
+            capture_output=True,
+            check=False,
+            timeout=7,
+        )
+        assert time.monotonic() - started < 4
+        assert result.returncode == 7
+        assert result.stdout == b"done\n"
+    finally:
+        os.close(write)
+        os.close(read)
+
+
+def test_delay_before_exec_cannot_emit_a_pulse(tmp_path: Path) -> None:
+    """Delay only the wrapper between its launch handoff and actual exec."""
+    init = tmp_path / "delay"
+    init.write_text(
+        """trap 'if [[ $BASH_COMMAND == "exec "*compiler_cmd* ]]; then sleep 1.2; fi' DEBUG\n"""
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "BASH_ENV": str(init),
+        "RUSTC_HEARTBEAT_SECS": ".1",
+    }
+    first = _first_pulse(env)
+    assert first.startswith(b"launched\n")
+    assert b"elapsed=0s" in first
+    assert b"elapsed=1s" not in first
+
+
+def _first_pulse(env: dict[str, str]) -> bytes:
+    """Hold the compiler open until its first complete heartbeat or the deadline."""
+    deadline = time.monotonic() + 6
+    with subprocess.Popen(
+        [WRAPPER, "/bin/sh", "-c", "echo launched >&2; read -r done"],
+        env=env,
+        stdin=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as child:
+        assert child.stderr and child.stdin
+        data = b""
+        try:
+            while b"still compiling" not in data or not data.endswith(b"\n"):
+                remaining = max(0, deadline - time.monotonic())
+                assert select.select([child.stderr], [], [], remaining)[0], data
+                chunk = os.read(child.stderr.fileno(), 4096)
+                assert chunk, data
+                data += chunk
+            child.stdin.write(b"done\n")
+            child.stdin.close()
+            assert child.wait(timeout=max(0, deadline - time.monotonic())) == 0
+            return data
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def test_late_observer_retains_launch_timestamp(tmp_path: Path) -> None:
+    """Delay the observer after launch while the actual compiler runs."""
+    shim = tmp_path / "python3"
+    actual = shutil.which("python3")
+    assert actual
+    shim.write_text(
+        f"#!{actual}\nimport os,sys,time\n"
+        "original=os.read\n"
+        "def delayed(fd, size):\n"
+        "    data=original(fd,size)\n"
+        "    if fd==0: time.sleep(1.2)\n"
+        "    return data\n"
+        "os.read=delayed\n"
+        "code=sys.argv[2]; sys.argv=sys.argv[2:]; exec(code)\n"
+    )
+    shim.chmod(0o700)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUSTC_HEARTBEAT_SECS": ".1"}
+    result = subprocess.run(
+        [WRAPPER, "sleep", "1.8"],
+        env=env,
+        capture_output=True,
+        check=True,
+        timeout=6,
+    )
+    assert b"elapsed=1s" in result.stderr
+    assert b"elapsed=0s" not in result.stderr
+
+
+def test_verbose_bootstrap_failure(tmp_path: Path) -> None:
+    """An unavailable interpreter is visible when diagnostics are requested."""
+    shim = tmp_path / "python3"
+    shim.write_text("#!/bin/sh\nexit 1\n")
+    shim.chmod(0o700)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUSTC_HEARTBEAT_VERBOSE": "1"}
+    result = subprocess.run(
+        [WRAPPER, "true"], env=env, capture_output=True, check=True, timeout=5
+    )
+    assert b"observer unavailable" in result.stderr
+
+
+def test_transient_procfs_failure_does_not_cancel_reporting(tmp_path: Path) -> None:
+    """One unavailable image sample during exec must not disable later pulses."""
+    shim = tmp_path / "python3"
+    actual = shutil.which("python3")
+    assert actual
+    shim.write_text(
+        f"#!{actual}\nimport builtins,sys\n"
+        "original=builtins.open\n"
+        "samples=0\n"
+        "def sample(path,*args,**kwargs):\n"
+        "    global samples\n"
+        "    if str(path).endswith('/stat'):\n"
+        "        samples+=1\n"
+        "        if samples==2: raise PermissionError()\n"
+        "    return original(path,*args,**kwargs)\n"
+        "builtins.open=sample\n"
+        "code=sys.argv[2]; sys.argv=sys.argv[2:]; exec(code)\n"
+    )
+    shim.chmod(0o700)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUSTC_HEARTBEAT_SECS": ".1"}
+    assert b"still compiling" in _first_pulse(env)
