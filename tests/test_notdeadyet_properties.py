@@ -93,7 +93,18 @@ def test_clock_uses_injected_boottime_readings() -> None:
         assert clock_id == OBSERVER.time.CLOCK_BOOTTIME
         return next(samples)
 
-    assert [OBSERVER.clock(read), OBSERVER.clock(read)] == [12.25, 13.75]
+    from types import SimpleNamespace
+
+    wakeups = iter((False, True))
+    lines = []
+    OBSERVER.report(
+        SimpleNamespace(wait=lambda _: next(wakeups)),
+        OBSERVER.Pulse(1, OBSERVER.clock(read), "demo"),
+        lambda: "utc",
+        lambda: OBSERVER.clock(read),
+        lines.append,
+    )
+    assert lines == ["[rustc-heartbeat] crate=demo still compiling at utc elapsed=1s"]
 
 
 def test_observer_resumes_after_image_sample() -> None:
@@ -119,7 +130,7 @@ def test_observer_resumes_after_image_sample() -> None:
             monotonic_clock=lambda: now,
             sample_identity=sample,
             read_timestamp=lambda: 10.0,
-        )
+        ).started
         == 15.0
     )
 
@@ -146,7 +157,7 @@ def test_first_compiler_sample_uses_a_post_sample_clock() -> None:
             monotonic_clock=lambda: now,
             sample_identity=sample_identity,
             read_timestamp=lambda: 9.0,
-        )
+        ).started
         == 20.0
     )
 
@@ -177,7 +188,7 @@ def test_confirmed_wrapper_sample_survives_a_later_clock_gap() -> None:
         read_timestamp=lambda: 10.0,
     )
 
-    assert started == 11.0
+    assert started.started == 11.0
     assert timeouts == [0, 5, 0]
 
 
@@ -195,7 +206,7 @@ def test_late_compiler_sample_elapsed_accumulates_from_its_origin() -> None:
         sample_identity=lambda _parent: "compiler",
         read_timestamp=lambda: 10.0,
     )
-    assert started == 30.0
+    assert started.started == 30.0
 
     stopping = Mock()
     stopping.wait.side_effect = [False, False, True]
@@ -203,7 +214,7 @@ def test_late_compiler_sample_elapsed_accumulates_from_its_origin() -> None:
     messages = []
     OBSERVER.report(
         stopping,
-        OBSERVER.Pulse(1, started, "example"),
+        OBSERVER.Pulse(1, started.started, "example"),
         lambda: "2001-02-03T04:05:06Z",
         lambda: next(clock_values),
         messages.append,
@@ -253,7 +264,7 @@ def test_launch_sampling_state_machine(outcomes: list[str]) -> None:
         sample_identity=sample_identity,
         read_timestamp=lambda: 10.0,
     )
-    assert result == expected
+    assert result.started == expected
 
 
 def _expected_launch_start(outcomes: list[str]) -> float | None:
@@ -363,6 +374,6 @@ def test_verbose_clamp_reports_the_effective_interval_before_the_chain() -> None
     """Announce the effective limit even when no heartbeat is due."""
     lines = []
     OBSERVER.announce(
-        OBSERVER.Pulse(0.1, None, "demo", True, "clamped", "chain"), lines.append
+        OBSERVER.Pulse(0.1, None, "demo", True, "clamped"), lines.append, "chain"
     )
     assert lines == ["[rustc-heartbeat] interval clamped to 0.1 seconds", "chain"]

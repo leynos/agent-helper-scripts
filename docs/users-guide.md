@@ -2206,8 +2206,10 @@ cache, the relay retains that decision for verbose diagnostics even if the
 observer fails to start. A stalled reader can cause these warnings to be
 dropped. Without GNU `timeout` the wrapper omits even verbose warnings because
 it cannot bound their delivery. The relay checks for compiler exit even after
-progress begins. It allows up to 400 ms for final statistics after detecting
-exit. A missing pulse alone cannot establish completion.
+progress begins. A timed-out line is dropped once. The relay still accepts
+later pulses if the reader recovers. It allows up to 400 ms for final
+statistics after detecting exit. A missing pulse alone cannot establish
+completion.
 
 To compare standalone progress with an installed Buildlimits checkout, select
 its virtual environment explicitly. This test imports its actual heartbeat

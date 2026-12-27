@@ -269,6 +269,26 @@ The wrapper and observer handle failures at these boundaries.
   timeout or launch error permits a verbose notice. The observer bounds both
   worker joins and exits even when stderr remains blocked.
 
+The Bash policy units are `use_external_owner`, `select_compiler_chain`,
+`extract_crate_label` and `launch_observer`. Their headers document process
+replacement, output variables, procfs reads and background descriptor handling.
+The entry point supplies ownership settings, helper commands and timing
+budgets. No temporary stdin files are created. The compiler retains its
+original stdin.
+
+The embedded observer keeps descriptor preparation and readiness delivery apart
+from monitoring. `LaunchResult` distinguishes an observed image, completion
+before launch was observed and unavailable sampling. Only an observed image
+supplies an elapsed origin. `Pulse` holds scheduling data. The diagnostic chain
+text is passed separately to presentation. Statistics remain a separate step.
+
+`tests/test_notdeadyet_boundaries.py` exercises cache and label selection by
+sourcing the wrapper and injects descriptor and handshake operations. External
+owner replacement and observer launch use the end-to-end lifecycle tests
+because their contract includes process identity, signal delivery and
+descriptor EOF. Mocking those boundaries would omit the behaviours these units
+must preserve.
+
 Exercise the embedded functions with `tests/test_notdeadyet_properties.py`.
 `tests/notdeadyet_support.py` loads the Python observer embedded in the
 single-file wrapper for monitor, clock and output tests. The wrapper supplies

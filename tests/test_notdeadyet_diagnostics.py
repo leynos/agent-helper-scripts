@@ -117,9 +117,10 @@ def test_verbose_cache_composition_message_survives_missing_uptime(
         interpreter.unlink()
         interpreter.write_text("#!/bin/sh\nexit 1\n")
         interpreter.chmod(0o700)
+    cache_log = tmp_path / "cache-invocations"
     if sccache_is_available:
         sccache = bin_dir / "sccache"
-        sccache.write_text('#!/bin/sh\nexec "$@"\n')
+        sccache.write_text('#!/bin/sh\necho "$1" >> "$CACHE_LOG"\nexec "$@"\n')
         sccache.chmod(0o700)
     compiler = tmp_path / "compiler"
     compiler.write_text("#!/bin/sh\nprintf prefix:\n/bin/cat\nexit 7\n")
@@ -131,6 +132,7 @@ def test_verbose_cache_composition_message_survives_missing_uptime(
         check=False,
         env={
             "PATH": path,
+            "CACHE_LOG": str(cache_log),
             "SCCACHE_DIR": str(tmp_path),
             "RUSTC_HEARTBEAT_VERBOSE": "1",
         },
@@ -138,6 +140,8 @@ def test_verbose_cache_composition_message_survives_missing_uptime(
     )
     assert result.returncode == 7
     assert result.stdout == b"prefix:source"
+    invocations = cache_log.read_text().splitlines() if cache_log.exists() else []
+    assert invocations == ([str(compiler)] if sccache_is_available else [])
     for message in expected_messages:
         assert message.encode() in result.stderr
 

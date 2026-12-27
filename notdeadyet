@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Wrap rustc with heartbeat logging and optional cache statistics while preserving
+# arguments, stdin, streams, signals and status. The relay bounds background output
+# lifetime without staging stdin in temporary files. Bash launches the embedded
+# Python observer only for standalone progress.
 # Standalone mode may add sccache and heartbeat reporting; external ownership
 # passes through without adding a second cache or ticker.
 observer='
@@ -79,6 +83,17 @@ def open_compiler(parent):
     except ProcessLookupError:
         return os.open(os.devnull, os.O_RDONLY)
 
+class LaunchState(enum.Enum):
+    """Distinguish observed launch, early completion and unavailable sampling."""
+    ACTIVE = "active"
+    COMPLETE = "complete"
+    UNAVAILABLE = "unavailable"
+
+class LaunchResult(NamedTuple):
+    """Carry a sampled origin only when a compiler image was observed."""
+    state: LaunchState
+    started: Optional[float] = None
+
 def await_launch(parent, mapping, completion, monotonic_clock, sample_identity, read_timestamp):
     """Wait for a compiler image while excluding unobserved wrapper delay.
 
@@ -91,7 +106,7 @@ def await_launch(parent, mapping, completion, monotonic_clock, sample_identity, 
     """
     started = read_timestamp()
     if started is None:
-        return None
+        return LaunchResult(LaunchState.UNAVAILABLE)
     failed_samples = 0
     has_confirmed_wrapper_sample = False
     while not completion.poll(0):
@@ -99,20 +114,20 @@ def await_launch(parent, mapping, completion, monotonic_clock, sample_identity, 
             identity = sample_identity(parent)
             sampled_at = monotonic_clock()
             if identity != mapping:
-                return started if has_confirmed_wrapper_sample else sampled_at
+                return LaunchResult(LaunchState.ACTIVE, started if has_confirmed_wrapper_sample else sampled_at)
         except OSError:
             # Process statistics can be temporarily inaccessible during exec.
             # Only a successful sample can establish that launch is pending.
             failed_samples += 1
             if failed_samples >= 3:
-                return None
+                return LaunchResult(LaunchState.UNAVAILABLE)
         else:
             failed_samples = 0
             started = sampled_at
             has_confirmed_wrapper_sample = True
         if completion.poll(LAUNCH_POLL_MS):
             break
-    return None
+    return LaunchResult(LaunchState.COMPLETE)
 
 def diagnostic(data):
     """Send raw bytes to the private relay pipe."""
@@ -144,20 +159,19 @@ class Pulse(NamedTuple):
     crate: str
     verbose: bool = False
     reason: Optional[str] = None
-    message: str = ""
 
-def announce(options, emit):
+def announce(options, emit, message=""):
     """Report the selected interval and compiler chain."""
     if options.reason == "invalid":
         emit(f"[rustc-heartbeat] invalid interval, using {DEFAULT_INTERVAL} seconds")
     elif options.reason == "clamped":
         emit("[rustc-heartbeat] interval clamped to {} seconds".format(options.interval))
-    emit(options.message)
+    emit(message)
 
-def report(stopping, options, now_utc, monotonic_clock, emit):
+def report(stopping, options, now_utc, monotonic_clock, emit, message=""):
     """Emit periodic pulses from injected time and output sources."""
     if options.verbose:
-        announce(options, emit)
+        announce(options, emit, message)
     if options.started is None:
         return
     while not stopping.wait(options.interval):
@@ -252,21 +266,29 @@ def supervise(request, sample, close_fd, detach=detach_observer, ready=select.se
     close_fd(descriptor)
     return None
 
-def main(arguments, *, install=signal.signal, read_input=os.read, sink=diagnostic,
-         thread=threading.Thread, event=threading.Event, sample=image_identity,
-         list_fds=os.listdir, close_fd=os.close, now=clock, now_utc=utc_timestamp):
-    """Return statistics options only after detached monitoring completes."""
+def prepare_observer(list_fds, close_fd, install):
+    """Close inherited handles and protect diagnostic work from cancellation."""
     close_inherited(list_fds, close_fd)
     if not hasattr(os, "pidfd_open"):
         raise OSError("pidfd unavailable")
     for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
         install(signum, signal.SIG_IGN)
+
+def announce_readiness(sink):
+    """Return whether the private relay accepted the complete handshake."""
+    return write_bytes(b"ready\n", sink)
+
+def main(arguments, *, install=signal.signal, read_input=os.read, sink=diagnostic,
+         thread=threading.Thread, event=threading.Event, sample=image_identity,
+         list_fds=os.listdir, close_fd=os.close, now=clock, now_utc=utc_timestamp):
+    """Return statistics options only after detached monitoring completes."""
+    prepare_observer(list_fds, close_fd, install)
     request = start_request(arguments, read_input)
     descriptor = supervise(request, sample, close_fd)
     if descriptor is None:
         return None
     try:
-        if write_bytes(b"ready\n", sink):
+        if announce_readiness(sink):
             monitor(request.options, descriptor, request.mapping, now=now, sample=sample,
                     read=lambda: request.stamp, emit=lambda line: write(line, sink),
                     now_utc=now_utc, thread=thread, event=event)
@@ -279,25 +301,25 @@ def make_pulse(options, started):
     verbose = options.verbose in TRUTHY
     if started is not None or verbose:
         interval, reason = interval_seconds(options.interval or DEFAULT_INTERVAL)
-        return Pulse(interval, started, crate_label(options.crate), verbose, reason, options.message)
+        return Pulse(interval, started, crate_label(options.crate), verbose, reason)
 
 def monitor(options, descriptor, mapping, *, now, sample, read, emit,
             now_utc=utc_timestamp, thread=threading.Thread, event=threading.Event):
     """Report progress until the compiler pidfd completes."""
     completion = select.poll()
     completion.register(descriptor, select.POLLIN)
-    started = await_launch(options.parent, mapping, completion, now, sample, read)
-    pulse = make_pulse(options, started)
+    launch = await_launch(options.parent, mapping, completion, now, sample, read)
+    pulse = make_pulse(options, launch.started)
     if pulse is not None:
-        observe(completion, pulse, now_utc, now, emit, thread=thread, event=event)
+        observe(completion, pulse, now_utc, now, emit, thread=thread, event=event, message=options.message)
     elif not completion.poll(0):
         completion.poll()
 
 def observe(completion, pulse, now_utc, monotonic_clock, emit, *,
-            thread=threading.Thread, event=threading.Event):
+            thread=threading.Thread, event=threading.Event, message=""):
     """Run the heartbeat reporter until the compiler pidfd completes."""
     stopping = event()
-    args = (stopping, pulse, now_utc, monotonic_clock, emit)
+    args = (stopping, pulse, now_utc, monotonic_clock, emit, message)
     reporter = thread(target=report, args=args, daemon=True)
     reporter.start()
     completion.poll()
@@ -317,83 +339,147 @@ if __name__ == "__main__":
     os._exit(0)
 '
 
-if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
+# Purpose:
+#   Hand the original invocation to the selected external owner.
+# Parameters:
+#   $1 owner, remaining arguments compiler invocation.
+# Returns:
+#   0 when standalone should continue.
+# Side effects:
+#   Replaces this process in external mode.
+use_external_owner() {
+  local owner=$1
+  shift
+  if [[ $owner == external ]]; then exec "$@"; fi
+}
 
-set -euo pipefail
-if [[ "${RUSTC_HEARTBEAT_OWNER:-}" == external ]]; then exec "$@"; fi
-compiler_cmd=("$1")
-shift
-interval="${RUSTC_HEARTBEAT_SECS:-}"
-verbose="${RUSTC_HEARTBEAT_VERBOSE:-0}"
-crate_name="unknown"
-cache_notice=()
-if [[ "${compiler_cmd[0]##*/}" != sccache && -n "${SCCACHE_BUCKET:-}${SCCACHE_WEBDAV_ENDPOINT:-}${SCCACHE_DIR:-}" ]]; then
-  if command -v sccache >/dev/null 2>&1; then
-    compiler_cmd=(sccache "${compiler_cmd[@]}")
-    compiler_chain_message="[rustc-heartbeat] Auto-wrapping compiler with sccache because SCCACHE_BUCKET, SCCACHE_WEBDAV_ENDPOINT or SCCACHE_DIR is set. "
-  else
-    compiler_chain_message="[rustc-heartbeat] sccache is unavailable; proceeding without it. [rustc-heartbeat] "
-  fi
-  cache_notice=("${compiler_chain_message}Compiler chain: ${compiler_cmd[*]}")
-fi
-compiler_chain_message="${cache_notice[0]:-[rustc-heartbeat] Compiler chain: ${compiler_cmd[*]}}"
-# Extract metadata without consuming or rewriting the compiler input.
-for ((i=1; i<=$#; i++)); do
-  if [[ "${!i}" == "--crate-name" ]]; then
-    j=$((i + 1))
-    crate_name="${!j:-unknown}"
-  fi
-done
-
-# Without timeout even a diagnostic about its absence could stall startup.
-if ! command -v timeout >/dev/null 2>&1; then exec "${compiler_cmd[@]}" "$@"; fi
-
-observer_options=("--interval=$interval" "--crate=$crate_name"
-  "--verbose=$verbose" "--message=$compiler_chain_message" "--parent=$$")
-case "${RUSTC_HEARTBEAT_SCCACHE_STATS:-0}" in
-  1|true|TRUE|yes|YES|on|ON)
-    if [[ "${compiler_cmd[0]##*/}" == "sccache" ]]; then
-      observer_options+=("--statistics-command=${compiler_cmd[0]}")
+# Purpose:
+#   Select the standalone cache composition.
+# Parameters:
+#   $1 compiler, $2 cache settings, $3 cache executable.
+# Returns:
+#   0.
+# Side effects:
+#   Sets compiler_cmd, cache_notice and compiler_chain_message.
+select_compiler_chain() {
+  local compiler=$1 cache_settings=$2 cache_binary=$3
+  compiler_cmd=("$compiler")
+  cache_notice=()
+  if [[ "${compiler_cmd[0]##*/}" != sccache && -n "$cache_settings" ]]; then
+    if command -v "$cache_binary" >/dev/null 2>&1; then
+      compiler_cmd=("$cache_binary" "${compiler_cmd[@]}")
+      compiler_chain_message="[rustc-heartbeat] Auto-wrapping compiler with sccache because SCCACHE_BUCKET, SCCACHE_WEBDAV_ENDPOINT or SCCACHE_DIR is set. "
+    else
+      compiler_chain_message="[rustc-heartbeat] sccache is unavailable; proceeding without it. [rustc-heartbeat] "
     fi
-    ;;
-esac
-# Snapshot the wrapper before exec without waiting for the observer.
-if { stat=$(</proc/$$/stat); } 2>/dev/null && [[ $stat == *") "* ]]; then
-  read -ra fields <<<"${stat##*) }"
-  if (( ${#fields[@]} < 46 )); then exec "${compiler_cmd[@]}" "$@"; fi
-  if read -r stamp _ 2>/dev/null </proc/uptime; then started=$stamp; else started=-; fi
-  (
-    for path in /proc/self/fd/*; do
-      fd=${path##*/}
-      if ((fd > 3)); then exec {fd}>&-; fi
-    done
-    # Only the relay borrows stderr. The interpreter gets a private pipe.
-    relay() {
-      while true; do
-        IFS= read -rt 0.2 marker && break
-        if (( $? <= 128 )) || [[ ! -e /proc/$$/exe ]]; then
-          case "$verbose" in
-            1|true|TRUE|yes|YES|on|ON)
-              timeout --signal=KILL 0.1 /usr/bin/printf '%s\n' "${cache_notice[@]}" \
-                '[rustc-heartbeat] observer unavailable, continuing without progress' || true ;;
-          esac
-          return
-        fi
+    cache_notice=("${compiler_chain_message}Compiler chain: ${compiler_cmd[*]}")
+  fi
+  compiler_chain_message="${cache_notice[0]:-[rustc-heartbeat] Compiler chain: ${compiler_cmd[*]}}"
+}
+
+# Purpose:
+#   Read crate metadata without consuming compiler stdin.
+# Parameters:
+#   Compiler argument vector.
+# Returns:
+#   0.
+# Side effects:
+#   Sets crate_name.
+extract_crate_label() {
+  crate_name="unknown"
+  local i j
+  for ((i=1; i<=$#; i++)); do
+    if [[ "${!i}" == "--crate-name" ]]; then
+      j=$((i + 1))
+      crate_name="${!j:-unknown}"
+    fi
+  done
+}
+
+# Purpose:
+#   Snapshot the wrapper and launch its private diagnostic relay.
+# Parameters:
+#   $1 interval, $2 verbose, $3 statistics, then helper paths and budgets.
+# Returns:
+#   0 when optional observation is unavailable.
+# Side effects:
+#   Reads procfs, closes inherited descriptors and starts background work.
+launch_observer() {
+  local interval=$1 verbose=$2 stats=$3 timeout_binary=$4 python_binary=$5
+  local print_binary=$6 cat_binary=$7 bootstrap_budget=$8 poll_interval=$9
+  local write_budget=${10} drain_budget=${11}
+  observer_options=("--interval=$interval" "--crate=$crate_name"
+    "--verbose=$verbose" "--message=$compiler_chain_message" "--parent=$$")
+  case "$stats" in
+    1|true|TRUE|yes|YES|on|ON)
+      if [[ "${compiler_cmd[0]##*/}" == "sccache" ]]; then
+        observer_options+=("--statistics-command=${compiler_cmd[0]}")
+      fi
+      ;;
+  esac
+  # Snapshot the wrapper before exec without waiting for the observer.
+  if { stat=$(</proc/$$/stat); } 2>/dev/null && [[ $stat == *") "* ]]; then
+    read -ra fields <<<"${stat##*) }"
+    if (( ${#fields[@]} < 46 )); then return 0; fi
+    if read -r stamp _ 2>/dev/null </proc/uptime; then started=$stamp; else started=-; fi
+    (
+      for path in /proc/self/fd/*; do
+        fd=${path##*/}
+        if ((fd > 3)); then exec {fd}>&-; fi
       done
-      [[ $marker == ready ]] || return 0
-      # Keep checking after readiness, even when the reporter stops.
-      while [[ -e /proc/$$/exe ]]; do
-        if IFS= read -rt 0.2 line; then
-          timeout --signal=KILL 0.1 /usr/bin/printf '%s\n' "$line" || return 0
-        elif (( $? <= 128 )); then return 0
-        fi
-      done
-      # Permit the bounded statistics worker to finish after compiler exit.
-      exec timeout --signal=KILL 0.4 /bin/cat
-    }
-    relay < <(exec timeout --signal=KILL 2 python3 -c "$observer" \
-      "${observer_options[@]}" -- "${compiler_cmd[@]}" 3>&1 >/dev/null \
-      <<<"$started ${fields[19]} ${fields[23]} ${fields[25]} ${fields[45]}")
-  ) >&2 2>/dev/null 3>&- </dev/null &
+      # Only the relay borrows stderr. The interpreter gets a private pipe.
+      # Purpose:
+      #   Relay bounded diagnostics until compiler completion.
+      # Parameters:
+      #   Private observer stream on stdin, budgets from launch_observer.
+      # Returns:
+      #   0 when delivery or observation ends.
+      # Side effects:
+      #   Polls procfs and writes stderr through bounded helper processes.
+      relay() {
+        while true; do
+          IFS= read -rt "$poll_interval" marker && break
+          if (( $? <= 128 )) || [[ ! -e /proc/$$/exe ]]; then
+            case "$verbose" in
+              1|true|TRUE|yes|YES|on|ON)
+                "$timeout_binary" --signal=KILL "$write_budget" "$print_binary" '%s\n' "${cache_notice[@]}" \
+                  '[rustc-heartbeat] observer unavailable, continuing without progress' || true ;;
+            esac
+            return
+          fi
+        done
+        [[ $marker == ready ]] || return 0
+        # Keep checking after readiness, even when the reporter stops.
+        while [[ -e /proc/$$/exe ]]; do
+          if IFS= read -rt "$poll_interval" line; then
+            "$timeout_binary" --signal=KILL "$write_budget" "$print_binary" '%s\n' "$line" || {
+              # A slow reader can recover. Drop this line without replaying it.
+              case $? in
+                124|137) continue ;;
+                *) return 0 ;;
+              esac
+            }
+          elif (( $? <= 128 )); then return 0
+          fi
+        done
+        # Permit the bounded statistics worker to finish after compiler exit.
+        exec "$timeout_binary" --signal=KILL "$drain_budget" "$cat_binary"
+      }
+      relay < <(exec "$timeout_binary" --signal=KILL "$bootstrap_budget" "$python_binary" -c "$observer" \
+        "${observer_options[@]}" -- "${compiler_cmd[@]}" 3>&1 >/dev/null \
+        <<<"$started ${fields[19]} ${fields[23]} ${fields[25]} ${fields[45]}")
+    ) >&2 2>/dev/null 3>&- </dev/null &
+  fi
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
+set -euo pipefail
+use_external_owner "${RUSTC_HEARTBEAT_OWNER:-}" "$@"
+select_compiler_chain "$1" "${SCCACHE_BUCKET:-}${SCCACHE_WEBDAV_ENDPOINT:-}${SCCACHE_DIR:-}" sccache
+shift
+extract_crate_label "$@"
+if command -v timeout >/dev/null 2>&1; then
+  launch_observer "${RUSTC_HEARTBEAT_SECS:-}" "${RUSTC_HEARTBEAT_VERBOSE:-0}" \
+    "${RUSTC_HEARTBEAT_SCCACHE_STATS:-0}" timeout python3 /usr/bin/printf /bin/cat 2 0.2 0.1 0.4
 fi
 exec "${compiler_cmd[@]}" "$@"

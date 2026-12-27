@@ -12,7 +12,7 @@ clock sampling cannot establish the exact instant of `exec`, and scheduler
 delays can bias an elapsed-time estimate in either direction.
 
 Buildlimits defines the shared elapsed-heartbeat convention in
-[ADR 023 at the paired revision](https://github.com/leynos/buildlimits/blob/64db432e03b17e465adf2fd02dd35afb07a7b654/docs/adrs/adr-0023-compiler-progress.md).
+[ADR 023 at the historical sampling decision](https://github.com/leynos/buildlimits/blob/64db432e03b17e465adf2fd02dd35afb07a7b654/docs/adrs/adr-0023-compiler-progress.md).
 [Buildlimits issue #139][progress] and
 [agent-helper-scripts issue #347][wrapper] describe the paired work implemented
 in [PR #364][implementation].
