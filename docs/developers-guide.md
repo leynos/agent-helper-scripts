@@ -215,7 +215,11 @@ delays. The monotonic clock is read after each successful image read. A first
 sample that sees the compiler gives a conservative elapsed origin, but omits
 time since `exec`; a prior wrapper sample is retained when the image changes.
 Because procfs and clock reads cannot make the `exec` instant observable
-between samples, delayed sampling can over- or undercount actual runtime. Later
+between samples, delayed sampling can over- or undercount actual runtime. For
+example, if the observer sees the wrapper at second 10, the wrapper executes
+the compiler at second 12 and the observer resumes at second 13, the elapsed
+origin is second 10. The five-millisecond retry interval cannot bound
+scheduling delays. Use elapsed seconds for progress diagnostics only. Later
 pulses accumulate from the selected origin. If the two images are
 indistinguishable, reporting stays silent until exit. The clock uses Linux boot
 time throughout. Verbose startup errors are bounded.

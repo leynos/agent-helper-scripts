@@ -1,4 +1,9 @@
-"""Generated inputs for the standalone observer, without spawning compilers."""
+"""Check embedded observer invariants without compiler children.
+
+The tests load the Python source embedded in ``notdeadyet`` as a module and use
+Hypothesis for interval, label, launch-sample and reporter properties. Output
+variants are covered in the wrapper snapshot test.
+"""
 
 import importlib.util
 import math
@@ -37,16 +42,12 @@ def test_named_protocol_preserves_the_compiler_tail() -> None:
     """The wrapper protocol keeps compiler options intact after its separator."""
     options = OBSERVER.parse_options(
         [
-            "--interval",
-            ".1",
-            "--crate",
-            "example",
-            "--verbose",
-            "0",
-            "--message",
-            "chain",
-            "--parent",
-            "123",
+            "--interval=.1",
+            "--crate=example",
+            "--verbose=0",
+            "--message=chain",
+            "--parent=123",
+            "--statistics-command=sccache",
             "--",
             "sccache",
             "rustc",
@@ -55,6 +56,7 @@ def test_named_protocol_preserves_the_compiler_tail() -> None:
         ]
     )
     assert options.command == ("sccache", "rustc", "--crate-name", "example")
+    assert options.statistics_command == "sccache"
 
 
 @given(st.floats())
@@ -103,6 +105,22 @@ def test_report_uses_injected_utc() -> None:
     assert messages == [
         "[rustc-heartbeat] crate=example still compiling at 2001-02-03T04:05:06Z elapsed=4s"
     ]
+
+
+def test_clock_uses_boottime_when_wall_clock_steps_backwards(monkeypatch) -> None:
+    """Elapsed time uses CLOCK_BOOTTIME even when wall time moves backwards."""
+    clock_id = OBSERVER.time.CLOCK_BOOTTIME
+    initial = OBSERVER.time.clock_gettime(clock_id)
+    wall_values = iter((initial + 10, initial - 10))
+    monkeypatch.setattr(OBSERVER.time, "time", lambda: next(wall_values))
+
+    before = OBSERVER.time.clock_gettime(clock_id)
+    first = OBSERVER.clock()
+    between = OBSERVER.time.clock_gettime(clock_id)
+    second = OBSERVER.clock()
+    after = OBSERVER.time.clock_gettime(clock_id)
+
+    assert before <= first <= between <= second <= after
 
 
 def test_observer_resumes_after_image_sample() -> None:
@@ -158,6 +176,36 @@ def test_first_compiler_sample_uses_a_post_sample_clock() -> None:
         )
         == 20.0
     )
+
+
+def test_confirmed_wrapper_sample_survives_a_later_clock_gap() -> None:
+    """The last wrapper sample remains the launch origin after a retry gap."""
+    now = 11.0
+    timeouts = []
+
+    class Completion:
+        """Keep the simulated compiler alive across image samples."""
+
+        def poll(self, timeout=0):
+            """Advance the fake clock across the launch retry interval."""
+            nonlocal now
+            timeouts.append(timeout)
+            if timeout == 5:
+                now = 15.0
+            return False
+
+    images = iter(("wrapper", "compiler"))
+    started = OBSERVER.await_launch(
+        123,
+        "wrapper",
+        Completion(),
+        monotonic_clock=lambda: now,
+        sample_identity=lambda _parent: next(images),
+        read_timestamp=lambda: 10.0,
+    )
+
+    assert started == 11.0
+    assert timeouts == [0, 5, 0]
 
 
 def test_late_compiler_sample_elapsed_accumulates_from_its_origin() -> None:

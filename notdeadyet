@@ -373,12 +373,12 @@ fi
 
 # Bound the bootstrap, including any inherited descriptors held by a stalled
 # interpreter. Only the detached observer writes to the original stderr.
-observer_options=(--interval "$interval" --crate "$crate_name"
-  --verbose "$verbose" --message "$compiler_chain_message" --parent "$$")
+observer_options=("--interval=$interval" "--crate=$crate_name"
+  "--verbose=$verbose" "--message=$compiler_chain_message" "--parent=$$")
 case "$show_sccache_stats" in
   1|true|TRUE|yes|YES|on|ON)
     if [[ "$(compiler_basename "${compiler_cmd[0]}")" == "sccache" ]]; then
-      observer_options+=(--statistics-command "${compiler_cmd[0]}")
+      observer_options+=("--statistics-command=${compiler_cmd[0]}")
     fi
     ;;
 esac

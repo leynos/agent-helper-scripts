@@ -1,4 +1,9 @@
-"""Opt-in comparison with the actual Buildlimits heartbeat implementation."""
+"""Compare standalone notdeadyet pulses with the Buildlimits heartbeat.
+
+The opt-in cases use ``BUILDLIMITS_CONTRACT_PYTHON`` to reach a sibling
+Buildlimits checkout and skip when that variable is unset. They check the
+shared active-event contract without making Buildlimits a runtime dependency.
+"""
 
 import json
 import os

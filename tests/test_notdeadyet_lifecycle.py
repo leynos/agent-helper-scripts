@@ -1,4 +1,7 @@
-"""Process identity and inherited resources across compiler execution."""
+"""Exercise notdeadyet with real compiler-like children.
+
+Subprocess tests cover process identity, signals, descriptors and child lifetime.
+"""
 
 import os
 import select
@@ -296,9 +299,7 @@ def _delayed_python3(tmp_path: Path, delay_seconds: float) -> Path:
     return shim
 
 
-def test_post_handoff_delays_use_first_compiler_sample(
-    tmp_path: Path,
-) -> None:
+def test_post_handoff_delays_use_first_compiler_sample(tmp_path: Path) -> None:
     """Unobserved pre-launch delay is excluded when both processes run late."""
     _delayed_python3(tmp_path, 1.4)
     init = tmp_path / "delay-wrapper"
@@ -346,9 +347,7 @@ def _assert_first_heartbeat_starts_at_zero(env: dict[str, str]) -> None:
     assert next(x for x in lines if b"still compiling" in x).endswith(b"elapsed=0s")
 
 
-def test_late_observer_starts_elapsed_at_compiler_sample_lower_bound(
-    tmp_path: Path,
-) -> None:
+def test_late_observer_uses_sampled_elapsed_origin(tmp_path: Path) -> None:
     """A late observer starts from its first compiler image observation."""
     _delayed_python3(tmp_path, 1.2)
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUSTC_HEARTBEAT_SECS": ".1"}
