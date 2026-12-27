@@ -15,7 +15,9 @@ pytestmark = pytest.mark.skipif(
 )
 SAMPLE = """
 import json,sys
-from buildlimits.heartbeat import Heartbeat, heartbeat_seconds
+from buildlimits.adapter_progress import render
+from buildlimits.heartbeat import Heartbeat
+from buildlimits.heartbeat_config import heartbeat_seconds
 interval = heartbeat_seconds({'RUSTC_HEARTBEAT_SECS': sys.argv[1]})
 now = [0.0]
 heartbeat = Heartbeat('shared_probe', interval, clock=lambda: now[0])
@@ -23,7 +25,8 @@ heartbeat.admitted()
 lines = []
 for moment in (0.0, 0.099, 0.101, 0.202, 1.303):
     now[0] = moment
-    line = heartbeat.take_due_line()
+    event = heartbeat.take_due_event()
+    line = render(event) if event is not None else None
     if line is not None:
         lines.append(line)
 print(json.dumps({'interval': interval, 'lines': lines}))
