@@ -203,6 +203,10 @@ distinction visible when adding new bootstrap behaviour.
 
 ### `notdeadyet`
 
+The shared progress convention, external-owner mode and accepted sampled launch
+estimate are recorded in
+[ADR 0011](adrs/adr-0011-notdeadyet-progress-convention.md).
+
 Keep the wrapper directly copyable. The Rust bootstrap installs this one file.
 Bash snapshots its process identity and clock, starts the observer in the
 background and replaces itself with the compiler without waiting. The
@@ -210,8 +214,11 @@ background shell closes inherited jobserver and lease descriptors before
 starting Python under a two-second GNU `timeout`. A Bash relay polls a private
 pipe every 200 ms until Python signals readiness. If the compiler exits first,
 the relay stops at the next timeout, so a stalled interpreter cannot hold the
-caller's standard error open. After readiness, `/bin/cat` copies diagnostic
-bytes unchanged. Python checks descriptors again before detaching. A pidfd
+caller's standard error open. After readiness the relay continues to check
+compiler completion between reads. It bounds each diagnostic line write to 100
+ms. At compiler exit, a final `/bin/cat` drain allows up to 400 ms for late
+statistics, even if the detached reporter stops responding. Compiler streams
+bypass this relay. Python checks descriptors again before detaching. A pidfd
 tracks completion. The process start time must match the wrapper sample to
 protect against PID reuse before the pidfd opens. The observer compares the
 executable mapping, initial stack and argument region in the wrapper's procfs

@@ -86,6 +86,7 @@ def test_failed_reporter_with_stalled_reader(
         os.close(read)
 
 
+@pytest.mark.parametrize("observer_fails", [False, True])
 @pytest.mark.parametrize(
     ("sccache_is_available", "expected_messages"),
     [
@@ -104,12 +105,18 @@ def test_failed_reporter_with_stalled_reader(
 )
 def test_verbose_cache_composition_message_survives_missing_uptime(
     tmp_path: Path,
+    observer_fails: bool,
     sccache_is_available: bool,
     expected_messages: tuple[str, ...],
 ) -> None:
     """Fast compilers retain cache diagnostics when uptime cannot be read."""
     bin_dir = tmp_path / "bin"
     path = _restricted_path(bin_dir, include_basename=True)
+    if observer_fails:
+        interpreter = bin_dir / "python3"
+        interpreter.unlink()
+        interpreter.write_text("#!/bin/sh\nexit 1\n")
+        interpreter.chmod(0o700)
     if sccache_is_available:
         sccache = bin_dir / "sccache"
         sccache.write_text('#!/bin/sh\nexec "$@"\n')

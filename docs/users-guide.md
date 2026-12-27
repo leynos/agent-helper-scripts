@@ -2189,22 +2189,25 @@ cannot identify the exact `exec` instant between observations, so elapsed can
 over- or undercount actual runtime when sampling is delayed. Later pulses
 accumulate from the selected origin.
 
-Standalone reporting requires Linux, GNU `timeout`, Python 3 with working
-`os.pidfd_open`, readable `/proc/self/fd` and `/proc/uptime`, and access to the
-wrapper's process statistics in procfs. These facilities let the observer close
-inherited jobserver and lease descriptors, detect compiler launch and track
-completion without confusing the compiler with a reused process ID. Elapsed
-time includes system suspend time.
+Standalone reporting requires Linux, GNU `timeout`, `/usr/bin/printf`,
+`/bin/cat`, Python 3 with working `os.pidfd_open`, readable `/proc/self/fd` and
+`/proc/uptime`, and access to the wrapper's process statistics in procfs. These
+facilities let the observer close inherited jobserver and lease descriptors,
+detect compiler launch and track completion without confusing the compiler with
+a reused process ID. Elapsed time includes system suspend time.
 
 The compiler starts without waiting for the observer. If reporting is
 unavailable, the compiler still runs with its original input and status. The
 default stays quiet to keep optional diagnostics out of compiler output. Set
 `RUSTC_HEARTBEAT_VERBOSE=1` for a best-effort warning when observer startup
 fails or exceeds two seconds, an interval falls back or is clamped, or
-statistics collection fails. A stalled reader can cause these warnings to be
+statistics collection fails. When the wrapper selects or bypasses a requested
+cache, the relay retains that decision for verbose diagnostics even if the
+observer fails to start. A stalled reader can cause these warnings to be
 dropped. Without GNU `timeout` the wrapper omits even verbose warnings because
-it cannot bound their delivery. A missing pulse alone cannot establish
-completion.
+it cannot bound their delivery. The relay checks for compiler exit even after
+progress begins. It allows up to 400 ms for final statistics after detecting
+exit. A missing pulse alone cannot establish completion.
 
 To compare standalone progress with an installed Buildlimits checkout, select
 its virtual environment explicitly. This test imports its actual heartbeat

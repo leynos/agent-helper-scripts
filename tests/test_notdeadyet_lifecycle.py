@@ -343,3 +343,51 @@ def test_transient_procfs_failure_does_not_cancel_reporting(tmp_path: Path) -> N
     shim.chmod(0o700)
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUSTC_HEARTBEAT_SECS": ".1"}
     assert b"still compiling" in _first_pulse(env)
+
+
+def test_stopped_reporter_releases_stderr_after_readiness(tmp_path: Path) -> None:
+    """A stopped detached reporter must not keep the compiler's stderr open."""
+    observer_pid = tmp_path / "observer.pid"
+    (tmp_path / "sitecustomize.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "def record_child():\n"
+        "    Path(os.environ['RECORDER']).write_text(str(os.getpid()))\n"
+        "os.register_at_fork(after_in_child=record_child)\n"
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "PYTHONPATH": str(tmp_path),
+        "RECORDER": str(observer_pid),
+        "RUSTC_HEARTBEAT_SECS": "0.1",
+    }
+    with subprocess.Popen(
+        [WRAPPER, "/bin/bash", "-c", 'read -r _; echo finished >&2; exit 7'],
+        stdin=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    ) as child:
+        assert child.stdin and child.stderr
+        try:
+            assert select.select([child.stderr], [], [], 5)[0]
+            assert b"still compiling" in child.stderr.readline()
+            pid = int(observer_pid.read_text())
+            descriptor = os.pidfd_open(pid)
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                status = Path(f"/proc/{pid}/status")
+                deadline = time.monotonic() + 5
+                while "State:\tT" not in status.read_text():
+                    assert time.monotonic() < deadline, "reporter never stopped"
+                    time.sleep(0.01)
+                _, output = child.communicate(b"go\n", timeout=3)
+                assert "State:\tT" in status.read_text()
+                assert child.returncode == 7
+                assert b"finished\n" in output
+            finally:
+                signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                os.close(descriptor)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
