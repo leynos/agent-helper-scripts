@@ -23,7 +23,7 @@ heartbeat.admitted()
 lines = []
 for moment in (0.0, 0.099, 0.101, 0.202, 1.303):
     now[0] = moment
-    line = heartbeat.tick()
+    line = heartbeat.take_due_line()
     if line is not None:
         lines.append(line)
 print(json.dumps({'interval': interval, 'lines': lines}))
