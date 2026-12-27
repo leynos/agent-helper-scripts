@@ -4,36 +4,15 @@ This test captures active pulses, sccache statistics, and both diagnostic
 fallbacks from their real emission paths, then redacts variable pulse values.
 """
 
-import importlib.util
 import os
 import re
 import subprocess
-import tempfile
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+from notdeadyet_support import OBSERVER
 
-def _load_observer() -> ModuleType:
-    """Load the observer source embedded in the single-file wrapper."""
-    wrapper = Path(__file__).resolve().parents[1] / "notdeadyet"
-    program = subprocess.run(
-        ["bash", "-c", 'source "$1"; printf "%s" "$observer"', "module", str(wrapper)],
-        check=True,
-        capture_output=True,
-        env={},
-    ).stdout
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "observer.py"
-        path.write_bytes(program)
-        spec = importlib.util.spec_from_file_location("observer_snapshot", path)
-        assert spec and spec.loader
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    return module
-
-
-OBSERVER = _load_observer()
 WRAPPER = Path(__file__).resolve().parents[1] / "notdeadyet"
 
 
@@ -63,7 +42,7 @@ def test_progress_message_variants_snapshot(snapshot: object, tmp_path: Path) ->
     stopping.wait.side_effect = [False, True]
     OBSERVER.report(
         stopping,
-        {"interval": 1, "started": 21, "verbose": False, "crate": "shared_probe"},
+        OBSERVER.Pulse(1, 21, "shared_probe"),
         lambda: "2001-02-03T04:05:06Z",
         lambda: 38.9,
         active.append,

@@ -5,37 +5,15 @@ Hypothesis for interval, label, launch-sample and reporter properties. Output
 variants are covered in the wrapper snapshot test.
 """
 
-import importlib.util
+import errno
 import math
-import subprocess
-import tempfile
-from pathlib import Path
-from types import ModuleType
+import os
+from types import SimpleNamespace
 
+import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
-
-
-def _load_observer() -> ModuleType:
-    """Load the independent module shipped in the single-file wrapper."""
-    wrapper = Path(__file__).resolve().parents[1] / "notdeadyet"
-    program = subprocess.run(
-        ["bash", "-c", 'source "$1"; printf "%s" "$observer"', "module", str(wrapper)],
-        check=True,
-        capture_output=True,
-        env={},
-    ).stdout
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "observer.py"
-        path.write_bytes(program)
-        spec = importlib.util.spec_from_file_location("observer", path)
-        assert spec and spec.loader
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    return module
-
-
-OBSERVER = _load_observer()
+from notdeadyet_support import OBSERVER
 
 
 def test_named_protocol_preserves_the_compiler_tail() -> None:
@@ -94,7 +72,7 @@ def test_report_uses_injected_utc() -> None:
     stopping = Mock()
     stopping.wait.side_effect = [False, True]
     messages = []
-    options = {"interval": 1, "started": 21, "verbose": False, "crate": "example"}
+    options = OBSERVER.Pulse(1, 21, "example")
     OBSERVER.report(
         stopping,
         options,
@@ -230,7 +208,7 @@ def test_late_compiler_sample_elapsed_accumulates_from_its_origin() -> None:
     messages = []
     OBSERVER.report(
         stopping,
-        {"interval": 1, "started": started, "verbose": False, "crate": "example"},
+        OBSERVER.Pulse(1, started, "example"),
         lambda: "2001-02-03T04:05:06Z",
         lambda: next(clock_values),
         messages.append,
@@ -325,7 +303,7 @@ def test_report_elapsed_is_monotonic(clock_values: list[float]) -> None:
     messages = []
     OBSERVER.report(
         stopping,
-        {"interval": 1, "started": 0, "verbose": False, "crate": "example"},
+        OBSERVER.Pulse(1, 0, "example"),
         lambda: "2001-02-03T04:05:06Z",
         lambda: next(values),
         messages.append,
@@ -336,27 +314,35 @@ def test_report_elapsed_is_monotonic(clock_values: list[float]) -> None:
 
 def test_detach_failure_closes_handle_without_exiting() -> None:
     """A failed fork returns control to the caller that owns startup policy."""
-    from unittest.mock import Mock
 
-    import pytest
+    def fail() -> int:
+        """Simulate fork exhaustion after the process handle is acquired."""
+        raise OSError("fork failed")
 
-    close = Mock()
-    with pytest.raises(OSError, match="fork failed"):
-        OBSERVER.detach_observer(
-            7, lambda pid: pid + 1, Mock(side_effect=OSError("fork failed")), close
-        )
-    close.assert_called_once_with(8)
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb"):
+        with pytest.raises(OSError, match="fork failed"):
+            OBSERVER.detach_observer(7, lambda _: writer, fail)
+        with pytest.raises(OSError) as closed:
+            os.fstat(writer)
+        assert closed.value.errno == errno.EBADF
 
 
 def test_closed_diagnostic_pipe_drops_text_and_statistics(monkeypatch) -> None:
-    """A broken diagnostic sink cannot interrupt observation or trigger retries."""
-    from unittest.mock import Mock, call
-
-    sink = Mock(side_effect=BrokenPipeError)
-    monkeypatch.setattr(OBSERVER.os, "write", sink)
-    OBSERVER.write("pulse")
-    OBSERVER.write_bytes(b"stats")
-    assert sink.call_args_list == [call(3, b"pulse\n"), call(3, b"stats")]
+    """Losing one diagnostic cannot prevent delivery to a recovered sink."""
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb"):
+        sink = SimpleNamespace(write=lambda _fd, data: os.write(writer, data))
+        monkeypatch.setattr(OBSERVER, "os", sink)
+        OBSERVER.write("pulse")
+        OBSERVER.write_bytes(b"stats")
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as source:
+        with os.fdopen(writer, "wb"):
+            OBSERVER.write("next")
+            OBSERVER.write_bytes(b"stats")
+        assert source.read() == b"next\nstats"
 
 
 def test_interval_status_is_independent_of_rendering() -> None:
@@ -368,21 +354,22 @@ def test_interval_status_is_independent_of_rendering() -> None:
 
 def test_detach_transfers_the_handle_only_to_the_child() -> None:
     """The launching parent relinquishes its copy of the compiler pidfd."""
-    from unittest.mock import Mock
-
-    close = Mock()
-    role, handle = OBSERVER.detach_observer(12, lambda pid: pid + 2, lambda: 0, close)
-    assert (role, handle) == (OBSERVER.ObserverRole.CHILD, 14)
-    close.assert_not_called()
-    role, handle = OBSERVER.detach_observer(12, lambda pid: pid + 2, lambda: 17, close)
-    assert (role, handle) == (OBSERVER.ObserverRole.PARENT, None)
-    close.assert_called_once_with(14)
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as source:
+        role, handle = OBSERVER.detach_observer(12, lambda _: writer, lambda: 0)
+        assert role is OBSERVER.ObserverRole.CHILD
+        os.write(handle, b"active")
+        role, handle = OBSERVER.detach_observer(12, lambda _: writer, lambda: 17)
+        assert (role, handle) == (OBSERVER.ObserverRole.PARENT, None)
+        os.set_blocking(reader, False)
+        assert source.read(6) == b"active"
+        assert source.read(1) == b""
 
 
 def test_verbose_clamp_reports_the_effective_interval_before_the_chain() -> None:
     """Announce the effective limit even when no heartbeat is due."""
     lines = []
     OBSERVER.announce(
-        {"reason": "clamped", "interval": 0.1, "message": "chain"}, lines.append
+        OBSERVER.Pulse(0.1, None, "demo", True, "clamped", "chain"), lines.append
     )
     assert lines == ["[rustc-heartbeat] interval clamped to 0.1 seconds", "chain"]

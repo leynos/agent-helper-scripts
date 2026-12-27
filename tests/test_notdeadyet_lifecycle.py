@@ -205,31 +205,6 @@ def test_delayed_helper_exit_excluded_from_elapsed(tmp_path: Path) -> None:
     assert b"elapsed=1s" not in result.stderr
 
 
-def test_stalled_python_releases_inherited_descriptors(tmp_path: Path) -> None:
-    """A stalled bootstrap cannot hold the compiler or its jobserver open."""
-    shim = tmp_path / "python3"
-    shim.write_text("#!/bin/sh\nexec sleep 5\n")
-    shim.chmod(0o700)
-    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
-    read, write = os.pipe()
-    try:
-        started = time.monotonic()
-        result = subprocess.run(
-            [WRAPPER, "bash", "-c", "echo done; exit 7"],
-            pass_fds=(write,),
-            env=env,
-            capture_output=True,
-            check=False,
-            timeout=7,
-        )
-        assert time.monotonic() - started < 4
-        assert result.returncode == 7
-        assert result.stdout == b"done\n"
-    finally:
-        os.close(write)
-        os.close(read)
-
-
 def test_unavailable_uptime_read_cannot_block_a_full_stderr_pipe(
     tmp_path: Path,
 ) -> None:

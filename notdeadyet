@@ -6,10 +6,8 @@
 observer='
 """Observe and report progress for a compiler invocation.
 
-The Bash wrapper stores this module as a source string and runs it without
-shell state. It owns interval and label policy, launch detection, heartbeat
-reporting, and best-effort statistics. Tests load it as observer.py and
-inject clock, UTC, image, and writer callables at its behaviour boundaries.
+Bash ships this observer inline. It detects compiler launch and renders
+optional progress and cache diagnostics independently of compiler execution.
 """
 
 import argparse
@@ -22,6 +20,7 @@ import select
 import sys
 import threading
 import time
+from typing import NamedTuple, Optional
 
 TRUTHY = {"1", "true", "TRUE", "yes", "YES", "on", "ON"}
 
@@ -65,6 +64,7 @@ def image_identity(parent):
     with open(f"/proc/{parent}/stat", "rb") as status:
         fields = status.read().rsplit(b") ", 1)[1].split()
     identity = (
+        fields[19],  # Process start time (field 22) survives exec.
         fields[PROC_START_CODE_INDEX],
         fields[PROC_START_STACK_INDEX],
         fields[PROC_ARGUMENT_START_INDEX],
@@ -74,9 +74,12 @@ def image_identity(parent):
     return identity
 
 
-def read_started():
-    data = os.read(0, 64)
-    return float(data) if data else None
+def open_compiler(parent):
+    """Treat an already exited compiler as immediately complete."""
+    try:
+        return os.pidfd_open(parent)
+    except ProcessLookupError:
+        return os.open(os.devnull, os.O_RDONLY)
 
 
 def await_launch(
@@ -142,23 +145,32 @@ def render_pulse(crate, timestamp, elapsed):
     return f"[rustc-heartbeat] crate={crate} still compiling at {timestamp} elapsed={elapsed}s"
 
 
+class Pulse(NamedTuple):
+    interval: float
+    started: Optional[float]
+    crate: str
+    verbose: bool = False
+    reason: Optional[str] = None
+    message: str = ""
+
+
 def announce(options, emit):
-    if options["reason"] == "invalid":
+    if options.reason == "invalid":
         emit("[rustc-heartbeat] invalid interval, using 45 seconds")
-    elif options["reason"] == "clamped":
-        emit("[rustc-heartbeat] interval clamped to {} seconds".format(options["interval"]))
-    emit(options["message"])
+    elif options.reason == "clamped":
+        emit("[rustc-heartbeat] interval clamped to {} seconds".format(options.interval))
+    emit(options.message)
 
 
 def report(stopping, options, now_utc, monotonic_clock, emit):
     """Emit periodic pulses from injected time and output sources."""
-    if options["verbose"]:
+    if options.verbose:
         announce(options, emit)
-    if options["started"] is None:
+    if options.started is None:
         return
-    while not stopping.wait(options["interval"]):
-        elapsed = int(monotonic_clock() - options["started"])
-        emit(render_pulse(options["crate"], now_utc(), elapsed))
+    while not stopping.wait(options.interval):
+        elapsed = int(monotonic_clock() - options.started)
+        emit(render_pulse(options.crate, now_utc(), elapsed))
 
 
 def show_stats(command, verbose, run_command, emit, emit_bytes):
@@ -182,32 +194,20 @@ def collect_statistics(command, verbose, run_command, emit, emit_bytes, thread_t
 
 
 def close_inherited():
-    # Enumerate actual descriptors, including inherited ones above a lowered
-    # soft limit. Without procfs, omit this optional observer entirely.
-    try:
-        descriptors = os.listdir("/proc/self/fd")
-    except OSError:
-        return False
-    for descriptor in map(int, descriptors):
+    # Also close descriptors created by an interpreter startup hook.
+    for descriptor in map(int, os.listdir("/proc/self/fd")):
         if descriptor > 3:
             try:
                 os.close(descriptor)
             except OSError:
-                pass
-    return True
+                pass  # The enumeration can include its own closed directory.
 
 
-def detach_observer(parent, open_pidfd=None, fork_process=None, close_fd=None):
-    # Optional reporting must leave compiler execution available on platforms
-    # without a stable process handle, or when resource allocation fails.
-    if open_pidfd is None:
-        open_pidfd = getattr(os, "pidfd_open", None)
-    if open_pidfd is None:
-        raise OSError("pidfd unavailable")
-    close_fd = os.close if close_fd is None else close_fd
+def detach_observer(parent, open_pidfd=open_compiler, fork_process=os.fork, close_fd=os.close):
+    """Retain the compiler handle only in the detached observer."""
     descriptor = open_pidfd(parent)
     try:
-        child = (fork_process or os.fork)()
+        child = fork_process()
     except OSError:
         close_fd(descriptor)
         raise
@@ -240,31 +240,41 @@ def parse_options(arguments):
 def main(arguments=None):
     """Supervise optional progress and cache diagnostics around the compiler."""
     options = parse_options(sys.argv[1:] if arguments is None else arguments)
-    # Never keep jobserver or lease descriptors alive after the compiler exits.
-    if not close_inherited():
-        raise OSError("cannot isolate inherited descriptors")
-    mapping = image_identity(options.parent)
+    close_inherited()
+    if not hasattr(os, "pidfd_open"):
+        raise OSError("pidfd unavailable")
     for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
         signal.signal(signum, signal.SIG_IGN)
     role, descriptor = detach_observer(options.parent)
     if role is ObserverRole.PARENT:
         return
-    assert descriptor is not None
+    stamp, *identity = os.read(0, 256).split()
+    mapping = tuple(identity)
+    # A PID reused before pidfd_open belongs to a different process.
+    if not select.select([descriptor], [], [], 0)[0]:
+        try:
+            if image_identity(options.parent)[0] != mapping[0]:
+                return
+        except (FileNotFoundError, ProcessLookupError):
+            pass  # The handle is already complete.
     monitor(
         options, descriptor, mapping, now=clock, sample=image_identity,
-        read=read_started, emit=write, binary=write_bytes, run=subprocess.run,
+        read=lambda: None if stamp == b"-" else float(stamp), emit=write, binary=write_bytes, run=subprocess.run,
     )
 
 
-def monitor(options, descriptor, mapping, *, now, sample, read, emit, binary, run):
+def monitor(options, descriptor, mapping, *, now, sample, read, emit, binary, run,
+            now_utc=utc_timestamp):
     """Observe the compiler via its pidfd, then request optional cache statistics."""
     completion = select.poll()
     completion.register(descriptor, select.POLLIN)
     started = await_launch(options.parent, mapping, completion, now, sample, read)
     verbose = options.verbose in TRUTHY
     if started is not None or verbose:
-        observe(completion, started, options.interval, options.crate, verbose,
-                options.message, utc_timestamp, now, emit)
+        interval, reason = interval_seconds(options.interval)
+        pulse = Pulse(interval, started, crate_label(options.crate),
+                      verbose, reason, options.message)
+        observe(completion, pulse, now_utc, now, emit)
     elif not completion.poll(0):
         completion.poll()
     os.close(descriptor)
@@ -273,28 +283,11 @@ def monitor(options, descriptor, mapping, *, now, sample, read, emit, binary, ru
                            emit, binary, threading.Thread)
 
 
-def observe(
-    completion,
-    started,
-    interval,
-    crate,
-    verbose,
-    message,
-    now_utc,
-    monotonic_clock,
-    emit,
-):
+def observe(completion, pulse, now_utc, monotonic_clock, emit):
     """Run the heartbeat reporter until the compiler pidfd completes."""
-    interval, reason = interval_seconds(interval)
-    crate = crate_label(crate)
     stopping = threading.Event()
-    options = dict(interval=interval, reason=reason, crate=crate, verbose=verbose,
-                   message=message, started=started)
-    reporter = threading.Thread(
-        target=report,
-        args=(stopping, options, now_utc, monotonic_clock, emit),
-        daemon=True,
-    )
+    args = (stopping, pulse, now_utc, monotonic_clock, emit)
+    reporter = threading.Thread(target=report, args=args, daemon=True)
     reporter.start()
     completion.poll()
     stopping.set()
@@ -381,19 +374,26 @@ case "$show_sccache_stats" in
     fi
     ;;
 esac
-exec {launch}> >(timeout --signal=KILL 2 python3 -c "$observer" \
-  "${observer_options[@]}" -- "${compiler_cmd[@]}" \
-  3>&2 2>/dev/null >/dev/null)
-if ! wait "$!" 2>/dev/null; then
-  case "$verbose" in
-    1|true|TRUE|yes|YES|on|ON)
-      timeout --signal=KILL 0.1 printf '%s\n' \
-        '[rustc-heartbeat] observer unavailable, continuing without progress' >&2 2>/dev/null || true
-      ;;
-  esac
-elif read -r started _ 2>/dev/null </proc/uptime; then
-  # Isolate SIGPIPE if the optional observer has already exited.
-  (printf '%s\n' "$started" >&"$launch") 2>/dev/null || true
+# Snapshot the wrapper before exec without waiting for the observer.
+if { stat=$(</proc/$$/stat); } 2>/dev/null && [[ $stat == *") "* ]]; then
+  read -ra fields <<<"${stat##*) }"
+  if (( ${#fields[@]} < 46 )); then exec "${compiler_cmd[@]}" "$@"; fi
+  started=-
+  if read -r stamp _ 2>/dev/null </proc/uptime; then
+    started=$stamp
+  fi
+  (
+    for path in /proc/self/fd/*; do
+      fd=${path##*/}
+      if ((fd > 3)); then exec {fd}>&-; fi
+    done
+    if ! timeout --signal=KILL 2 python3 -c "$observer" "${observer_options[@]}" -- "${compiler_cmd[@]}"; then
+      case "$verbose" in
+        1|true|TRUE|yes|YES|on|ON)
+          timeout --signal=KILL 0.1 printf '%s\n' \
+            '[rustc-heartbeat] observer unavailable, continuing without progress' >&3 || true ;;
+      esac
+    fi
+  ) 3>&2 2>/dev/null >/dev/null <<<"$started ${fields[19]} ${fields[23]} ${fields[25]} ${fields[45]}" &
 fi
-exec {launch}>&-
 exec "${compiler_cmd[@]}" "$@"

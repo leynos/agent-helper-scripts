@@ -204,25 +204,27 @@ distinction visible when adding new bootstrap behaviour.
 ### `notdeadyet`
 
 Keep the wrapper directly copyable. The Rust bootstrap installs this one file.
-Bash composes the command, hands off the launch timestamp from `/proc/uptime`
-and replaces itself with the compiler. The embedded Python 3 observer runs
-under a two-second GNU `timeout` during bootstrap. Linux `/proc/self/fd`
-enumeration closes inherited jobserver and lease descriptors before forking. A
-pidfd tracks completion. The observer compares the executable mapping, initial
-stack and argument region in the wrapper's procfs statistics to detect
-replacement without matching command text. It excludes observed pre-launch
-delays. The monotonic clock is read after each successful image read. A first
-sample that sees the compiler gives a conservative elapsed origin, but omits
-time since `exec`; a prior wrapper sample is retained when the image changes.
-Because procfs and clock reads cannot make the `exec` instant observable
-between samples, delayed sampling can over- or undercount actual runtime. For
-example, if the observer sees the wrapper at second 10, the wrapper executes
-the compiler at second 12 and the observer resumes at second 13, the elapsed
-origin is second 10. The five-millisecond retry interval cannot bound
-scheduling delays. Use elapsed seconds for progress diagnostics only. Later
-pulses accumulate from the selected origin. If the two images are
-indistinguishable, reporting stays silent until exit. The clock uses Linux boot
-time throughout. Verbose startup errors are bounded.
+Bash snapshots its process identity and clock, starts the observer in the
+background and replaces itself with the compiler without waiting. The
+background shell closes inherited jobserver and lease descriptors before
+starting Python under a two-second GNU `timeout`. Python checks descriptors
+again before detaching. A pidfd tracks completion. The process start time must
+match the wrapper sample to protect against PID reuse before the pidfd opens.
+The observer compares the executable mapping, initial stack and argument region
+in the wrapper's procfs statistics to detect replacement without matching
+command text. It excludes observed pre-launch delays. The monotonic clock is
+read after each successful image read. A first sample that sees the compiler
+gives a conservative elapsed origin, but omits time since `exec`; a prior
+wrapper sample is retained when the image changes. Because procfs and clock
+reads cannot make the `exec` instant observable between samples, delayed
+sampling can over- or undercount actual runtime. For example, if the observer
+sees the wrapper at second 10, the wrapper executes the compiler at second 12
+and the observer resumes at second 13, the elapsed origin is second 10. The
+five-millisecond retry interval cannot bound scheduling delays. Use elapsed
+seconds for progress diagnostics only. Later pulses accumulate from the
+selected origin. If the two images are indistinguishable, reporting stays
+silent until exit. The clock uses Linux boot time throughout. Verbose startup
+errors are bounded.
 
 When composing with Buildlimits, set `RUSTC_HEARTBEAT_OWNER=external` so
 `notdeadyet` uses `exec` with the original command and standard input. The
@@ -231,19 +233,38 @@ no observer and inserts no sccache layer. The
 [`test_external_owner` case](../tests/test_notdeadyet.py) pins this boundary.
 
 Sourcing the script exposes the Python module in the `observer` shell variable
-without running the wrapper. The interval policy returns a duration and an
-optional status. The reporting thread renders clamp and fallback notices before
-its first wait. A broken diagnostic pipe drops the write without retrying. The
-fork helper closes its copy of the compiler handle on failure and propagates
-the error to the entry point. Only the entry point terminates the observer
-process. The monitor accepts the boot clock, image sampler, handoff reader,
-diagnostic writers and statistics runner as arguments. Exercise the embedded
-functions with `tests/test_notdeadyet_properties.py`. The lifecycle tests
-inject failed and stalled interpreters and delayed launches. The direct Rust
-and Cargo smoke tests keep shared admission. Set `BUILDLIMITS_CONTRACT_PYTHON`
-to the sibling checkout's virtual environment interpreter to run
-`tests/test_notdeadyet_buildlimits_contract.py`. Use the paired revision
-recorded on the pull request.
+without running the wrapper. The monitor builds a typed `Pulse` from the launch
+sample, bounded interval, label and verbose settings. It supplies the reporter
+with separate UTC and boot clocks. Only the boot clock measures elapsed time.
+Each delayed wake produces one pulse before another full wait.
+
+The wrapper and observer handle failures at these boundaries.
+
+- Missing `timeout` or unreadable wrapper identity disables reporting.
+  Bootstrap failure or timeout permits a bounded verbose warning from the
+  background shell. The compiler runs independently.
+- Bash reads `/proc/uptime` before launch. An unreadable clock sends a dash
+  through the observer's private input. This means no timing sample.
+- Invalid observer arguments fail parsing. An invalid interval selects 45
+  seconds instead. The reporting thread renders clamp and fallback notices
+  before its first wait.
+- Descriptor enumeration errors abort observer setup. Individual close failures
+  are ignored because the enumeration can include its own closed descriptor.
+  Failed setup or detachment raises an error at the observer boundary. A failed
+  fork also closes the compiler handle.
+- A missing launch sample, three consecutive sampling errors or completion
+  before launch detection returns `None`. This suppresses elapsed pulses while
+  allowing verbose composition notices.
+- The observer drops failed stderr writes without retrying. A statistics
+  timeout or launch error permits a verbose notice. The observer bounds both
+  worker joins and exits even when stderr remains blocked.
+
+Exercise the embedded functions with `tests/test_notdeadyet_properties.py`. The
+lifecycle tests inject failed and stalled interpreters and delayed launches.
+The direct Rust and Cargo smoke tests keep shared admission. Set
+`BUILDLIMITS_CONTRACT_PYTHON` to the sibling checkout's virtual environment
+interpreter to run `tests/test_notdeadyet_buildlimits_contract.py`. Use the
+paired revision recorded on the pull request.
 
 ### `rust-entrypoint`
 
