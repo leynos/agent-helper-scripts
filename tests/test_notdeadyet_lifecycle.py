@@ -150,14 +150,21 @@ def test_observer_startup_failure_does_not_change_compilation(tmp_path: Path) ->
     )
     assert result.returncode == 7
     assert result.stdout == b"output\n"
+    assert result.stderr == b""
 
 
-def test_failed_reporter_with_stalled_reader(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing_timeout", [False, True])
+def test_failed_reporter_with_stalled_reader(
+    tmp_path: Path, missing_timeout: bool
+) -> None:
     """Startup diagnostics cannot wait for the caller to drain standard error."""
     shim = tmp_path / "python3"
     shim.write_text("#!/bin/sh\necho failure >&2\nexit 1\n")
     shim.chmod(0o700)
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    if missing_timeout:
+        (tmp_path / "bash").symlink_to("/bin/bash")
+        env = {"PATH": str(tmp_path), "RUSTC_HEARTBEAT_VERBOSE": "1"}
     read, write = os.pipe()
     try:
         os.set_blocking(write, False)
@@ -166,7 +173,7 @@ def test_failed_reporter_with_stalled_reader(tmp_path: Path) -> None:
                 os.write(write, b"x" * 4096)
         except BlockingIOError:
             os.set_blocking(write, True)
-        with subprocess.Popen([WRAPPER, "true"], env=env, stderr=write) as child:
+        with subprocess.Popen([WRAPPER, "/bin/true"], env=env, stderr=write) as child:
             try:
                 assert child.wait(timeout=2) == 0
             finally:

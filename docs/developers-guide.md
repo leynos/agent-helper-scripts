@@ -215,6 +215,15 @@ delays and uses the handed-off clock when scheduled late. If the two images are
 indistinguishable, reporting stays silent until exit. The clock uses Linux boot
 time throughout. Verbose startup errors are bounded.
 
+When composing with Buildlimits, set `RUSTC_HEARTBEAT_OWNER=external` so
+`notdeadyet` uses `exec` with the original command and standard input. The
+outer owner must supply both progress and cache composition. The wrapper starts
+no observer and inserts no sccache layer. The
+[`test_external_owner` case](../tests/test_notdeadyet.py) pins this boundary.
+
+Sourcing the script exposes the Python module in the `observer` shell variable
+without running the wrapper. The interval policy returns a value and optional
+diagnostic reason. Only the reporting thread writes interval diagnostics.
 Exercise the embedded functions with `tests/test_notdeadyet_properties.py`. The
 lifecycle tests inject failed and stalled interpreters and delayed launches.
 The direct Rust and Cargo smoke tests keep shared admission. Set

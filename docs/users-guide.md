@@ -2179,13 +2179,21 @@ indefinitely. Optional cache statistics have a 0.2-second command budget and at
 most a 0.3-second reporting wait after compiler completion. Their output may be
 dropped. Elapsed time starts immediately before compiler launch.
 
-Standalone reporting supports Linux with Python 3, readable `/proc/self/fd` and
-a working `os.pidfd_open`. These requirements let the observer close inherited
-jobserver and lease descriptors and follow the original process without
-confusing it with a reused PID. When these facilities are unavailable, the
-compiler still runs with its original input and status. Heartbeats, verbose
-messages and cache statistics are then omitted. The observer waits for the
-wrapper to finish starting the helper before starting its clock.
+Standalone reporting requires Linux, GNU `timeout`, Python 3 with working
+`os.pidfd_open`, readable `/proc/self/fd` and `/proc/uptime`, and access to the
+wrapper's process statistics in procfs. These facilities let the observer close
+inherited jobserver and lease descriptors, detect compiler launch and track
+completion without confusing the compiler with a reused process ID. Elapsed
+time includes system suspend time.
+
+If reporting is unavailable, the compiler still runs with its original input
+and status. The default stays quiet to keep optional diagnostics out of
+compiler output. Set `RUSTC_HEARTBEAT_VERBOSE=1` for a best-effort warning when
+observer startup fails or exceeds two seconds, an interval falls back or is
+clamped, or statistics collection fails. A stalled reader can cause these
+warnings to be dropped. Without GNU `timeout` the wrapper omits even verbose
+warnings because it cannot bound their delivery. A missing pulse alone cannot
+establish completion.
 
 To compare standalone progress with an installed Buildlimits checkout, select
 its virtual environment explicitly. This test imports its actual heartbeat

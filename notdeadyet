@@ -5,6 +5,208 @@
 # sccache-related environment variables are present. Reporting runs on daemon
 # threads so losing or stalling its observer cannot hold the compiler open.
 
+# This standalone wrapper observes the compiler without requiring Buildlimits.
+# With RUSTC_HEARTBEAT_OWNER=external, an outer owner such as Buildlimits
+# supplies both progress and caching. Pass the original command and input
+# through unchanged without inserting sccache or starting a second ticker.
+
+# Keep one directly copyable script. The isolated observer has no dependency
+# on shell state and its functions can be loaded independently in tests.
+observer='
+import math
+import os
+import signal
+import subprocess
+import select
+import sys
+import threading
+import time
+
+TRUTHY = {"1", "true", "TRUE", "yes", "YES", "on", "ON"}
+
+
+def interval_seconds(interval):
+    try:
+        interval = float(interval)
+    except ValueError:
+        interval = 0
+    if not math.isfinite(interval) or interval <= 0:
+        return 45, "invalid interval, using 45 seconds"
+    bounded = min(86400, max(0.1, interval))
+    if bounded != interval:
+        return bounded, f"interval clamped to {bounded} seconds"
+    return bounded, None
+
+
+def crate_label(crate):
+    return "".join(c if c.isprintable() else "?" for c in crate[:128])
+
+
+def clock():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def image_identity(parent):
+    # Linux proc_pid_stat fields 26, 28 and 48 identify the executable
+    # mapping, initial stack and argument region without reading arguments.
+    with open(f"/proc/{parent}/stat", "rb") as status:
+        fields = status.read().rsplit(b") ", 1)[1].split()
+    identity = fields[23], fields[25], fields[45]
+    if b"0" in identity:
+        raise PermissionError("process identity unavailable")
+    return identity
+
+
+def await_launch(parent, mapping, completion):
+    # A late observer retains the launcher timestamp. While the wrapper is
+    # demonstrably still running, exclude that delay from active time.
+    data = os.read(0, 64)
+    if not data:
+        return None
+    started = float(data)
+    failed_samples = 0
+    while not completion.poll(0):
+        # Scheduling may pause us after reading the image. Only the time
+        # before a confirmed wrapper sample is known to precede launch.
+        sampled_at = clock()
+        try:
+            if image_identity(parent) != mapping:
+                return started
+        except OSError:
+            # Process statistics can be temporarily inaccessible during exec.
+            # Only a successful sample can establish that launch is pending.
+            failed_samples += 1
+            if failed_samples >= 3:
+                return None
+        else:
+            failed_samples = 0
+            started = sampled_at
+        if completion.poll(5):
+            break
+    return None
+
+
+def write(line):
+    try:
+        os.write(3, (line + "\n").encode())
+    except OSError:
+        pass
+
+
+def utc_timestamp():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def render_pulse(crate, timestamp, elapsed):
+    return f"[rustc-heartbeat] crate={crate} still compiling at {timestamp} elapsed={elapsed}s"
+
+
+def report(stopping, options, now_utc):
+    if options["verbose"]:
+        if options["reason"]:
+            write("[rustc-heartbeat] " + options["reason"])
+        write(options["message"])
+    while not stopping.wait(options["interval"]):
+        elapsed = int(clock() - options["started"])
+        write(render_pulse(options["crate"], now_utc(), elapsed))
+
+
+def show_stats(command, verbose):
+    try:
+        output = subprocess.run([command[0], "--show-stats"], capture_output=True, timeout=0.2)
+        write("[rustc-heartbeat] sccache stats:")
+        os.write(3, output.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        if verbose:
+            write("[rustc-heartbeat] cache statistics unavailable")
+
+
+def close_inherited():
+    # Enumerate actual descriptors, including inherited ones above a lowered
+    # soft limit. Without procfs, omit this optional observer entirely.
+    try:
+        descriptors = os.listdir("/proc/self/fd")
+    except OSError:
+        return False
+    for descriptor in map(int, descriptors):
+        if descriptor > 3:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+    return True
+
+
+def detach_observer(parent):
+    # Optional reporting must leave compiler execution available on platforms
+    # without a stable process handle, or when resource allocation fails.
+    if not hasattr(os, "pidfd_open"):
+        sys.exit(1)
+    try:
+        descriptor = os.pidfd_open(parent)
+        if os.fork() != 0:
+            os.close(descriptor)
+            return None
+        return descriptor
+    except OSError:
+        sys.exit(1)
+
+
+def main():
+    interval, crate, verbose, stats, message, parent = sys.argv[1:7]
+    command = sys.argv[7:]
+    parent = int(parent)
+    # Never keep jobserver or lease descriptors alive after the compiler exits.
+    if not close_inherited():
+        sys.exit(1)
+    mapping = image_identity(parent)
+    for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+        signal.signal(signum, signal.SIG_IGN)
+    descriptor = detach_observer(parent)
+    if descriptor is None:
+        return
+    completion = select.poll()
+    completion.register(descriptor, select.POLLIN)
+    started = await_launch(parent, mapping, completion)
+    verbose = verbose in TRUTHY
+    if started is not None:
+        observe(completion, started, interval, crate, verbose, message)
+    elif not completion.poll(0):
+        completion.poll()
+    os.close(descriptor)
+    if stats in TRUTHY and os.path.basename(command[0]) == "sccache":
+        collect_statistics(command, verbose)
+    os._exit(0)
+
+
+def observe(completion, started, interval, crate, verbose, message):
+    interval, reason = interval_seconds(interval)
+    crate = crate_label(crate)
+    stopping = threading.Event()
+    options = dict(interval=interval, reason=reason, crate=crate, verbose=verbose,
+                   message=message, started=started)
+    threading.Thread(target=report, args=(stopping, options, utc_timestamp), daemon=True).start()
+    completion.poll()
+    stopping.set()
+
+
+def collect_statistics(command, verbose):
+    # Statistics are diagnostic too. Bound the command separately and let a blocked
+    # observer drop its output when this process exits.
+    reporter = threading.Thread(target=show_stats, args=(command, verbose), daemon=True)
+    reporter.start()
+    reporter.join(0.3)
+
+
+if __name__ == "__main__":
+    main()
+'
+
+# Sourcing exposes the observer module without running a compiler.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
 set -euo pipefail
 
 # An outer owner controls both reporting and cache composition.
@@ -81,188 +283,10 @@ for ((i=1; i<=$#; i++)); do
   fi
 done
 
-# Keep one directly copyable script. The isolated observer has no dependency
-# on shell state and its functions can be loaded independently in tests.
-observer='
-import math
-import os
-import signal
-import subprocess
-import select
-import sys
-import threading
-import time
-
-TRUTHY = {"1", "true", "TRUE", "yes", "YES", "on", "ON"}
-
-
-def interval_seconds(interval, verbose=False):
-    try:
-        interval = float(interval)
-    except ValueError:
-        interval = 0
-    if not math.isfinite(interval) or interval <= 0:
-        if verbose:
-            write("[rustc-heartbeat] invalid interval, using 45 seconds")
-        return 45
-    bounded = min(86400, max(0.1, interval))
-    if verbose and bounded != interval:
-        write(f"[rustc-heartbeat] interval clamped to {bounded} seconds")
-    return bounded
-
-
-def crate_label(crate):
-    return "".join(c if c.isprintable() else "?" for c in crate[:128])
-
-
-def clock():
-    return time.clock_gettime(time.CLOCK_BOOTTIME)
-
-
-def image_identity(parent):
-    # Linux proc_pid_stat fields 26, 28 and 48 identify the executable
-    # mapping, initial stack and argument region without reading arguments.
-    with open(f"/proc/{parent}/stat", "rb") as status:
-        fields = status.read().rsplit(b") ", 1)[1].split()
-    identity = fields[23], fields[25], fields[45]
-    if b"0" in identity:
-        raise PermissionError("process identity unavailable")
-    return identity
-
-
-def await_launch(parent, mapping, completion):
-    # A late observer retains the launcher timestamp. While the wrapper is
-    # demonstrably still running, exclude that delay from active time.
-    data = os.read(0, 64)
-    if not data:
-        return None
-    started = float(data)
-    failed_samples = 0
-    while not completion.poll(0):
-        try:
-            if image_identity(parent) != mapping:
-                return started
-        except OSError:
-            # Process statistics can be temporarily inaccessible during exec.
-            # Only a successful sample can establish that launch is pending.
-            failed_samples += 1
-            if failed_samples >= 3:
-                return None
-        else:
-            failed_samples = 0
-            started = clock()
-        if completion.poll(5):
-            break
-    return None
-
-
-def write(line):
-    try:
-        os.write(3, (line + "\n").encode())
-    except OSError:
-        pass
-
-
-def report(stopping, options):
-    if options["verbose"]:
-        write(options["message"])
-    while not stopping.wait(options["interval"]):
-        elapsed = int(clock() - options["started"])
-        timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        crate = options["crate"]
-        write(f"[rustc-heartbeat] crate={crate} still compiling at {timestamp} elapsed={elapsed}s")
-
-
-def show_stats(command, verbose):
-    try:
-        output = subprocess.run([command[0], "--show-stats"], capture_output=True, timeout=0.2)
-        write("[rustc-heartbeat] sccache stats:")
-        os.write(3, output.stdout)
-    except (OSError, subprocess.TimeoutExpired):
-        if verbose:
-            write("[rustc-heartbeat] cache statistics unavailable")
-
-
-def close_inherited():
-    # Enumerate actual descriptors, including inherited ones above a lowered
-    # soft limit. Without procfs, omit this optional observer entirely.
-    try:
-        descriptors = os.listdir("/proc/self/fd")
-    except OSError:
-        return False
-    for descriptor in map(int, descriptors):
-        if descriptor > 3:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
-    return True
-
-
-def detach_observer(parent):
-    # Optional reporting must leave compiler execution available on platforms
-    # without a stable process handle, or when resource allocation fails.
-    if not hasattr(os, "pidfd_open"):
-        sys.exit(1)
-    try:
-        descriptor = os.pidfd_open(parent)
-        if os.fork() != 0:
-            os.close(descriptor)
-            return None
-        return descriptor
-    except OSError:
-        sys.exit(1)
-
-
-def main():
-    interval, crate, verbose, stats, message, parent = sys.argv[1:7]
-    command = sys.argv[7:]
-    parent = int(parent)
-    # Never keep jobserver or lease descriptors alive after the compiler exits.
-    if not close_inherited():
-        sys.exit(1)
-    mapping = image_identity(parent)
-    for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
-        signal.signal(signum, signal.SIG_IGN)
-    descriptor = detach_observer(parent)
-    if descriptor is None:
-        return
-    completion = select.poll()
-    completion.register(descriptor, select.POLLIN)
-    started = await_launch(parent, mapping, completion)
-    verbose = verbose in TRUTHY
-    if started is not None:
-        observe(completion, started, interval, crate, verbose, message)
-    elif not completion.poll(0):
-        completion.poll()
-    os.close(descriptor)
-    if stats in TRUTHY and os.path.basename(command[0]) == "sccache":
-        collect_statistics(command, verbose)
-    os._exit(0)
-
-
-def observe(completion, started, interval, crate, verbose, message):
-    interval = interval_seconds(interval, verbose)
-    crate = crate_label(crate)
-    stopping = threading.Event()
-    options = dict(interval=interval, crate=crate, verbose=verbose,
-                   message=message, started=started)
-    threading.Thread(target=report, args=(stopping, options), daemon=True).start()
-    completion.poll()
-    stopping.set()
-
-
-def collect_statistics(command, verbose):
-    # Statistics are diagnostic too. Bound the command separately and let a blocked
-    # observer drop its output when this process exits.
-    reporter = threading.Thread(target=show_stats, args=(command, verbose), daemon=True)
-    reporter.start()
-    reporter.join(0.3)
-
-
-if __name__ == "__main__":
-    main()
-'
+# Without timeout even a diagnostic about its absence could stall startup.
+if ! command -v timeout >/dev/null 2>&1; then
+  exec "${compiler_cmd[@]}" "$@"
+fi
 
 # Bound the bootstrap, including any inherited descriptors held by a stalled
 # interpreter. Only the detached observer writes to the original stderr.
@@ -273,7 +297,7 @@ if ! wait "$!" 2>/dev/null; then
   case "$verbose" in
     1|true|TRUE|yes|YES|on|ON)
       timeout --signal=KILL 0.1 printf '%s\n' \
-        '[rustc-heartbeat] observer unavailable, continuing without progress' >&2 || true
+        '[rustc-heartbeat] observer unavailable, continuing without progress' >&2 2>/dev/null || true
       ;;
   esac
 elif read -r started _ </proc/uptime; then
