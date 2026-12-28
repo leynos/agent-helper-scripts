@@ -225,3 +225,31 @@ def test_request_defaults_to_elapsed_boot_time() -> None:
         b"ready\n",
         b"[rustc-heartbeat] crate=demo still compiling at utc elapsed=2s\n",
     ], "elapsed time must include suspend and ignore wall-clock changes"
+
+
+def test_missing_launch_sample_stays_quiet_by_default() -> None:
+    """Release the completion descriptor only when sampling is attempted."""
+    reader, writer = os.pipe()
+    options = SimpleNamespace(
+        parent=12, verbose="0", interval="0.1", crate="probe", message=""
+    )
+    lines = []
+    samples = []
+
+    def missing_timestamp() -> None:
+        """Signal completion from the timestamp handoff itself."""
+        samples.append(None)
+        os.write(writer, b"x")
+
+    with os.fdopen(reader, "rb"), os.fdopen(writer, "wb"):
+        OBSERVER.monitor(
+            options,
+            reader,
+            "wrapper",
+            now=lambda: 12.0,
+            sample=lambda _: "compiler",
+            read=missing_timestamp,
+            emit=lines.append,
+        )
+    assert samples == [None], "the monitor must attempt the missing handoff once"
+    assert lines == [], "an unavailable launch is silent by default"

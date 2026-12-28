@@ -364,25 +364,27 @@ def test_observer_loss_diagnostics(tmp_path: Path, failure: str, verbose: str) -
             )
 
 
-@pytest.mark.parametrize("verbose", ["0", "1"])
-def test_missing_launch_sample_disables_pulses(tmp_path: Path, verbose: str) -> None:
-    """A missing timestamp explains absent pulses only in verbose mode."""
-    result = subprocess.run(
-        [_without_uptime_handoff(tmp_path), "/bin/true"],
+def test_missing_launch_sample_disables_pulses(tmp_path: Path) -> None:
+    """Hold the compiler on stdin until the verbose notice arrives."""
+    with subprocess.Popen(
+        [_without_uptime_handoff(tmp_path), "/bin/cat"],
         env={
             "PATH": _restricted_path(tmp_path / "bin", include_basename=False),
-            "RUSTC_HEARTBEAT_VERBOSE": verbose,
+            "RUSTC_HEARTBEAT_VERBOSE": "1",
             "RUSTC_HEARTBEAT_SECS": "0.1",
         },
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=True,
-    )
-    assert "elapsed=" not in result.stderr, "no pulse can use an absent timestamp"
-    if verbose == "1":
-        assert result.stderr.count("launch sampling unavailable") == 1, (
-            "explain the disabled progress stream exactly once"
-        )
-    else:
-        assert not result.stderr, "missing samples must stay quiet by default"
+        stdin=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as child:
+        assert child.stderr is not None, "capture launch diagnostics"
+        try:
+            assert select.select([child.stderr], [], [], 5)[0], "no launch notice"
+            first = os.read(child.stderr.fileno(), 4096)
+            assert b"launch sampling unavailable" in first, first
+            assert child.poll() is None, "the compiler must still be waiting"
+        finally:
+            _, remainder = child.communicate(input=b"", timeout=5)
+        assert child.returncode == 0, "missing samples must preserve compiler success"
+    diagnostics = first + remainder
+    assert b"elapsed=" not in diagnostics, "no pulse can use an absent timestamp"
+    assert diagnostics.count(b"launch sampling unavailable") == 1, diagnostics
