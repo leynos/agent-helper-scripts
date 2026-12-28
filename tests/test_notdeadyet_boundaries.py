@@ -183,3 +183,58 @@ def test_syntax_gate_compiles_the_embedded_observer(tmp_path: Path) -> None:
     broken = check("value =")
     assert broken.returncode != 0
     assert "observer.py" in broken.stderr and "SyntaxError" in broken.stderr
+
+
+def test_statistics_query_has_no_presentation() -> None:
+    """The query returns only captured bytes and reports command failure as None."""
+    calls = []
+
+    def run(arguments, **options):
+        """Record the external request and return a captured response."""
+        calls.append((arguments, options))
+        return SimpleNamespace(returncode=0, stdout=b"cache counters")
+
+    assert OBSERVER.query_statistics("cache", run) == b"cache counters"
+    assert calls == [
+        (["cache", "--show-stats"], {"capture_output": True, "timeout": 0.2})
+    ]
+    assert (
+        OBSERVER.query_statistics(
+            "cache", lambda *_args, **_kwargs: SimpleNamespace(returncode=1)
+        )
+        is None
+    )
+
+
+def test_monitor_result_does_not_request_statistics_without_readiness() -> None:
+    """A refused handshake produces an explicit empty statistics request."""
+    request = OBSERVER.StartRequest(SimpleNamespace(), None, ())
+    result = OBSERVER.monitor_request(request, -1, sink=lambda _: 0)
+    assert result == OBSERVER.MonitorResult()
+
+
+def test_snapshot_status_and_argument_rendering(tmp_path: Path) -> None:
+    """Unavailable procfs stops snapshotting without launching optional work."""
+    script = """source "$1"
+declare -A settings=([proc]="$2" [uptime]="$2/missing"
+ [interval]=0.1 [crate]=demo [verbose]=0 [statistics]=0)
+snapshot=""
+if snapshot_wrapper settings snapshot; then exit 7; fi
+options=()
+render_observer_options settings options notice rustc
+printf '%s\\n' "${options[@]}"
+"""
+    result = subprocess.run(
+        ["bash", "-c", script, "test", str(WRAPPER), str(tmp_path)],
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.stdout.splitlines()[:4] == [
+        "--interval=0.1",
+        "--crate=demo",
+        "--verbose=0",
+        "--message=notice",
+    ]
+    assert not result.stderr

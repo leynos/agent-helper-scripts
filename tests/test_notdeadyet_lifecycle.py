@@ -181,7 +181,7 @@ def test_unavailable_uptime_read_cannot_block_a_full_stderr_pipe(
 ) -> None:
     """A /proc/uptime open failure remains isolated from compiler startup."""
     source = WRAPPER.read_text()
-    marker = " </proc/uptime; then"
+    marker = ' <"${snapshot_config[uptime]}"; then'
     assert source.count(marker) == 1
     unavailable_uptime = tmp_path / "missing-uptime"
     wrapper = tmp_path / "notdeadyet-missing-uptime"
@@ -362,7 +362,7 @@ def test_stopped_reporter_releases_stderr_after_readiness(tmp_path: Path) -> Non
         "RUSTC_HEARTBEAT_SECS": "0.1",
     }
     with subprocess.Popen(
-        [WRAPPER, "/bin/bash", "-c", 'read -r _; echo finished >&2; exit 7'],
+        [WRAPPER, "/bin/bash", "-c", "read -r _; echo finished >&2; exit 7"],
         stdin=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,

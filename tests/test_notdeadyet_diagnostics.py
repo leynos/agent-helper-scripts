@@ -1,9 +1,11 @@
 """Check that optional cache diagnostics cannot block compiler startup."""
 
 import os
+import select
 import shutil
 import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -27,7 +29,7 @@ def _restricted_path(directory: Path, *, include_basename: bool) -> str:
 def _without_uptime_handoff(directory: Path) -> Path:
     """Use a wrapper copy whose optional uptime handoff is unavailable."""
     source = WRAPPER.read_text()
-    marker = " </proc/uptime; then"
+    marker = ' <"${snapshot_config[uptime]}"; then'
     assert source.count(marker) == 1
     missing_uptime = directory / "missing-uptime"
     wrapper = directory / "notdeadyet-no-uptime"
@@ -178,3 +180,90 @@ def test_stats_detection_without_basename_cannot_block_full_stderr(
     finally:
         os.close(write_fd)
         os.close(read_fd)
+
+
+@pytest.fixture
+def environment(tmp_path: Path) -> dict[str, str]:
+    """Run the test cache before any cache installed on the host."""
+    return {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "TMPDIR": str(tmp_path),
+        "RUSTC_HEARTBEAT_SECS": "0.1",
+        "SCCACHE_DIR": str(tmp_path),
+    }
+
+
+def _read_diagnostics(fd: int, *, wait_for_eof: bool) -> bytes:
+    """Drain queued output or wait for the statistics reporter to close its pipe."""
+    output = bytearray()
+    deadline = time.monotonic() + 5
+    while True:
+        timeout = max(0, deadline - time.monotonic()) if wait_for_eof else 0
+        if not select.select([fd], [], [], timeout)[0]:
+            assert not wait_for_eof, "statistics reporter did not close stderr"
+            break
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            break
+        output.extend(chunk)
+    return bytes(output)
+
+
+def test_stats_wait_cannot_emit_active_pulses(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Diagnostics after compiler completion cannot extend the active phase."""
+    cache = tmp_path / "sccache"
+    cache.write_text(
+        '#!/bin/sh\nif [ "$1" = --show-stats ]; then sleep .15; echo statistics; '
+        'else exec "$@"; fi\n'
+    )
+    cache.chmod(0o700)
+    environment["RUSTC_HEARTBEAT_SCCACHE_STATS"] = "1"
+    with subprocess.Popen(
+        [WRAPPER, "bash", "-c", "read -r release"],
+        env=environment,
+        stdin=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+    ) as child:
+        assert child.stdin and child.stderr
+        try:
+            assert select.select([child.stderr], [], [], 5)[0]
+            first = child.stderr.readline()
+            assert b"still compiling" in first
+            child.stdin.write(b"done\n")
+            child.stdin.flush()
+            assert child.wait(timeout=5) == 0
+            # Drain anything already emitted while the compiler was alive.
+            pending = _read_diagnostics(child.stderr.fileno(), wait_for_eof=False)
+            tail = _read_diagnostics(child.stderr.fileno(), wait_for_eof=True)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+    assert b"statistics" in pending + tail
+    assert b"still compiling" not in tail
+
+
+def test_already_named_cache_is_not_wrapped_again(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    """Explicit cache composition retains one cache invocation and compiler IO."""
+    calls = tmp_path / "calls"
+    cache = tmp_path / "sccache"
+    cache.write_text('#!/bin/sh\nprintf "called\\n" >> "$CACHE_CALLS"\nexec "$@"\n')
+    cache.chmod(0o700)
+    environment["CACHE_CALLS"] = str(calls)
+    result = subprocess.run(
+        [WRAPPER, str(cache), "bash", "-c", "cat; exit 23"],
+        input=b"source",
+        check=False,
+        capture_output=True,
+        env=environment,
+        timeout=5,
+    )
+    assert calls.read_text().splitlines() == ["called"]
+    assert result.returncode == 23
+    assert result.stdout == b"source"
+    assert not result.stderr

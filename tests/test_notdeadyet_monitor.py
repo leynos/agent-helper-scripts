@@ -127,7 +127,7 @@ def test_reused_pid_releases_handle() -> None:
     """The detached observer rejects a replacement process before readiness."""
     closed = []
     request = OBSERVER.StartRequest(SimpleNamespace(parent=12), 1.0, (b"old",))
-    handle = OBSERVER.supervise(
+    handle = OBSERVER.detach_and_confirm_observer(
         request,
         lambda _: (b"new",),
         closed.append,

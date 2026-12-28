@@ -182,19 +182,26 @@ def report(stopping, options, now_utc, monotonic_clock, emit, message=""):
         emit(render_pulse(options.crate, now_utc(), elapsed))
 
 # Optional cache statistics. Keep effects behind the narrow injected function boundaries.
-def report_statistics(command, verbose, run_command, emit, emit_bytes):
-    """Execute and deliver optional statistics, returning whether they succeeded."""
+def query_statistics(command, run_command):
+    """Return captured statistics or None for an unavailable command result."""
     try:
         output = run_command([command, "--show-stats"], capture_output=True, timeout=0.2)
-        if output.returncode != 0:
-            raise OSError("statistics command failed")
-        emit("[rustc-heartbeat] sccache stats:")
-        delivered = emit_bytes(output.stdout)
-        return delivered is not False
+        return output.stdout if output.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
+        return None
+
+def deliver_statistics(output, verbose, emit, emit_bytes):
+    """Deliver a captured result or its fixed failure notice."""
+    if output is None:
         if verbose:
             emit("[rustc-heartbeat] cache statistics unavailable")
         return False
+    emit("[rustc-heartbeat] sccache stats:")
+    return emit_bytes(output) is not False
+
+def report_statistics(command, verbose, run_command, emit, emit_bytes):
+    """Compose the query and delivery commands for a bounded worker."""
+    return deliver_statistics(query_statistics(command, run_command), verbose, emit, emit_bytes)
 
 def collect_statistics(command, verbose, run_command, emit, emit_bytes, thread_type):
     """Bound the wait for statistics and their delivery."""
@@ -258,8 +265,8 @@ def start_request(arguments, read_input):
         raise ValueError("incomplete wrapper identity")
     return StartRequest(options, None if stamp == b"-" else float(stamp), tuple(identity))
 
-def supervise(request, sample, close_fd, detach=detach_observer, ready=select.select):
-    """Transfer a detached handle only for the original process."""
+def detach_and_confirm_observer(request, sample, close_fd, detach=detach_observer, ready=select.select):
+    """Fork the observer and retain its handle only for the original process."""
     parent = request.options.parent
     role, descriptor = detach(parent, close_fd=close_fd)
     if role is ObserverRole.PARENT:
@@ -287,6 +294,11 @@ def announce_readiness(sink):
     """Return whether the private relay accepted the complete handshake."""
     return write_bytes(b"ready\n", sink)
 
+class MonitorResult(NamedTuple):
+    """Request optional statistics only after a ready observer completes."""
+    statistics_command: Optional[str] = None
+    verbose: bool = False
+
 def monitor_request(request, descriptor, *, sink=diagnostic, thread=threading.Thread,
                     event=threading.Event, sample=image_identity, now=clock, now_utc=utc_timestamp):
     """Deliver readiness and monitor one independently supervised invocation."""
@@ -294,10 +306,11 @@ def monitor_request(request, descriptor, *, sink=diagnostic, thread=threading.Th
         monitor(request.options, descriptor, request.mapping, now=now, sample=sample,
                 read=lambda: request.stamp, emit=lambda line: write(line, sink),
                 now_utc=now_utc, thread=thread, event=event)
-        return request.options
+        return MonitorResult(request.options.statistics_command, request.options.verbose in TRUTHY)
+    return MonitorResult()
 
 def main(arguments, *, prepare=prepare_observer, read_input=os.read,
-         supervise_request=supervise, run_monitor=monitor_request, close_fd=os.close):
+         supervise_request=detach_and_confirm_observer, run_monitor=monitor_request, close_fd=os.close):
     """Compose descriptor preparation, supervision and monitoring units."""
     prepare(os.listdir, close_fd, signal.signal)
     request = start_request(arguments, read_input)
@@ -342,9 +355,9 @@ def observe(completion, pulse, now_utc, monotonic_clock, emit, *,
 
 if __name__ == "__main__":
     try:
-        options = main(sys.argv[1:])
-        if options and options.statistics_command:
-            collect_statistics(options.statistics_command, options.verbose in TRUTHY,
+        result = main(sys.argv[1:])
+        if result and result.statistics_command:
+            collect_statistics(result.statistics_command, result.verbose,
                                subprocess.run, write, write_bytes, threading.Thread)
     except OSError:
         os._exit(1)
@@ -426,93 +439,154 @@ extract_crate_label() {
   done
 }
 
-# The relay borrows stderr only while compiler completion remains observable.
 # Purpose:
-#   Forward optional diagnostics under bounded delivery budgets.
+#   Observe whether a compiler process is still present.
 # Parameters:
-#   $1 named configuration, $2 compiler PID, $3 verbose, remaining notices.
+#   $1 procfs root, $2 compiler PID.
 # Returns:
-#   0 when observation or delivery ends.
+#   0 while the procfs executable entry exists.
 # Side effects:
-#   Reads stdin and procfs, launches bounded output helpers.
-relay_diagnostics() {
-  local -n relay_config=$1
-  local marker line
-  local parent=$2 verbose=$3
-  shift 3
-  local -a cache_notice=("$@")
-  while true; do
-    IFS= read -rt "${relay_config[poll]}" marker && break
-    if (( $? <= 128 )) || [[ ! -e /proc/$parent/exe ]]; then
-      case "$verbose" in
-        1|true|TRUE|yes|YES|on|ON)
-          "${relay_config[timeout]}" --signal=KILL "${relay_config[write]}" "${relay_config[printf]}" '%s\n' "${cache_notice[@]}" \
-            '[rustc-heartbeat] observer unavailable, continuing without progress' || true ;;
-      esac
-      return
-    fi
-  done
-  [[ $marker == ready ]] || return 0
-  # Keep checking after readiness, even when the reporter stops.
-  while [[ -e /proc/$parent/exe ]]; do
-    if IFS= read -rt "${relay_config[poll]}" line; then
-      "${relay_config[timeout]}" --signal=KILL "${relay_config[write]}" "${relay_config[printf]}" '%s\n' "$line" || {
-        # A slow reader can recover. Drop this line without replaying it.
-        case $? in
-          124|137) continue ;;
-          *) return 0 ;;
-        esac
-      }
-    elif (( $? <= 128 )); then return 0
-    fi
-  done
-  # Permit the bounded statistics worker to finish after compiler exit.
-  exec "${relay_config[timeout]}" --signal=KILL "${relay_config[drain]}" "${relay_config[cat]}"
+#   Reads procfs metadata.
+parent_is_alive() {
+  [[ -e $1/$2/exe ]]
 }
 
 # Purpose:
-#   Snapshot the wrapper and launch its private diagnostic relay.
+#   Deliver one line or drop it when its write deadline expires.
 # Parameters:
-#   $1 configuration name, $2 rendered notice, remaining compiler chain.
+#   $1 named helper configuration, $2 line.
 # Returns:
-#   0 when optional observation is unavailable.
+#   0 after delivery or deadline drop, otherwise non-zero.
 # Side effects:
-#   Reads procfs, closes inherited descriptors and starts background work.
-launch_observer() {
-  local config_name=$1
-  local -n launch_config=$config_name
-  local message=$2
-  shift 2
-  local -a command=("$@") observer_options fields
-  local stat stamp started path fd
-  local interval=${launch_config[interval]} verbose=${launch_config[verbose]}
-  local stats=${launch_config[statistics]}
-  local -a cache_notice=()
-  [[ ${launch_config[decision]} == direct ]] || cache_notice=("$message")
-  observer_options=("--interval=$interval" "--crate=${launch_config[crate]}"
-    "--verbose=$verbose" "--message=$message" "--parent=$$")
-  case "$stats" in
-    1|true|TRUE|yes|YES|on|ON)
-      if [[ "${command[0]##*/}" == "sccache" ]]; then
-        observer_options+=("--statistics-command=${command[0]}")
-      fi
-      ;;
-  esac
-  # Snapshot the wrapper before exec without waiting for the observer.
-  if { stat=$(</proc/$$/stat); } 2>/dev/null && [[ $stat == *") "* ]]; then
-    read -ra fields <<<"${stat##*) }"
-    if (( ${#fields[@]} < 46 )); then return 0; fi
-    if read -r stamp _ 2>/dev/null </proc/uptime; then started=$stamp; else started=-; fi
-    (
-      for path in /proc/self/fd/*; do
-        fd=${path##*/}
-        if ((fd > 3)); then exec {fd}>&-; fi
-      done
-      relay_diagnostics "$config_name" "$$" "$verbose" "${cache_notice[@]}" < <(exec "${launch_config[timeout]}" --signal=KILL "${launch_config[bootstrap]}" "${launch_config[python]}" -c "$observer" \
-        "${observer_options[@]}" -- "${command[@]}" 3>&1 >/dev/null \
-        <<<"$started ${fields[19]} ${fields[23]} ${fields[25]} ${fields[45]}")
-    ) >&2 2>/dev/null 3>&- </dev/null &
+#   Runs the bounded writer.
+deliver_relay_line() {
+  local -n delivery_config=$1
+  local line=$2 status
+  "${delivery_config[timeout]}" --signal=KILL "${delivery_config[write]}" "${delivery_config[printf]}" '%s\n' "$line" && return 0
+  status=$?
+  # Expired writes drop only this line. Other errors close the relay.
+  [[ $status == 124 || $status == 137 ]]
+}
+
+# Purpose:
+#   Drain final optional output within its separate budget.
+# Parameters:
+#   $1 named helper configuration.
+# Returns:
+#   Replaces this relay with the bounded drain.
+# Side effects:
+#   Executes the configured timeout and drain command.
+drain_relay() {
+  local -n drain_config=$1
+  exec "${drain_config[timeout]}" --signal=KILL "${drain_config[drain]}" "${drain_config[cat]}"
+}
+
+relay_diagnostics() {
+  local -n relay_config=$1
+  local marker line parent=$2
+  while true; do
+    IFS= read -rt "${relay_config[poll]}" marker && break
+    if (( $? <= 128 )) || ! parent_is_alive "${relay_config[proc]:-/proc}" "$parent"; then return 2; fi
+  done
+  [[ $marker == ready ]] || return 0
+  while parent_is_alive "${relay_config[proc]:-/proc}" "$parent"; do
+    if IFS= read -rt "${relay_config[poll]}" line; then
+      deliver_relay_line "$1" "$line" || return 0
+    elif (( $? <= 128 )); then return 0
+    fi
+  done
+  drain_relay "$1"
+}
+
+# Purpose:
+#   Apply verbose startup-failure policy around the relay.
+# Parameters:
+#   $1 configuration, $2 PID, $3 verbose, remaining cache notices.
+# Returns:
+#   0 after observation ends.
+# Side effects:
+#   Runs the relay and delivers a bounded startup notice if requested.
+relay_with_startup_notice() {
+  local config_name=$1 parent=$2 verbose=$3 status
+  local -n notice_config=$config_name
+  shift 3
+  relay_diagnostics "$config_name" "$parent" && return 0
+  status=$?
+  if [[ $status == 2 ]]; then
+    case $verbose in
+      1|true|TRUE|yes|YES|on|ON)
+        "${notice_config[timeout]}" --signal=KILL "${notice_config[write]}" "${notice_config[printf]}" '%s\n' "$@" \
+          '[rustc-heartbeat] observer unavailable, continuing without progress' || true ;;
+    esac
   fi
+  return 0
+}
+
+# Purpose:
+#   Render observer arguments without starting processes.
+# Parameters:
+#   $1 configuration, $2 output array, $3 message, $4 compiler.
+# Returns:
+#   0.
+# Side effects:
+#   Writes the caller-owned argument array.
+render_observer_options() {
+  local -n option_config=$1 option_result=$2
+  local message=$3 compiler=$4
+  option_result=("--interval=${option_config[interval]}" "--crate=${option_config[crate]}"
+    "--verbose=${option_config[verbose]}" "--message=$message" "--parent=$$")
+  case ${option_config[statistics]} in
+    1|true|TRUE|yes|YES|on|ON)
+      [[ ${compiler##*/} != sccache ]] || option_result+=("--statistics-command=$compiler") ;;
+  esac
+}
+
+# ShellCheck cannot follow the caller-owned output through a nameref.
+# shellcheck disable=SC2034
+# Purpose:
+#   Capture wrapper identity and optional launch-time sample.
+# Parameters:
+#   $1 configuration with proc and uptime paths, $2 output variable.
+# Returns:
+#   0 for a valid identity snapshot, otherwise non-zero.
+# Side effects:
+#   Reads configured procfs files and writes the caller output.
+# ShellCheck cannot follow the caller-owned output through a nameref.
+# shellcheck disable=SC2034
+snapshot_wrapper() {
+  local -n snapshot_config=$1 snapshot_result=$2
+  local stat stamp started fields
+  if ! { stat=$(<"${snapshot_config[proc]}/$$/stat"); } 2>/dev/null || [[ $stat != *") "* ]]; then return 1; fi
+  read -ra fields <<<"${stat##*) }"
+  if (( ${#fields[@]} < 46 )); then return 1; fi
+  if read -r stamp _ 2>/dev/null <"${snapshot_config[uptime]}"; then started=$stamp; else started=-; fi
+  snapshot_result="$started ${fields[19]} ${fields[23]} ${fields[25]} ${fields[45]}"
+}
+
+# Purpose:
+#   Start the diagnostic relay from an already captured snapshot.
+# Parameters:
+#   $1 configuration, $2 snapshot, $3 message, remaining command.
+# Returns:
+#   0 after background launch.
+# Side effects:
+#   Closes background descriptors and starts observer and relay.
+launch_observer() {
+  local config_name=$1 snapshot=$2 message=$3
+  local -n launch_config=$config_name
+  shift 3
+  local -a command=("$@") observer_options cache_notice=()
+  [[ ${launch_config[decision]} == direct ]] || cache_notice=("$message")
+  render_observer_options "$config_name" observer_options "$message" "${command[0]}"
+  (
+    local path fd
+    for path in "${launch_config[proc]}"/self/fd/*; do
+      fd=${path##*/}
+      if ((fd > 3)); then exec {fd}>&-; fi
+    done
+    relay_with_startup_notice "$config_name" "$$" "${launch_config[verbose]}" "${cache_notice[@]}" < <(exec "${launch_config[timeout]}" --signal=KILL "${launch_config[bootstrap]}" "${launch_config[python]}" -c "$observer" \
+      "${observer_options[@]}" -- "${command[@]}" 3>&1 >/dev/null <<<"$snapshot")
+  ) >&2 2>/dev/null 3>&- </dev/null &
 }
 
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
@@ -530,7 +604,10 @@ if command -v timeout >/dev/null 2>&1; then
   configuration=([interval]="${RUSTC_HEARTBEAT_SECS:-}" [verbose]="${RUSTC_HEARTBEAT_VERBOSE:-0}"
     [statistics]="${RUSTC_HEARTBEAT_SCCACHE_STATS:-0}" [crate]="$crate_name"
     [decision]="${composition[decision]}" [timeout]=timeout [python]=python3
-    [printf]=/usr/bin/printf [cat]=/bin/cat [bootstrap]=2 [poll]=0.2 [write]=0.1 [drain]=0.4)
-  launch_observer configuration "$(render_compiler_chain "${composition[decision]}" "${compiler_cmd[@]}")" "${compiler_cmd[@]}"
+    [proc]=/proc [uptime]=/proc/uptime [printf]=/usr/bin/printf [cat]=/bin/cat [bootstrap]=2 [poll]=0.2 [write]=0.1 [drain]=0.4)
+  wrapper_snapshot=""
+  if snapshot_wrapper configuration wrapper_snapshot; then
+    launch_observer configuration "$wrapper_snapshot" "$(render_compiler_chain "${composition[decision]}" "${compiler_cmd[@]}")" "${compiler_cmd[@]}"
+  fi
 fi
 exec "${compiler_cmd[@]}" "$@"

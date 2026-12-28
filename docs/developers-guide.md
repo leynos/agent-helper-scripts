@@ -273,21 +273,29 @@ The Bash policy units are `use_external_owner`, `select_compiler_chain`,
 `extract_crate_label` and `launch_observer`. Cache selection writes a
 caller-owned composition map containing a compiler, optional cache command and
 fixed decision. `render_compiler_chain` renders that decision separately. Cache
-settings never appear in its output. The launcher takes a named associative
-configuration with helper paths, time budgets and heartbeat settings. Its
-command and rendered notice are explicit arguments. `relay_diagnostics`
-receives that configuration, compiler PID and notices, and can be tested
-independently. A timed-out line is dropped while the next line remains eligible
-for delivery.
+settings never appear in its output. `snapshot_wrapper` reads the configured
+procfs and uptime paths, writes a process and clock snapshot to its caller's
+result variable, and returns failure when the wrapper identity cannot be
+captured. `render_observer_options` writes the caller-owned option array from
+the named configuration, rendered message and selected compiler. The launcher
+receives the snapshot, configuration name, message and compiler command as
+separate inputs. `relay_diagnostics` delegates parent-liveness checks,
+individual line delivery and final draining to `parent_is_alive`,
+`deliver_relay_line` and `drain_relay`. The startup-notice policy lives in
+`relay_with_startup_notice`: it emits the bounded verbose notice only when
+observer startup fails while the compiler is still alive. A timed-out line is
+dropped while the next line remains eligible for delivery.
 
 The embedded observer has five logical units with narrow function boundaries.
 Process sampling uses `image_identity` and `await_launch`. Supervision uses
-`supervise`, `detach_observer` and `prepare_observer`. Scheduling and
-presentation use `Pulse`, `report` and `announce`. Diagnostic transport uses
-`write_bytes` and `announce_readiness`. Cache statistics use
-`report_statistics` and `collect_statistics`. The statistics reporter returns
-success or failure after running and delivering the optional command output.
-The composition root calls preparation, supervision and monitoring, then always
+`detach_and_confirm_observer`, `detach_observer` and `prepare_observer`.
+Scheduling and presentation use `Pulse`, `report` and `announce`. Diagnostic
+transport uses `write_bytes` and `announce_readiness`. `monitor_request`
+returns a `MonitorResult` that explicitly requests optional statistics only
+after a ready observer completes. The entry point then starts the statistics
+worker. `query_statistics` obtains the bounded command result, and
+`deliver_statistics` writes the result or the fixed failure notice. The
+composition root calls preparation, supervision and monitoring, then always
 releases its handle.
 
 These functions remain together in the installed file because the Rust

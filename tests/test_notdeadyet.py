@@ -334,25 +334,6 @@ def test_compiler_signal_exit_is_preserved(
     assert b"Traceback" not in result.stderr
 
 
-def test_stats_wait_cannot_emit_active_pulses(
-    environment: dict[str, str], tmp_path: Path
-) -> None:
-    """Diagnostics after compiler completion cannot extend the active phase."""
-    cache = tmp_path / "sccache"
-    cache.write_text(
-        '#!/bin/sh\nif [ "$1" = --show-stats ]; then sleep .15; echo statistics; fi\n'
-    )
-    cache.chmod(0o700)
-    environment["SCCACHE_DIR"] = str(tmp_path)
-    environment["RUSTC_HEARTBEAT_SCCACHE_STATS"] = "1"
-    result = subprocess.run(
-        [WRAPPER, "true"], env=environment, capture_output=True, check=False, timeout=5
-    )
-    assert result.returncode == 0
-    assert b"statistics" in result.stderr
-    assert b"still compiling" not in result.stderr
-
-
 def test_direct_rust_metadata_smoke(tmp_path: Path) -> None:
     """A direct Rust compilation produces metadata without jobserver warnings."""
     compiler = shutil.which("rustc")
