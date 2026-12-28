@@ -29,26 +29,69 @@ def environment(tmp_path: Path) -> dict[str, str]:
     }
 
 
+def _active_compiler(
+    environment: dict[str, str], minimum_elapsed: int
+) -> subprocess.CompletedProcess[str]:
+    """Release the compiler only after observing the required active heartbeat."""
+    command = [
+        WRAPPER,
+        "bash",
+        "-c",
+        "IFS= read -r _; echo output; echo err >&2; exit 7",
+        "compiler",
+        "--crate-name",
+        "shared_probe",
+    ]
+    deadline = time.monotonic() + 5
+    with subprocess.Popen(
+        command,
+        env=environment,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as child:
+        assert child.stdin is not None, (
+            "the active compiler input barrier was not available"
+        )
+        assert child.stderr is not None, (
+            "the active observer must provide a diagnostic stream"
+        )
+        stderr = bytearray()
+        try:
+            while not any(
+                int(value) >= minimum_elapsed
+                for value in re.findall(rb"elapsed=(\d+)s", bytes(stderr))
+            ):
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, (
+                    "the active compiler did not report the required heartbeat before the deadline"
+                )
+                ready, _, _ = select.select([child.stderr], [], [], remaining)
+                assert ready, (
+                    "the active compiler did not report the required heartbeat before the deadline"
+                )
+                chunk = os.read(child.stderr.fileno(), 4096)
+                assert chunk, (
+                    "the observer closed before reporting the required heartbeat"
+                )
+                stderr.extend(chunk)
+            stdout, trailing_stderr = child.communicate(input=b"continue\n", timeout=5)
+            stderr.extend(trailing_stderr)
+            return subprocess.CompletedProcess(
+                command, child.returncode, stdout.decode(), stderr.decode()
+            )
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
+
+
 def test_active_contract(environment: dict[str, str]) -> None:
     """Share the active-only example with Buildlimits ADR 0023."""
     environment["TZ"] = "UTC-11"
     started = time.time()
-    result = subprocess.run(
-        [
-            WRAPPER,
-            "bash",
-            "-c",
-            "sleep 1; echo output; echo err >&2; exit 7",
-            "compiler",
-            "--crate-name",
-            "shared_probe",
-        ],
-        capture_output=True,
-        check=False,
-        env=environment,
-        timeout=15,
-        text=True,
-    )
+    result = _active_compiler(environment, minimum_elapsed=0)
     assert result.returncode == 7, "the compiler's exit status must pass through"
     assert result.stdout == "output\n", "compiler stdout must pass through unchanged"
     assert "err\n" in result.stderr, "compiler stderr must pass through unchanged"
@@ -205,10 +248,11 @@ def test_ignored_termination_can_finish_normally(
     environment: dict[str, str], group: bool
 ) -> None:
     """An ignoring compiler keeps its own completion semantics after cancellation."""
-    code = "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); time.sleep(.4); exit(17)"
+    code = "import signal; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); input(); exit(17)"
     with subprocess.Popen(
         [WRAPPER, "python3", "-c", code],
         env=environment,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
@@ -220,7 +264,7 @@ def test_ignored_termination_can_finish_normally(
             os.killpg(child.pid, signal.SIGTERM)
         else:
             child.terminate()
-        child.communicate(timeout=5)
+        child.communicate(input=b"continue\n", timeout=5)
         assert child.returncode == 17, (
             "the compiler must finish with its own status after termination"
         )
@@ -254,48 +298,9 @@ def test_stalled_observer_cannot_hold_verbose_start(
 def test_active_elapsed_is_monotonic(environment: dict[str, str]) -> None:
     """Buffered delivery preserves elapsed time until one active second is seen."""
     environment["RUSTC_HEARTBEAT_SECS"] = "0.1"
-    deadline = time.monotonic() + 5
-    with subprocess.Popen(
-        [WRAPPER, "bash", "-c", "IFS= read -r _"],
-        env=environment,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    ) as child:
-        assert child.stdin is not None, (
-            "the active compiler input barrier was not available"
-        )
-        assert child.stderr is not None, (
-            "the active observer must provide a diagnostic stream"
-        )
-        stderr = bytearray()
-        try:
-            while not any(
-                int(value) >= 1
-                for value in re.findall(rb"elapsed=(\d+)s", bytes(stderr))
-            ):
-                remaining = deadline - time.monotonic()
-                assert remaining > 0, (
-                    "the active compiler did not report one elapsed second before the deadline"
-                )
-                ready, _, _ = select.select([child.stderr], [], [], remaining)
-                assert ready, (
-                    "the active compiler did not report one elapsed second before the deadline"
-                )
-                chunk = os.read(child.stderr.fileno(), 4096)
-                assert chunk, "the observer closed before reporting one elapsed second"
-                stderr.extend(chunk)
-            _, trailing_stderr = child.communicate(input=b"continue\n", timeout=5)
-            stderr.extend(trailing_stderr)
-            assert child.returncode == 0, (
-                "the compiler must complete after the elapsed-time observation"
-            )
-        finally:
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.wait(timeout=5)
-    elapsed = [int(value) for value in re.findall(rb"elapsed=(\d+)s", bytes(stderr))]
+    result = _active_compiler(environment, minimum_elapsed=1)
+    assert result.returncode == 7, "the compiler must finish after reporting progress"
+    elapsed = [int(value) for value in re.findall(r"elapsed=(\d+)s", result.stderr)]
     assert elapsed, "the active compiler must emit at least one heartbeat"
     assert elapsed == sorted(elapsed), (
         "reported active elapsed time must not move backwards"

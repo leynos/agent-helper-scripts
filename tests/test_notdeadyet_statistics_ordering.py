@@ -109,6 +109,30 @@ def test_in_flight_pulse_finishes_before_statistics_output() -> None:
     )
 
 
+class ReporterFactory:
+    """Retain the reporter so the test can wait beyond the production join."""
+
+    def __init__(self) -> None:
+        """Start without any reporter threads."""
+        self.threads: list[threading.Thread] = []
+
+    def __call__(
+        self, *, target: Callable[..., None], args: tuple[object, ...], daemon: bool
+    ) -> threading.Thread:
+        """Construct the real reporter thread and retain its handle."""
+        reporter = threading.Thread(target=target, args=args, daemon=daemon)
+        self.threads.append(reporter)
+        return reporter
+
+    def wait(self) -> None:
+        """Require one finished reporter before inspecting its records."""
+        (reporter,) = self.threads
+        reporter.join(timeout=5)
+        assert not reporter.is_alive(), (
+            "the reporter must finish before inspecting events"
+        )
+
+
 def test_timed_out_wait_racing_completion_does_not_emit_a_pulse() -> None:
     """A wait racing completion cannot send a heartbeat after stop is recorded."""
     records: list[tuple[str, bytes]] = []
@@ -142,6 +166,7 @@ def test_timed_out_wait_racing_completion_does_not_emit_a_pulse() -> None:
             records.append(("completion", b""))
             self.stopping.set()
 
+    reporter = ReporterFactory()
     events: list[CompletionRaceEvent] = []
 
     def create_event() -> CompletionRaceEvent:
@@ -162,7 +187,9 @@ def test_timed_out_wait_racing_completion_does_not_emit_a_pulse() -> None:
         lambda: 1,
         lambda line: OBSERVER.write(line, sink),
         event=create_event,
+        thread=reporter,
     )
+    reporter.wait()
 
     completion_index = next(
         index for index, (kind, _) in enumerate(records) if kind == "completion"
