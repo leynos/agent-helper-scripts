@@ -193,57 +193,69 @@ def environment(tmp_path: Path) -> dict[str, str]:
     }
 
 
-def _read_diagnostics(fd: int, *, wait_for_eof: bool) -> bytes:
-    """Drain queued output or wait for the statistics reporter to close its pipe."""
-    output = bytearray()
-    deadline = time.monotonic() + 5
-    while True:
-        timeout = max(0, deadline - time.monotonic()) if wait_for_eof else 0
-        if not select.select([fd], [], [], timeout)[0]:
-            assert not wait_for_eof, "statistics reporter did not close stderr"
-            break
-        chunk = os.read(fd, 4096)
-        if not chunk:
-            break
-        output.extend(chunk)
-    return bytes(output)
-
-
 def test_stats_wait_cannot_emit_active_pulses(
     environment: dict[str, str], tmp_path: Path
 ) -> None:
     """Diagnostics after compiler completion cannot extend the active phase."""
+    diagnostics = tmp_path / "diagnostics"
+    complete = tmp_path / "statistics-complete"
+    os.mkfifo(diagnostics)
     cache = tmp_path / "sccache"
     cache.write_text(
-        '#!/bin/sh\nif [ "$1" = --show-stats ]; then sleep .15; echo statistics; '
+        '#!/bin/sh\nif [ "$1" = --show-stats ]; then\n'
+        'exec 9>"$DIAGNOSTIC_FIFO"\n'
+        'printf "statistics-start\\n" >&9\n'
+        "sleep .15\n"
+        'printf "statistics-end\\n" >&9\n'
+        ': > "$STATISTICS_COMPLETE"\necho statistics\n'
         'else exec "$@"; fi\n'
     )
     cache.chmod(0o700)
     environment["RUSTC_HEARTBEAT_SCCACHE_STATS"] = "1"
-    with subprocess.Popen(
-        [WRAPPER, "bash", "-c", "read -r release"],
-        env=environment,
-        stdin=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-    ) as child:
-        assert child.stdin and child.stderr
-        try:
-            assert select.select([child.stderr], [], [], 5)[0]
-            first = child.stderr.readline()
-            assert b"still compiling" in first
-            child.stdin.write(b"done\n")
-            child.stdin.flush()
-            assert child.wait(timeout=5) == 0
-            # Drain anything already emitted while the compiler was alive.
-            pending = _read_diagnostics(child.stderr.fileno(), wait_for_eof=False)
-            tail = _read_diagnostics(child.stderr.fileno(), wait_for_eof=True)
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5)
-    assert b"statistics" in pending + tail
-    assert b"still compiling" not in tail
+    environment["DIAGNOSTIC_FIFO"] = str(diagnostics)
+    environment["STATISTICS_COMPLETE"] = str(complete)
+    descriptor = os.open(diagnostics, os.O_RDWR | os.O_NONBLOCK)
+    output = bytearray()
+
+    def read_through(marker: bytes) -> None:
+        """Consume every byte in the shared stream under a bounded deadline."""
+        deadline = time.monotonic() + 5
+        while marker not in output:
+            remaining = max(0, deadline - time.monotonic())
+            assert select.select([descriptor], [], [], remaining)[0], bytes(output)
+            output.extend(os.read(descriptor, 4096))
+
+    try:
+        with subprocess.Popen(
+            [WRAPPER, "bash", "-c", "read -r release"],
+            env=environment,
+            stdin=subprocess.PIPE,
+            stderr=descriptor,
+        ) as child:
+            assert child.stdin
+            try:
+                read_through(b"still compiling")
+                child.stdin.write(b"done\n")
+                child.stdin.flush()
+                # Deliberately leave statistics output buffered before waiting for
+                # the compiler. This covers the old unexamined pending-output gap.
+                deadline = time.monotonic() + 5
+                while not complete.exists():
+                    assert time.monotonic() < deadline, "statistics did not complete"
+                    time.sleep(0.005)
+                assert child.wait(timeout=5) == 0
+                read_through(b"statistics\n")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+    finally:
+        os.close(descriptor)
+    captured = bytes(output)
+    before, during = captured.split(b"statistics-start\n", 1)
+    during, _after = during.split(b"statistics-end\n", 1)
+    assert b"still compiling" in before
+    assert b"still compiling" not in during
 
 
 def test_already_named_cache_is_not_wrapped_again(
