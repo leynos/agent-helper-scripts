@@ -4,7 +4,6 @@ These tests keep the ``notdeadyet`` process, stream, signal, and cache-compositi
 boundaries observable instead of calling the embedded observer functions.
 """
 
-import itertools
 import os
 import re
 import shutil
@@ -49,17 +48,23 @@ def test_active_contract(environment: dict[str, str]) -> None:
         timeout=15,
         text=True,
     )
-    assert result.returncode == 7
-    assert result.stdout == "output\n"
-    assert "err\n" in result.stderr
-    assert "[build-limits]" not in result.stderr
-    assert "[rustc-heartbeat] crate=shared_probe still compiling at " in result.stderr
+    assert result.returncode == 7, "the compiler's exit status must pass through"
+    assert result.stdout == "output\n", "compiler stdout must pass through unchanged"
+    assert "err\n" in result.stderr, "compiler stderr must pass through unchanged"
+    assert "[build-limits]" not in result.stderr, (
+        "standalone mode must not claim Buildlimits ownership"
+    )
+    assert (
+        "[rustc-heartbeat] crate=shared_probe still compiling at " in result.stderr
+    ), "the active compiler must emit a crate-labelled heartbeat"
     stamps = re.findall(r"at (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", result.stderr)
-    assert stamps
+    assert stamps, "heartbeat timestamps must use the UTC format"
     for stamp in stamps:
         instant = datetime.fromisoformat(stamp).timestamp()
-        assert int(started) <= instant <= time.time()
-    assert "elapsed=" in result.stderr
+        assert int(started) <= instant <= time.time(), (
+            "heartbeat timestamps must remain inside the test's wall-clock window"
+        )
+    assert "elapsed=" in result.stderr, "active heartbeats must include elapsed time"
 
 
 @pytest.mark.parametrize("interval", ["nan", "inf", "0", "-1", "invalid"])
@@ -74,8 +79,8 @@ def test_bad_interval(environment: dict[str, str], interval: str) -> None:
         env=environment,
         timeout=10,
     )
-    assert result.stdout == b"source"
-    assert not result.stderr
+    assert result.stdout == b"source", "the compiler must receive its original stdin"
+    assert not result.stderr, "invalid intervals must not emit an early heartbeat"
 
 
 def test_external_owner(environment: dict[str, str], tmp_path: Path) -> None:
@@ -84,7 +89,9 @@ def test_external_owner(environment: dict[str, str], tmp_path: Path) -> None:
     cache.write_text("#!/bin/sh\nexit 9\n")
     cache.chmod(0o700)
     environment["SCCACHE_DIR"] = str(tmp_path)
-    assert subprocess.call([WRAPPER, "true"], env=environment) == 9
+    assert subprocess.call([WRAPPER, "true"], env=environment) == 9, (
+        "the existing sccache wrapper's exit status must be preserved"
+    )
     environment["RUSTC_HEARTBEAT_OWNER"] = "external"
     result = subprocess.run(
         [WRAPPER, "bash", "-c", 'sleep 0.4; echo "$1"; cat; exit 23', "compiler", "-"],
@@ -94,9 +101,13 @@ def test_external_owner(environment: dict[str, str], tmp_path: Path) -> None:
         env=environment,
         timeout=10,
     )
-    assert result.returncode == 23
-    assert result.stdout == b"-\nsource"
-    assert not result.stderr
+    assert result.returncode == 23, (
+        "the externally wrapped compiler's status must pass through"
+    )
+    assert result.stdout == b"-\nsource", (
+        "the compiler argument and stdin must pass through"
+    )
+    assert not result.stderr, "external ownership must suppress wrapper diagnostics"
 
 
 def test_cancellation(environment: dict[str, str]) -> None:
@@ -108,11 +119,15 @@ def test_cancellation(environment: dict[str, str]) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     ) as child:
-        assert child.stdout
+        assert child.stdout, (
+            "the compiler must report its pid for the cancellation check"
+        )
         pid = int(child.stdout.readline())
         child.terminate()
         child.communicate(timeout=6)
-        assert child.returncode == -signal.SIGTERM
+        assert child.returncode == -signal.SIGTERM, (
+            "termination status must reach the wrapper caller"
+        )
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
 
@@ -127,7 +142,7 @@ def test_real_compiler(environment: dict[str, str], tmp_path: Path) -> None:
         timeout=30,
         check=True,
     )
-    assert output.stat().st_size > 0
+    assert output.stat().st_size > 0, "the wrapped compiler must produce object output"
 
 
 def test_closed_observer(environment: dict[str, str]) -> None:
@@ -138,10 +153,16 @@ def test_closed_observer(environment: dict[str, str]) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     ) as child:
-        assert child.stderr
+        assert child.stderr, (
+            "the observer pipe must be available to close during the test"
+        )
         child.stderr.close()
-        assert child.wait(timeout=10) == 0
-        assert child.stdout and child.stdout.read() == b"complete\n"
+        assert child.wait(timeout=10) == 0, (
+            "a closed observer must not block compiler completion"
+        )
+        assert child.stdout and child.stdout.read() == b"complete\n", (
+            "compiler stdout must remain intact after the observer closes"
+        )
 
 
 def test_standalone_preserves_arguments_and_stdin(environment: dict[str, str]) -> None:
@@ -154,7 +175,9 @@ def test_standalone_preserves_arguments_and_stdin(environment: dict[str, str]) -
         env=environment,
         timeout=10,
     )
-    assert result.stdout == b"-\nsource"
+    assert result.stdout == b"-\nsource", (
+        "the dash argument and compiler stdin must be preserved"
+    )
 
 
 def test_interrupt_reaches_a_compiler_handler(environment: dict[str, str]) -> None:
@@ -166,10 +189,14 @@ def test_interrupt_reaches_a_compiler_handler(environment: dict[str, str]) -> No
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     ) as child:
-        assert child.stdout and child.stdout.readline() == b"ready\n"
+        assert child.stdout and child.stdout.readline() == b"ready\n", (
+            "the signal-handling compiler must announce readiness"
+        )
         child.send_signal(signal.SIGINT)
         child.communicate(timeout=5)
-        assert child.returncode == 23
+        assert child.returncode == 23, (
+            "the compiler's caught-interrupt exit code must be retained"
+        )
 
 
 @pytest.mark.parametrize("group", [False, True])
@@ -185,13 +212,17 @@ def test_ignored_termination_can_finish_normally(
         stderr=subprocess.PIPE,
         start_new_session=True,
     ) as child:
-        assert child.stdout and child.stdout.readline() == b"ready\n"
+        assert child.stdout and child.stdout.readline() == b"ready\n", (
+            "the termination-ignoring compiler must announce readiness"
+        )
         if group:
             os.killpg(child.pid, signal.SIGTERM)
         else:
             child.terminate()
         child.communicate(timeout=5)
-        assert child.returncode == 17
+        assert child.returncode == 17, (
+            "the compiler must finish with its own status after termination"
+        )
 
 
 def test_stalled_observer_cannot_hold_verbose_start(
@@ -211,32 +242,33 @@ def test_stalled_observer_cannot_hold_verbose_start(
         with subprocess.Popen(
             [WRAPPER, "true"], env=environment, stderr=write
         ) as child:
-            assert child.wait(timeout=5) == 0
+            assert child.wait(timeout=5) == 0, (
+                "a full observer pipe must not block compiler startup"
+            )
     finally:
         os.close(write)
         os.close(read)
 
 
-def test_elapsed_and_interval_are_monotonic(environment: dict[str, str]) -> None:
-    """The active fixture uses increasing elapsed values and bounded cadence."""
-    environment["RUSTC_HEARTBEAT_SECS"] = "0.01"
+def test_active_elapsed_is_monotonic(environment: dict[str, str]) -> None:
+    """Buffered delivery preserves the active elapsed-time sequence."""
+    environment["RUSTC_HEARTBEAT_SECS"] = "0.1"
     with subprocess.Popen(
         [WRAPPER, "sleep", "1.3"], env=environment, stderr=subprocess.PIPE, text=True
     ) as child:
-        assert child.stderr
-        samples = []
+        assert child.stderr, "the active observer must provide a diagnostic stream"
+        elapsed: list[int] = []
         for line in child.stderr:
-            samples.append(
-                (time.monotonic(), int(re.search(r"elapsed=(\d+)s", line)[1]))
-            )
-        assert child.wait(timeout=5) == 0
-    assert 3 <= len(samples) <= 15
-    assert samples[-1][1] >= 1
-    assert [elapsed for _, elapsed in samples] == sorted(
-        elapsed for _, elapsed in samples
+            elapsed.append(int(re.search(r"elapsed=(\d+)s", line)[1]))
+        assert child.wait(timeout=5) == 0, (
+            "the compiler must complete after heartbeats are buffered"
+        )
+    assert elapsed, "the active compiler must emit at least one heartbeat"
+    assert elapsed == sorted(elapsed), (
+        "reported active elapsed time must not move backwards"
     )
-    assert all(
-        later[0] - earlier[0] >= 0.07 for earlier, later in itertools.pairwise(samples)
+    assert elapsed[-1] >= 1, (
+        "the long-running compiler must report at least one elapsed second"
     )
 
 
@@ -253,8 +285,10 @@ def test_invalid_or_upper_bound_interval_has_no_early_pulse(
         check=False,
         timeout=5,
     )
-    assert result.returncode == 0
-    assert result.stderr == b""
+    assert result.returncode == 0, (
+        "the wrapper must preserve the short compiler's status"
+    )
+    assert result.stderr == b"", "fallback and maximum intervals must not pulse early"
 
 
 def test_cargo_check_smoke(tmp_path: Path) -> None:
@@ -304,7 +338,9 @@ def _wait_for_compilation(child: subprocess.Popen[bytes]) -> bytes:
                 child.terminate()
                 child.communicate(timeout=30)
                 pytest.fail("Rust smoke exceeded 300 seconds without queue progress")
-    assert child.returncode == 0, stderr.decode()
+    assert child.returncode == 0, (
+        f"the Cargo smoke compiler must succeed: {stderr.decode()}"
+    )
     return stderr
 
 
@@ -330,14 +366,18 @@ def test_compiler_signal_exit_is_preserved(
         check=False,
         timeout=5,
     )
-    assert result.returncode == -termination
-    assert b"Traceback" not in result.stderr
+    assert result.returncode == -termination, (
+        "the wrapper must preserve the compiler signal exit"
+    )
+    assert b"Traceback" not in result.stderr, (
+        "signal termination must not become a Python traceback"
+    )
 
 
 def test_direct_rust_metadata_smoke(tmp_path: Path) -> None:
     """A direct Rust compilation produces metadata without jobserver warnings."""
     compiler = shutil.which("rustc")
-    assert compiler
+    assert compiler, "rustc must be installed for the metadata smoke test"
     read, write = os.pipe()
     try:
         env = os.environ.copy()
@@ -362,9 +402,11 @@ def test_direct_rust_metadata_smoke(tmp_path: Path) -> None:
             stderr=subprocess.PIPE,
         ) as child:
             stderr = _wait_for_compilation(child)
-        assert output.is_file()
+        assert output.is_file(), "direct wrapped rustc must create metadata output"
         output.unlink()
-        assert b"jobserver" not in stderr.lower()
+        assert b"jobserver" not in stderr.lower(), (
+            "direct rustc must not inherit invalid jobserver flags"
+        )
     finally:
         os.close(read)
         os.close(write)

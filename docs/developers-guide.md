@@ -208,33 +208,35 @@ estimate are recorded in
 [ADR 0011](adrs/adr-0011-notdeadyet-progress-convention.md).
 
 Keep the wrapper directly copyable. The Rust bootstrap installs this one file.
-Bash snapshots its process identity and clock, starts the observer in the
-background and replaces itself with the compiler without waiting. The
-background shell closes inherited jobserver and lease descriptors before
-starting Python under a two-second GNU `timeout`. A Bash relay polls a private
-pipe every 200 ms until Python signals readiness. If the compiler exits first,
-the relay stops at the next timeout, so a stalled interpreter cannot hold the
-caller's standard error open. After readiness the relay continues to check
-compiler completion between reads. It bounds each diagnostic line write to 100
-ms. At compiler exit, a final `/bin/cat` drain allows up to 400 ms for late
-statistics, even if the detached reporter stops responding. Compiler streams
-bypass this relay. Python checks descriptors again before detaching. A pidfd
-tracks completion. The process start time must match the wrapper sample to
-protect against PID reuse before the pidfd opens. The observer compares the
-executable mapping, initial stack and argument region in the wrapper's procfs
-statistics to detect replacement without matching command text. It excludes
-observed pre-launch delays. The monotonic clock is read after each successful
-image read. A first sample that sees the compiler gives a conservative elapsed
-origin, but omits time since `exec`; a prior wrapper sample is retained when
-the image changes. Because procfs and clock reads cannot make the `exec`
-instant observable between samples, delayed sampling can over- or undercount
-actual runtime. For example, if the observer sees the wrapper at second 10, the
-wrapper executes the compiler at second 12 and the observer resumes at second
-13, the elapsed origin is second 10. The five-millisecond retry interval cannot
-bound scheduling delays. Use elapsed seconds for progress diagnostics only.
-Later pulses accumulate from the selected origin. If the two images are
-indistinguishable, reporting stays silent until exit. The clock uses Linux boot
-time throughout. Verbose startup errors are bounded.
+Bash snapshots its process identity and clock. It waits only for the
+short-lived launcher to detach the relay before replacing itself with the
+compiler. This lets the compiler reap all its children without waiting for a
+relay that itself awaits compiler exit. The launcher closes inherited jobserver
+and lease descriptors before starting Python under a two-second GNU `timeout`.
+A Bash relay polls a private pipe every 200 ms until Python signals readiness.
+If the compiler exits first, the relay stops at the next timeout. A stalled
+interpreter therefore cannot hold the caller's standard error open. After
+readiness the relay continues to check compiler completion between reads. It
+bounds each diagnostic line write to 100 ms. At compiler exit, a final
+`/bin/cat` drain allows up to 400 ms for late statistics, even if the detached
+reporter stops responding. Compiler streams bypass this relay. Python checks
+descriptors again before detaching. A pidfd tracks completion. The process
+start time must match the wrapper sample to protect against PID reuse before
+the pidfd opens. The observer compares the executable mapping, initial stack
+and argument region in the wrapper's procfs statistics to detect replacement
+without matching command text. It excludes observed pre-launch delays. The
+monotonic clock is read after each successful image read. A first sample that
+sees the compiler gives a conservative elapsed origin, but omits time since
+`exec`; a prior wrapper sample is retained when the image changes. Because
+procfs and clock reads cannot make the `exec` instant observable between
+samples, delayed sampling can over- or undercount actual runtime. For example,
+if the observer sees the wrapper at second 10, the wrapper executes the
+compiler at second 12 and the observer resumes at second 13, the elapsed origin
+is second 10. The five-millisecond retry interval cannot bound scheduling
+delays. Use elapsed seconds for progress diagnostics only. Later pulses
+accumulate from the selected origin. If the two images are indistinguishable,
+reporting stays silent until exit. The clock uses Linux boot time throughout.
+Verbose startup errors are bounded.
 
 When composing with Buildlimits, set `RUSTC_HEARTBEAT_OWNER=external` so
 `notdeadyet` uses `exec` with the original command and standard input. The
@@ -265,7 +267,9 @@ The wrapper and observer handle failures at these boundaries.
 - A missing launch sample, three consecutive sampling errors or completion
   before launch detection returns `None`. This suppresses elapsed pulses while
   allowing verbose composition notices.
-- The observer drops failed stderr writes without retrying. A statistics
+- The observer gives each nonblocking pipe write up to 100 ms to finish.
+  Completion takes the same lock as active pulses, so an in-flight pulse
+  finishes or times out before the observer emits statistics. A statistics
   timeout or launch error permits a verbose notice. The observer bounds both
   worker joins and exits even when stderr remains blocked.
 

@@ -35,6 +35,7 @@ PROC_START_STACK_INDEX = 25
 PROC_ARGUMENT_START_INDEX = 45
 LAUNCH_POLL_MS = 5
 DEFAULT_INTERVAL = 45
+DIAGNOSTIC_WRITE_TIMEOUT = 0.1
 
 class ObserverRole(enum.Enum):
     """Distinguish the bootstrap from the detached observer."""
@@ -132,8 +133,27 @@ def await_launch(parent, mapping, completion, monotonic_clock, sample_identity, 
 
 # Diagnostic transport. Keep effects behind the narrow injected function boundaries.
 def diagnostic(data):
-    """Send raw bytes to the private relay pipe."""
-    return os.write(3, data)
+    """Send raw bytes to the private relay pipe within one short deadline."""
+    os.set_blocking(3, False)
+    deadline = time.monotonic() + DIAGNOSTIC_WRITE_TIMEOUT
+    poller = select.poll()
+    poller.register(3, select.POLLOUT)
+    written = 0
+    while written < len(data):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            count = os.write(3, data[written:])
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not poller.poll(max(1, math.ceil(remaining * 1000))):
+                break
+        else:
+            if count == 0:
+                break
+            written += count
+    return written
 
 def write(line, sink=diagnostic):
     """Submit a single diagnostic line."""
@@ -171,15 +191,18 @@ def announce(options, emit, message=""):
         emit("[rustc-heartbeat] interval clamped to {} seconds".format(options.interval))
     emit(message)
 
-def report(stopping, options, now_utc, monotonic_clock, emit, message=""):
+def report(
+    stopping, options, now_utc, monotonic_clock, emit, message="", emit_pulse=None
+):
     """Emit periodic pulses from injected time and output sources."""
+    pulse_emitter = emit if emit_pulse is None else emit_pulse
     if options.verbose:
         announce(options, emit, message)
     if options.started is None:
         return
     while not stopping.wait(options.interval):
         elapsed = int(monotonic_clock() - options.started)
-        emit(render_pulse(options.crate, now_utc(), elapsed))
+        pulse_emitter(render_pulse(options.crate, now_utc(), elapsed))
 
 # Optional cache statistics. Keep effects behind the narrow injected function boundaries.
 def query_statistics(command, run_command):
@@ -345,11 +368,24 @@ def observe(completion, pulse, now_utc, monotonic_clock, emit, *,
             thread=threading.Thread, event=threading.Event, message=""):
     """Run the heartbeat reporter until the compiler pidfd completes."""
     stopping = event()
-    args = (stopping, pulse, now_utc, monotonic_clock, emit, message)
+    emission_lock = threading.Lock()
+    is_stopped = False
+
+    def emit_pulse(line):
+        """Serialize an active pulse with the completion transition."""
+        nonlocal is_stopped
+        with emission_lock:
+            if is_stopped:
+                return False
+            return emit(line)
+
+    args = (stopping, pulse, now_utc, monotonic_clock, emit, message, emit_pulse)
     reporter = thread(target=report, args=args, daemon=True)
     reporter.start()
     completion.poll()
-    stopping.set()
+    with emission_lock:
+        is_stopped = True
+        stopping.set()
     # Give a fast compiler its startup notice without waiting on a full pipe.
     reporter.join(0.05)
 
@@ -570,7 +606,7 @@ snapshot_wrapper() {
 # Returns:
 #   0 after background launch.
 # Side effects:
-#   Closes background descriptors and starts observer and relay.
+#   Closes inherited descriptors and detaches the observer relay.
 launch_observer() {
   local config_name=$1 snapshot=$2 message=$3
   local -n launch_config=$config_name
@@ -584,9 +620,12 @@ launch_observer() {
       fd=${path##*/}
       if ((fd > 3)); then exec {fd}>&-; fi
     done
+    # The relay outlives and is reparented by this short-lived launcher, so a
+    # compiler using waitpid(-1, 0) cannot wait on the relay itself.
     relay_with_startup_notice "$config_name" "$$" "${launch_config[verbose]}" "${cache_notice[@]}" < <(exec "${launch_config[timeout]}" --signal=KILL "${launch_config[bootstrap]}" "${launch_config[python]}" -c "$observer" \
-      "${observer_options[@]}" -- "${command[@]}" 3>&1 >/dev/null <<<"$snapshot")
+      "${observer_options[@]}" -- "${command[@]}" 3>&1 >/dev/null <<<"$snapshot") &
   ) >&2 2>/dev/null 3>&- </dev/null &
+  wait "$!"
 }
 
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi

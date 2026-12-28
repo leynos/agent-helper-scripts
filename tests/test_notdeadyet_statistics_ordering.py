@@ -1,0 +1,143 @@
+"""Keep a pulse write ahead of completion and optional statistics output."""
+
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+
+from notdeadyet_support import OBSERVER
+
+
+class OnePulseEvent:
+    """Let the reporter emit once, then wait for observer completion."""
+
+    def __init__(self) -> None:
+        """Start with one immediate pulse available."""
+        self.stopping = threading.Event()
+        self.first_wait = True
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Trigger the first pulse and then honour cancellation."""
+        if self.first_wait:
+            self.first_wait = False
+            return False
+        return self.stopping.wait(timeout)
+
+    def set(self) -> None:
+        """Release any reporter waiting for cancellation."""
+        self.stopping.set()
+
+
+def _collect_statistics(sink: Callable[[bytes], int]) -> None:
+    """Emit statistics through the same controlled sink."""
+    OBSERVER.collect_statistics(
+        "sccache",
+        False,
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=b"stats"),
+        lambda line: OBSERVER.write(line, sink),
+        lambda data: OBSERVER.write_bytes(data, sink),
+        threading.Thread,
+    )
+
+
+def test_in_flight_pulse_finishes_before_statistics_output() -> None:
+    """Completion and cache statistics wait behind a pulse already being written."""
+    pulse_started = threading.Event()
+    completion_seen = threading.Event()
+    release_pulse = threading.Event()
+    observer_finished = threading.Event()
+    records: list[bytes] = []
+
+    class Completion:
+        """Complete only after the reporter entered the controlled sink."""
+
+        def poll(self) -> None:
+            """Observe completion once a pulse reaches the sink."""
+            assert pulse_started.wait(1), "the reporter did not reach its pulse write"
+            completion_seen.set()
+
+    def sink(data: bytes) -> int:
+        """Hold the pulse in flight while accepting statistics normally."""
+        if b"still compiling" in data:
+            pulse_started.set()
+            assert release_pulse.wait(1), "the test did not release its blocked pulse"
+        records.append(data)
+        return len(data)
+
+    def observe() -> None:
+        """Run observation without blocking the test's release barrier."""
+        OBSERVER.observe(
+            Completion(),
+            OBSERVER.Pulse(60, 0, "example"),
+            lambda: "2001-02-03T04:05:06Z",
+            lambda: 1,
+            lambda line: OBSERVER.write(line, sink),
+            event=OnePulseEvent,
+        )
+        observer_finished.set()
+
+    observer = threading.Thread(target=observe)
+    observer.start()
+    try:
+        assert completion_seen.wait(1), "completion did not reach the in-flight pulse"
+        finished_before_release = observer_finished.wait(0.1)
+        if finished_before_release:
+            _collect_statistics(sink)
+        release_pulse.set()
+        observer.join(timeout=1)
+        assert observer_finished.is_set(), (
+            "the observer did not finish after sink release"
+        )
+        if not finished_before_release:
+            _collect_statistics(sink)
+    finally:
+        release_pulse.set()
+        observer.join(timeout=1)
+
+    assert completion_seen.is_set(), "completion must follow the controlled pulse start"
+    pulse_index = next(
+        index for index, record in enumerate(records) if b"still compiling" in record
+    )
+    statistics_index = next(
+        index for index, record in enumerate(records) if b"sccache stats:" in record
+    )
+    assert pulse_index < statistics_index, (
+        "an in-flight pulse must precede statistics output"
+    )
+
+
+def test_full_relay_pipe_does_not_block_diagnostic_write(tmp_path: Path) -> None:
+    """A full private pipe makes a diagnostic drop promptly instead of waiting."""
+    read_fd, write_fd = os.pipe()
+    try:
+        os.set_blocking(write_fd, False)
+        while True:
+            try:
+                os.write(write_fd, b"x" * 4096)
+            except BlockingIOError:
+                break
+        os.set_blocking(write_fd, True)
+
+        observer_path = Path(__file__).with_name("notdeadyet_support.py")
+        script = """
+import os
+import sys
+sys.path.insert(0, sys.argv[2])
+from notdeadyet_support import OBSERVER
+os.dup2(int(sys.argv[1]), 3)
+assert not OBSERVER.write_bytes(b'blocked', OBSERVER.diagnostic)
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", script, str(write_fd), str(observer_path.parent)],
+            pass_fds=(write_fd,),
+            capture_output=True,
+            check=False,
+            timeout=1,
+        )
+        assert completed.returncode == 0, completed.stderr.decode(errors="replace")
+    finally:
+        os.close(write_fd)
+        os.close(read_fd)

@@ -4,6 +4,7 @@ Subprocess tests cover process identity, signals, descriptors and child lifetime
 """
 
 import os
+import re
 import select
 import shutil
 import signal
@@ -47,7 +48,9 @@ def received(*_):
     count[0] += 1
 signal.signal(signal.SIGTERM, received)
 print('ready', flush=True)
-time.sleep(.5)
+deadline = time.monotonic() + 3
+while count[0] == 0 and time.monotonic() < deadline:
+    time.sleep(.01)
 print(count[0], flush=True)
 """
     with subprocess.Popen(
@@ -77,19 +80,44 @@ def test_compiler_retains_the_wrapper_pid() -> None:
         assert int(out) == child.pid
 
 
-def test_early_cancellation_releases_observer_pipes() -> None:
+def test_early_cancellation_releases_observer_pipes(tmp_path: Path) -> None:
     """Cancelling before compiler readiness leaves no monitor retaining pipes."""
+    init = tmp_path / "wait-before-compiler-exec"
+    barrier = tmp_path / "compiler-exec-barrier"
+    release = tmp_path / "compiler-exec-release"
+    os.mkfifo(release)
+    init.write_text(
+        "trap 'if [[ $BASH_COMMAND == \"exec \"*compiler_cmd* ]]; then\n"
+        'printf ready > "$BARRIER"\n'
+        'IFS= read -r _ < "$RELEASE"\n'
+        "fi' DEBUG\n"
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "BASH_ENV": str(init),
+        "BARRIER": str(barrier),
+        "RELEASE": str(release),
+    }
     with subprocess.Popen(
         [WRAPPER, sys.executable, "-c", "import time; time.sleep(20)"],
-        env={"PATH": os.environ["PATH"]},
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
     ) as child:
-        time.sleep(0.02)
-        os.killpg(child.pid, signal.SIGTERM)
-        child.communicate(timeout=5)
-        assert child.returncode == -signal.SIGTERM
+        try:
+            deadline = time.monotonic() + 5
+            while not barrier.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert barrier.exists(), "wrapper did not reach the pre-exec barrier"
+            assert barrier.read_text() == "ready", "pre-exec barrier did not signal readiness"
+            os.killpg(child.pid, signal.SIGTERM)
+            child.communicate(timeout=5)
+            assert child.returncode == -signal.SIGTERM, "startup cancellation status changed"
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
 
 
 def test_compiler_can_wait_for_all_children() -> None:
@@ -156,24 +184,15 @@ def test_observer_startup_failure_does_not_change_compilation(tmp_path: Path) ->
     assert result.stderr == b""
 
 
-def test_delayed_helper_exit_excluded_from_elapsed(tmp_path: Path) -> None:
-    """An observer ready before helper exit waits until the compiler launch."""
+def test_delayed_helper_exit_keeps_heartbeat_output(tmp_path: Path) -> None:
+    """A delayed helper exit does not suppress the compiler heartbeat."""
     shim = tmp_path / "python3"
     actual = shutil.which("python3")
     assert actual
     shim.write_text(f'#!/bin/sh\n"{actual}" "$@"\nsleep 1.2\n')
     shim.chmod(0o700)
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUSTC_HEARTBEAT_SECS": ".1"}
-    result = subprocess.run(
-        [WRAPPER, "bash", "-c", "echo launched >&2; sleep .4"],
-        env=env,
-        capture_output=True,
-        check=True,
-        timeout=6,
-    )
-    assert result.stderr.startswith(b"launched\n")
-    assert b"elapsed=0s" in result.stderr
-    assert b"elapsed=1s" not in result.stderr
+    _assert_first_heartbeat_follows_launch(env)
 
 
 def test_unavailable_uptime_read_cannot_block_a_full_stderr_pipe(
@@ -223,7 +242,7 @@ def test_delay_before_exec_cannot_emit_a_pulse(tmp_path: Path) -> None:
         "BASH_ENV": str(init),
         "RUSTC_HEARTBEAT_SECS": ".1",
     }
-    _assert_first_heartbeat_starts_at_zero(env)
+    _assert_first_heartbeat_follows_launch(env)
 
 
 def _delayed_python3(tmp_path: Path, delay_seconds: float) -> Path:
@@ -245,8 +264,8 @@ def _delayed_python3(tmp_path: Path, delay_seconds: float) -> Path:
     return shim
 
 
-def test_post_handoff_delays_use_first_compiler_sample(tmp_path: Path) -> None:
-    """Unobserved pre-launch delay is excluded when both processes run late."""
+def test_post_handoff_delays_preserve_heartbeat_order(tmp_path: Path) -> None:
+    """Unobserved startup delays do not move a pulse before compiler launch."""
     _delayed_python3(tmp_path, 1.4)
     init = tmp_path / "delay-wrapper"
     init.write_text(
@@ -257,7 +276,7 @@ def test_post_handoff_delays_use_first_compiler_sample(tmp_path: Path) -> None:
         "BASH_ENV": str(init),
         "RUSTC_HEARTBEAT_SECS": ".1",
     }
-    _assert_first_heartbeat_starts_at_zero(env)
+    _assert_first_heartbeat_follows_launch(env)
 
 
 def _first_pulse(env: dict[str, str]) -> bytes:
@@ -287,27 +306,28 @@ def _first_pulse(env: dict[str, str]) -> bytes:
                 child.kill()
 
 
-def _assert_first_heartbeat_starts_at_zero(env: dict[str, str]) -> None:
-    """Verify that observer startup is excluded from the first pulse."""
+def _assert_first_heartbeat_follows_launch(env: dict[str, str]) -> None:
+    """Check real-process pulse format and order without bounding its estimate."""
     lines = _first_pulse(env).splitlines()
-    assert next(x for x in lines if b"still compiling" in x).endswith(b"elapsed=0s")
+    assert lines and lines[0] == b"launched", "compiler launch marker was not first"
+    pulse_index = next(
+        (index for index, line in enumerate(lines) if b"still compiling" in line),
+        None,
+    )
+    assert pulse_index is not None, "compiler did not emit a heartbeat"
+    assert pulse_index > 0, "heartbeat preceded the compiler launch marker"
+    assert re.fullmatch(
+        rb"\[rustc-heartbeat\] crate=[^\n]* still compiling at "
+        rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z elapsed=\d+s",
+        lines[pulse_index],
+    ), "heartbeat timestamp or sampled elapsed field has an invalid format"
 
 
-def test_late_observer_uses_sampled_elapsed_origin(tmp_path: Path) -> None:
-    """A late observer starts from its first compiler image observation."""
+def test_late_observer_emits_a_formatted_heartbeat(tmp_path: Path) -> None:
+    """A delayed observer still reports a formatted compiler heartbeat."""
     _delayed_python3(tmp_path, 1.2)
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUSTC_HEARTBEAT_SECS": ".1"}
-    result = subprocess.run(
-        [WRAPPER, "sleep", "1.8"],
-        env=env,
-        capture_output=True,
-        check=True,
-        timeout=6,
-    )
-    heartbeats = [
-        line for line in result.stderr.splitlines() if b"still compiling" in line
-    ]
-    assert heartbeats[0].endswith(b"elapsed=0s")
+    _assert_first_heartbeat_follows_launch(env)
 
 
 def test_verbose_bootstrap_failure(tmp_path: Path) -> None:

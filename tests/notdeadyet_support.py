@@ -20,7 +20,9 @@ def _load_observer() -> ModuleType:
         path = Path(directory) / "observer.py"
         path.write_bytes(program)
         spec = importlib.util.spec_from_file_location("observer", path)
-        assert spec and spec.loader
+        assert spec and spec.loader, (
+            "the extracted observer has no import specification or loader"
+        )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     return module

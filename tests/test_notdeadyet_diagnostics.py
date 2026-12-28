@@ -30,7 +30,9 @@ def _without_uptime_handoff(directory: Path) -> Path:
     """Use a wrapper copy whose optional uptime handoff is unavailable."""
     source = WRAPPER.read_text()
     marker = ' <"${snapshot_config[uptime]}"; then'
-    assert source.count(marker) == 1
+    assert source.count(marker) == 1, (
+        "the uptime handoff replacement marker must occur exactly once"
+    )
     missing_uptime = directory / "missing-uptime"
     wrapper = directory / "notdeadyet-no-uptime"
     wrapper.write_text(source.replace(marker, f' <"{missing_uptime}"; then'))
@@ -73,16 +75,22 @@ def test_failed_reporter_with_stalled_reader(
             start_new_session=True,
         ) as child:
             try:
-                assert child.wait(timeout=5) == 0
+                assert child.wait(timeout=5) == 0, (
+                    "a failed reporter must not block on full stderr"
+                )
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=5)
                 pytest.fail("startup diagnostic blocked on a full stderr pipe")
 
         os.set_blocking(read, False)
-        assert os.read(read, filled_bytes + 1) == b"x" * filled_bytes
+        assert os.read(read, filled_bytes + 1) == b"x" * filled_bytes, (
+            "startup diagnostics must not write into the already-full pipe"
+        )
         if missing_timeout:
-            assert not helper_started.exists()
+            assert not helper_started.exists(), (
+                "missing timeout must not launch the observer"
+            )
     finally:
         os.close(write)
         os.close(read)
@@ -140,12 +148,20 @@ def test_verbose_cache_composition_message_survives_missing_uptime(
         },
         timeout=5,
     )
-    assert result.returncode == 7
-    assert result.stdout == b"prefix:source"
+    assert result.returncode == 7, (
+        "cache composition must preserve the compiler exit status"
+    )
+    assert result.stdout == b"prefix:source", (
+        "cache composition must preserve compiler stdout and stdin"
+    )
     invocations = cache_log.read_text().splitlines() if cache_log.exists() else []
-    assert invocations == ([str(compiler)] if sccache_is_available else [])
+    assert invocations == ([str(compiler)] if sccache_is_available else []), (
+        "the cache must run once only when the sccache executable is available"
+    )
     for message in expected_messages:
-        assert message.encode() in result.stderr
+        assert message.encode() in result.stderr, (
+            f"missing cache-composition notice: {message}"
+        )
 
 
 def test_stats_detection_without_basename_cannot_block_full_stderr(
@@ -172,7 +188,9 @@ def test_stats_detection_without_basename_cannot_block_full_stderr(
             start_new_session=True,
         ) as child:
             try:
-                assert child.wait(timeout=5) == 0
+                assert child.wait(timeout=5) == 0, (
+                    "missing basename must not block startup on full stderr"
+                )
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=5)
@@ -232,7 +250,7 @@ def test_stats_wait_cannot_emit_active_pulses(
             stdin=subprocess.PIPE,
             stderr=descriptor,
         ) as child:
-            assert child.stdin
+            assert child.stdin, "the waiting compiler must accept the test release line"
             try:
                 read_through(b"still compiling")
                 child.stdin.write(b"done\n")
@@ -243,7 +261,9 @@ def test_stats_wait_cannot_emit_active_pulses(
                 while not complete.exists():
                     assert time.monotonic() < deadline, "statistics did not complete"
                     time.sleep(0.005)
-                assert child.wait(timeout=5) == 0
+                assert child.wait(timeout=5) == 0, (
+                    "statistics collection must not block compiler completion"
+                )
                 read_through(b"statistics\n")
             finally:
                 if child.poll() is None:
@@ -254,8 +274,12 @@ def test_stats_wait_cannot_emit_active_pulses(
     captured = bytes(output)
     before, during = captured.split(b"statistics-start\n", 1)
     during, _after = during.split(b"statistics-end\n", 1)
-    assert b"still compiling" in before
-    assert b"still compiling" not in during
+    assert b"still compiling" in before, (
+        "active pulses must stop only after compiler completion"
+    )
+    assert b"still compiling" not in during, (
+        "cache statistics must not extend the active pulse phase"
+    )
 
 
 def test_already_named_cache_is_not_wrapped_again(
@@ -275,7 +299,15 @@ def test_already_named_cache_is_not_wrapped_again(
         env=environment,
         timeout=5,
     )
-    assert calls.read_text().splitlines() == ["called"]
-    assert result.returncode == 23
-    assert result.stdout == b"source"
-    assert not result.stderr
+    assert calls.read_text().splitlines() == ["called"], (
+        "the explicitly named cache must run once"
+    )
+    assert result.returncode == 23, (
+        "the named cache must preserve the compiler exit status"
+    )
+    assert result.stdout == b"source", (
+        "the named cache must preserve compiler stdin and stdout"
+    )
+    assert not result.stderr, (
+        "the successful external cache chain must not emit diagnostics"
+    )

@@ -30,14 +30,20 @@ def test_bash_policy_units() -> None:
         text=True,
         env={},
     )
-    assert result.stdout == "/bin/true\ntwo words\n"
-    assert not result.stderr
+    assert result.stdout == "/bin/true\ntwo words\n", (
+        "the selected compiler and crate label must be rendered"
+    )
+    assert not result.stderr, "sourcing the wrapper must stay quiet"
 
 
 def test_readiness_short_write_is_rejected() -> None:
     """The relay must receive the entire readiness marker before reporting."""
-    assert not OBSERVER.announce_readiness(lambda _: 2)
-    assert OBSERVER.announce_readiness(len)
+    assert not OBSERVER.announce_readiness(lambda _: 2), (
+        "a short readiness write must be rejected"
+    )
+    assert OBSERVER.announce_readiness(len), (
+        "a complete readiness write must be accepted"
+    )
 
 
 def test_prepare_observer_dependencies() -> None:
@@ -48,10 +54,10 @@ def test_prepare_observer_dependencies() -> None:
         closed.append,
         lambda signum, handler: installed.append((signum, handler)),
     )
-    assert closed == [8]
+    assert closed == [8], "only the unrelated descriptor must close"
     assert installed == [
         (sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM)
-    ]
+    ], "the detached observer must ignore termination signals"
 
 
 def test_launch_result_distinguishes_completion_from_sampling_failure() -> None:
@@ -61,7 +67,7 @@ def test_launch_result_distinguishes_completion_from_sampling_failure() -> None:
         """Model inaccessible process identity without leaking path text."""
         raise PermissionError()
 
-    def launch(completed: bool, timestamp: float | None = 1.0):
+    def launch(completed: bool, timestamp: float | None = 1.0) -> OBSERVER.LaunchResult:
         """Use injected completion and sampling boundaries."""
         return OBSERVER.await_launch(
             12,
@@ -72,9 +78,15 @@ def test_launch_result_distinguishes_completion_from_sampling_failure() -> None:
             lambda: timestamp,
         )
 
-    assert launch(True).state is OBSERVER.LaunchState.COMPLETE
-    assert launch(False).state is OBSERVER.LaunchState.UNAVAILABLE
-    assert launch(False, None).started is None
+    assert launch(True).state is OBSERVER.LaunchState.COMPLETE, (
+        "pidfd completion must remain distinct"
+    )
+    assert launch(False).state is OBSERVER.LaunchState.UNAVAILABLE, (
+        "failed identity samples must be unavailable"
+    )
+    assert launch(False, None).started is None, (
+        "a missing launch timestamp must not invent an origin"
+    )
 
 
 def test_relay_resumes_after_one_expired_write(tmp_path: Path) -> None:
@@ -101,22 +113,26 @@ def test_relay_resumes_after_one_expired_write(tmp_path: Path) -> None:
         check=True,
         timeout=6,
     )
-    assert marker.exists()
-    assert b"still compiling" in result.stderr
+    assert marker.exists(), "the first bounded write must reach the injected timeout"
+    assert b"still compiling" in result.stderr, (
+        "a later heartbeat must survive one expired write"
+    )
 
 
 def test_statistics_failure_is_explicit() -> None:
     """Optional statistics failure returns false with a verbose notice."""
     messages = []
 
-    def unavailable(*_args, **_kwargs):
+    def unavailable(*_args: object, **_kwargs: object) -> None:
         """Model a missing cache executable."""
         raise OSError()
 
     assert not OBSERVER.report_statistics(
         "cache", True, unavailable, messages.append, lambda _: True
+    ), "a failed cache query must not report statistics as delivered"
+    assert messages == ["[rustc-heartbeat] cache statistics unavailable"], (
+        "verbose mode must explain why cache statistics are unavailable"
     )
-    assert messages == ["[rustc-heartbeat] cache statistics unavailable"]
 
 
 def test_relay_recovers_after_delivery_deadline(tmp_path: Path) -> None:
@@ -138,7 +154,9 @@ relay_diagnostics settings "$$" 0 <<< $'ready\\none\\ntwo'
         text=True,
         timeout=5,
     )
-    assert result.stdout == "two\n"
+    assert result.stdout == "two\n", (
+        "the relay must deliver the line after a timed-out write"
+    )
 
 
 def test_statistics_unsuccessful_exit_is_reported() -> None:
@@ -150,8 +168,10 @@ def test_statistics_unsuccessful_exit_is_reported() -> None:
         lambda *_args, **_kwargs: SimpleNamespace(returncode=1),
         messages.append,
         lambda _: True,
+    ), "a non-zero cache exit must not report statistics as delivered"
+    assert messages == ["[rustc-heartbeat] cache statistics unavailable"], (
+        "verbose mode must explain why cache statistics are unavailable"
     )
-    assert messages == ["[rustc-heartbeat] cache statistics unavailable"]
 
 
 def test_syntax_gate_compiles_the_embedded_observer(tmp_path: Path) -> None:
@@ -179,38 +199,46 @@ def test_syntax_gate_compiles_the_embedded_observer(tmp_path: Path) -> None:
         )
 
     valid = check("value = 1")
-    assert valid.returncode == 0, valid.stderr
+    assert valid.returncode == 0, (
+        f"valid observer source must pass syntax-check: {valid.stderr}"
+    )
     broken = check("value =")
-    assert broken.returncode != 0
-    assert "observer.py" in broken.stderr and "SyntaxError" in broken.stderr
+    assert broken.returncode != 0, "invalid observer source must fail syntax-check"
+    assert "observer.py" in broken.stderr and "SyntaxError" in broken.stderr, (
+        "syntax-check must identify the extracted observer syntax error"
+    )
 
 
 def test_statistics_query_has_no_presentation() -> None:
     """The query returns only captured bytes and reports command failure as None."""
     calls = []
 
-    def run(arguments, **options):
+    def run(arguments: list[str], **options: object) -> SimpleNamespace:
         """Record the external request and return a captured response."""
         calls.append((arguments, options))
         return SimpleNamespace(returncode=0, stdout=b"cache counters")
 
-    assert OBSERVER.query_statistics("cache", run) == b"cache counters"
+    assert OBSERVER.query_statistics("cache", run) == b"cache counters", (
+        "a successful statistics command must return its captured bytes"
+    )
     assert calls == [
         (["cache", "--show-stats"], {"capture_output": True, "timeout": 0.2})
-    ]
+    ], "the statistics query must use the bounded capture command"
     assert (
         OBSERVER.query_statistics(
             "cache", lambda *_args, **_kwargs: SimpleNamespace(returncode=1)
         )
         is None
-    )
+    ), "a non-zero statistics command must have no captured result"
 
 
 def test_monitor_result_does_not_request_statistics_without_readiness() -> None:
     """A refused handshake produces an explicit empty statistics request."""
     request = OBSERVER.StartRequest(SimpleNamespace(), None, ())
     result = OBSERVER.monitor_request(request, -1, sink=lambda _: 0)
-    assert result == OBSERVER.MonitorResult()
+    assert result == OBSERVER.MonitorResult(), (
+        "unready observers must not request cache statistics"
+    )
 
 
 def test_snapshot_status_and_argument_rendering(tmp_path: Path) -> None:
@@ -236,5 +264,7 @@ printf '%s\\n' "${options[@]}"
         "--crate=demo",
         "--verbose=0",
         "--message=notice",
-    ]
-    assert not result.stderr
+    ], "snapshot rendering must preserve the observer option order"
+    assert not result.stderr, (
+        "unavailable uptime must not leak a diagnostic without verbosity"
+    )

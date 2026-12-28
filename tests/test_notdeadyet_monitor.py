@@ -46,7 +46,7 @@ def test_monitor_uses_supplied_utc() -> None:
             timer.join()
     assert lines[0] == (
         "[rustc-heartbeat] crate=probe still compiling at 2001-02-03T04:05:06Z elapsed=0s"
-    )
+    ), "the monitor must use the injected UTC provider for its first pulse"
 
 
 def test_delayed_wake_skips_missed_intervals() -> None:
@@ -56,7 +56,7 @@ def test_delayed_wake_skips_missed_intervals() -> None:
 
     def wait(seconds: float) -> bool:
         """Simulate a delayed first wake and stop at the second deadline."""
-        assert seconds == 2.0
+        assert seconds == 2.0, "each delayed wake must schedule one fresh full interval"
         if clock[0]:
             return True
         clock[0] = 10.0
@@ -69,7 +69,9 @@ def test_delayed_wake_skips_missed_intervals() -> None:
         lambda: clock[0],
         lines.append,
     )
-    assert lines == ["[rustc-heartbeat] crate=demo still compiling at utc elapsed=10s"]
+    assert lines == [
+        "[rustc-heartbeat] crate=demo still compiling at utc elapsed=10s"
+    ], "a missed interval must emit once with the current elapsed time"
 
 
 @given(st.lists(st.integers(1, 1000), min_size=1, max_size=40))
@@ -82,7 +84,7 @@ def test_delayed_wakes_do_not_accumulate_debt(delays: list[int]) -> None:
     def wait(seconds: float) -> bool:
         """Advance the clock by a generated number of complete intervals."""
         nonlocal elapsed
-        assert seconds == 2.0
+        assert seconds == 2.0, "generated delays must not accumulate into the next wait"
         delay = next(remaining, None)
         if delay is None:
             return True
@@ -100,7 +102,9 @@ def test_delayed_wakes_do_not_accumulate_debt(delays: list[int]) -> None:
         lambda: elapsed,
         record,
     )
-    assert times == [2 * sum(delays[:i]) for i in range(1, len(delays) + 1)]
+    assert times == [2 * sum(delays[:i]) for i in range(1, len(delays) + 1)], (
+        "each generated wake must emit once and restart a full interval"
+    )
 
 
 def test_request_and_schedule() -> None:
@@ -117,10 +121,14 @@ def test_request_and_schedule() -> None:
         ],
         lambda fd, size: b"- birth code stack args",
     )
-    assert request.mapping == (b"birth", b"code", b"stack", b"args")
-    assert request.stamp is None
+    assert request.mapping == (b"birth", b"code", b"stack", b"args"), (
+        "the wrapper identity fields must be retained for launch detection"
+    )
+    assert request.stamp is None, "a missing uptime sample must remain unavailable"
     pulse = OBSERVER.make_pulse(request.options, request.stamp)
-    assert pulse.verbose and pulse.started is None and pulse.reason == "invalid"
+    assert pulse.verbose and pulse.started is None and pulse.reason == "invalid", (
+        "verbose invalid intervals must report without inventing a launch time"
+    )
 
 
 def test_reused_pid_releases_handle() -> None:
@@ -134,14 +142,20 @@ def test_reused_pid_releases_handle() -> None:
         detach=lambda parent, close_fd: (OBSERVER.ObserverRole.CHILD, 8),
         ready=lambda *_: ([], [], []),
     )
-    assert handle is None
-    assert closed == [8]
+    assert handle is None, "a replacement process must not retain an observer handle"
+    assert closed == [8], (
+        "the detached observer must close its handle after identity mismatch"
+    )
 
 
 def test_descriptor_boundaries() -> None:
     """Reserved descriptors survive enumeration and short writes are visible."""
     closed = []
     OBSERVER.close_inherited(lambda _: ["0", "2", "3", "7"], closed.append)
-    assert closed == [7]
-    assert not OBSERVER.write_bytes(b"pulse", lambda _: 2)
-    assert OBSERVER.write_bytes(b"pulse", len)
+    assert closed == [7], "only the descriptor outside the reserved set must close"
+    assert not OBSERVER.write_bytes(b"pulse", lambda _: 2), (
+        "a short diagnostic write must fail"
+    )
+    assert OBSERVER.write_bytes(b"pulse", len), (
+        "a complete diagnostic write must succeed"
+    )

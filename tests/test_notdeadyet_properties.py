@@ -32,36 +32,52 @@ def test_named_protocol_preserves_the_compiler_tail() -> None:
             "example",
         ]
     )
-    assert options.command == ("sccache", "rustc", "--crate-name", "example")
-    assert options.statistics_command == "sccache"
+    assert options.command == ("sccache", "rustc", "--crate-name", "example"), (
+        "the compiler tail must remain unchanged after the wrapper separator"
+    )
+    assert options.statistics_command == "sccache", (
+        "the statistics command must survive option parsing"
+    )
 
 
 @given(st.floats())
 def test_interval_is_finite_and_bounded(value: float) -> None:
     """Invalid values fall back and finite positive values saturate."""
     result, reason = OBSERVER.interval_seconds(str(value))
-    assert bool(reason) == (not 0.1 <= value <= 86400)
+    assert bool(reason) == (not 0.1 <= value <= 86400), (
+        "only non-finite or out-of-range intervals must produce a diagnostic reason"
+    )
     if not math.isfinite(value) or value <= 0:
-        assert result == 45
+        assert result == 45, "invalid intervals must fall back to the default cadence"
     else:
-        assert result == max(0.1, min(value, 86400))
+        assert result == max(0.1, min(value, 86400)), (
+            "finite intervals must be clamped to supported bounds"
+        )
 
 
 @given(st.text(max_size=300))
 def test_label_is_one_printable_line(value: str) -> None:
     """Labels preserve printable characters within the 128-character limit."""
     result = OBSERVER.crate_label(value)
-    assert len(result) == min(128, len(value))
-    assert result.isprintable()
-    assert OBSERVER.crate_label(result) == result
+    assert len(result) == min(128, len(value)), (
+        "crate labels must be capped at 128 characters"
+    )
+    assert result.isprintable(), (
+        "crate labels must not contain non-printable characters"
+    )
+    assert OBSERVER.crate_label(result) == result, (
+        "sanitizing a label twice must be idempotent"
+    )
 
 
 def test_interval_policy_returns_diagnostics_without_emitting() -> None:
     """Interval validation returns a reason for the reporter to emit."""
     for value, expected in (("bad", 45), ("0.01", 0.1), ("999999", 86400)):
         interval, reason = OBSERVER.interval_seconds(value)
-        assert interval == expected
-        assert reason
+        assert interval == expected, (
+            "invalid and out-of-range settings must return their effective interval"
+        )
+        assert reason, "fallback and clamp settings must carry a diagnostic reason"
 
 
 def test_report_uses_injected_utc() -> None:
@@ -81,7 +97,7 @@ def test_report_uses_injected_utc() -> None:
     )
     assert messages == [
         "[rustc-heartbeat] crate=example still compiling at 2001-02-03T04:05:06Z elapsed=4s"
-    ]
+    ], "the report must combine the injected UTC and monotonic readings"
 
 
 def test_clock_uses_injected_boottime_readings() -> None:
@@ -90,7 +106,9 @@ def test_clock_uses_injected_boottime_readings() -> None:
 
     def read(clock_id: int) -> float:
         """Serve samples only for the boot clock, including suspended time."""
-        assert clock_id == OBSERVER.time.CLOCK_BOOTTIME
+        assert clock_id == OBSERVER.time.CLOCK_BOOTTIME, (
+            "elapsed-time sampling must include suspended time"
+        )
         return next(samples)
 
     from types import SimpleNamespace
@@ -104,7 +122,9 @@ def test_clock_uses_injected_boottime_readings() -> None:
         lambda: OBSERVER.clock(read),
         lines.append,
     )
-    assert lines == ["[rustc-heartbeat] crate=demo still compiling at utc elapsed=1s"]
+    assert lines == [
+        "[rustc-heartbeat] crate=demo still compiling at utc elapsed=1s"
+    ], "reporting must use the injected boot-clock readings"
 
 
 def test_observer_resumes_after_image_sample() -> None:
@@ -115,7 +135,7 @@ def test_observer_resumes_after_image_sample() -> None:
     completion.poll.return_value = []
     now = 11.0
 
-    def sample(_parent):
+    def sample(_parent: int) -> str:
         """The compiler replaces the sampled shell while the observer sleeps."""
         nonlocal now
         sampled = "wrapper" if now == 11.0 else "compiler"
@@ -132,7 +152,7 @@ def test_observer_resumes_after_image_sample() -> None:
             read_timestamp=lambda: 10.0,
         ).started
         == 15.0
-    )
+    ), "a compiler image observed after exec must start from its post-sample clock"
 
 
 def test_first_compiler_sample_uses_a_post_sample_clock() -> None:
@@ -143,7 +163,7 @@ def test_first_compiler_sample_uses_a_post_sample_clock() -> None:
     completion.poll.return_value = []
     now = 10.0
 
-    def sample_identity(_parent):
+    def sample_identity(_parent: int) -> str:
         """Model exec after the timestamp handoff and before image sampling."""
         nonlocal now
         now = 20.0
@@ -159,7 +179,7 @@ def test_first_compiler_sample_uses_a_post_sample_clock() -> None:
             read_timestamp=lambda: 9.0,
         ).started
         == 20.0
-    )
+    ), "the first compiler image sample must use its post-sample clock"
 
 
 def test_confirmed_wrapper_sample_survives_a_later_clock_gap() -> None:
@@ -170,7 +190,7 @@ def test_confirmed_wrapper_sample_survives_a_later_clock_gap() -> None:
     class Completion:
         """Keep the simulated compiler alive across image samples."""
 
-        def poll(self, timeout=0):
+        def poll(self, timeout: int = 0) -> bool:
             """Advance the fake clock across the launch retry interval."""
             nonlocal now
             timeouts.append(timeout)
@@ -188,8 +208,12 @@ def test_confirmed_wrapper_sample_survives_a_later_clock_gap() -> None:
         read_timestamp=lambda: 10.0,
     )
 
-    assert started.started == 11.0
-    assert timeouts == [0, 5, 0]
+    assert started.started == 11.0, (
+        "a later clock gap must not replace the last confirmed wrapper sample"
+    )
+    assert timeouts == [0, 5, 0], (
+        "launch polling must keep the zero and retry-delay boundaries"
+    )
 
 
 def test_late_compiler_sample_elapsed_accumulates_from_its_origin() -> None:
@@ -206,7 +230,9 @@ def test_late_compiler_sample_elapsed_accumulates_from_its_origin() -> None:
         sample_identity=lambda _parent: "compiler",
         read_timestamp=lambda: 10.0,
     )
-    assert started.started == 30.0
+    assert started.started == 30.0, (
+        "a first compiler sample must establish its own active-time origin"
+    )
 
     stopping = Mock()
     stopping.wait.side_effect = [False, False, True]
@@ -219,7 +245,9 @@ def test_late_compiler_sample_elapsed_accumulates_from_its_origin() -> None:
         lambda: next(clock_values),
         messages.append,
     )
-    assert [message.rsplit("elapsed=", 1)[1] for message in messages] == ["0s", "1s"]
+    assert [message.rsplit("elapsed=", 1)[1] for message in messages] == ["0s", "1s"], (
+        "elapsed pulses must accumulate from the observed compiler image"
+    )
 
 
 @given(
@@ -236,7 +264,7 @@ def test_launch_sampling_state_machine(outcomes: list[str]) -> None:
     class Completion:
         """Model pidfd completion between image samples."""
 
-        def poll(self, timeout=0):
+        def poll(self, timeout: int = 0) -> bool:
             """Consume a completion event only when it is next in the trace."""
             assert timeout in (0, 5), (
                 "poll takes milliseconds, including the retry delay"
@@ -249,7 +277,7 @@ def test_launch_sampling_state_machine(outcomes: list[str]) -> None:
     expected = _expected_launch_start(outcomes)
     clock_values = iter(range(11, 50))
 
-    def sample_identity(_parent):
+    def sample_identity(_parent: int) -> str:
         """Return or fail with the next generated process image outcome."""
         event = events.pop(0)
         if event == "error":
@@ -264,7 +292,9 @@ def test_launch_sampling_state_machine(outcomes: list[str]) -> None:
         sample_identity=sample_identity,
         read_timestamp=lambda: 10.0,
     )
-    assert result.started == expected
+    assert result.started == expected, (
+        "generated samples must preserve launch and sampling-failure rules"
+    )
 
 
 def _expected_launch_start(outcomes: list[str]) -> float | None:
@@ -315,7 +345,9 @@ def test_report_elapsed_is_monotonic(clock_values: list[float]) -> None:
         messages.append,
     )
     elapsed = [int(message.rsplit("elapsed=", 1)[1][:-1]) for message in messages]
-    assert elapsed == sorted(elapsed)
+    assert elapsed == sorted(elapsed), (
+        "non-decreasing clock inputs must not produce decreasing pulse values"
+    )
 
 
 def test_detach_failure_closes_handle_without_exiting() -> None:
@@ -331,7 +363,9 @@ def test_detach_failure_closes_handle_without_exiting() -> None:
             OBSERVER.detach_observer(7, lambda _: writer, fail)
         with pytest.raises(OSError) as closed:
             os.fstat(writer)
-        assert closed.value.errno == errno.EBADF
+        assert closed.value.errno == errno.EBADF, (
+            "failed fork must close the acquired pidfd"
+        )
 
 
 def test_closed_diagnostic_pipe_drops_text_and_statistics() -> None:
@@ -346,14 +380,22 @@ def test_closed_diagnostic_pipe_drops_text_and_statistics() -> None:
         with os.fdopen(writer, "wb"):
             OBSERVER.write("next", lambda data: os.write(writer, data))
             OBSERVER.write_bytes(b"stats", lambda data: os.write(writer, data))
-        assert source.read() == b"next\nstats"
+        assert source.read() == b"next\nstats", (
+            "the recovered diagnostic sink must receive both writes"
+        )
 
 
 def test_interval_status_is_independent_of_rendering() -> None:
     """Only presentation turns a fallback or clamp into a verbose message."""
-    assert OBSERVER.interval_seconds("-1") == (45, "invalid")
-    assert OBSERVER.interval_seconds("0.001") == (0.1, "clamped")
-    assert OBSERVER.interval_seconds("9") == (9, None)
+    assert OBSERVER.interval_seconds("-1") == (45, "invalid"), (
+        "negative intervals must use the fallback"
+    )
+    assert OBSERVER.interval_seconds("0.001") == (0.1, "clamped"), (
+        "small intervals must clamp to the minimum"
+    )
+    assert OBSERVER.interval_seconds("9") == (9, None), (
+        "in-range intervals must have no diagnostic"
+    )
 
 
 def test_detach_transfers_the_handle_only_to_the_child() -> None:
@@ -361,13 +403,17 @@ def test_detach_transfers_the_handle_only_to_the_child() -> None:
     reader, writer = os.pipe()
     with os.fdopen(reader, "rb") as source:
         role, handle = OBSERVER.detach_observer(12, lambda _: writer, lambda: 0)
-        assert role is OBSERVER.ObserverRole.CHILD
+        assert role is OBSERVER.ObserverRole.CHILD, (
+            "the forked child must retain the compiler handle"
+        )
         os.write(handle, b"active")
         role, handle = OBSERVER.detach_observer(12, lambda _: writer, lambda: 17)
-        assert (role, handle) == (OBSERVER.ObserverRole.PARENT, None)
+        assert (role, handle) == (OBSERVER.ObserverRole.PARENT, None), (
+            "the original parent must close its copy of the compiler handle"
+        )
         os.set_blocking(reader, False)
-        assert source.read(6) == b"active"
-        assert source.read(1) == b""
+        assert source.read(6) == b"active", "the child-owned handle must remain usable"
+        assert source.read(1) == b"", "the parent must not retain an extra handle"
 
 
 def test_verbose_clamp_reports_the_effective_interval_before_the_chain() -> None:
@@ -376,4 +422,6 @@ def test_verbose_clamp_reports_the_effective_interval_before_the_chain() -> None
     OBSERVER.announce(
         OBSERVER.Pulse(0.1, None, "demo", True, "clamped"), lines.append, "chain"
     )
-    assert lines == ["[rustc-heartbeat] interval clamped to 0.1 seconds", "chain"]
+    assert lines == ["[rustc-heartbeat] interval clamped to 0.1 seconds", "chain"], (
+        "verbose startup must announce the effective interval before the compiler chain"
+    )

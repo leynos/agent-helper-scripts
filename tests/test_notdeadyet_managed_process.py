@@ -72,10 +72,19 @@ def _stalled_compiler(
 def _observer_pid(pid_file: Path, timeout: float) -> int:
     """Wait for the deliberately stalled interpreter to publish its PID."""
     deadline = time.monotonic() + timeout
-    while not pid_file.exists() and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
+        try:
+            contents = pid_file.read_text()
+            if not contents.endswith("\n"):
+                raise ValueError("PID write is incomplete")
+            pid = int(contents)
+        except (FileNotFoundError, ValueError):
+            pass
+        else:
+            if pid > 0:
+                return pid
         time.sleep(0.01)
-    assert pid_file.exists(), "the observer shim never started"
-    return int(pid_file.read_text())
+    raise AssertionError("the observer shim did not publish a complete PID before timeout")
 
 
 def _pipe_data_until_eof(descriptor: int, timeout: float) -> bytes:
