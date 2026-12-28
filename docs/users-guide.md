@@ -2196,6 +2196,12 @@ facilities let the observer close inherited jobserver and lease descriptors,
 detect compiler launch and track completion without confusing the compiler with
 a reused process ID. Elapsed time includes system suspend time.
 
+If the observer cannot read the launch timestamp or three consecutive process
+identity samples fail, it disables pulses for this invocation. With
+`RUSTC_HEARTBEAT_VERBOSE=1` it reports
+`launch sampling unavailable, progress pulses disabled` once. The compiler
+continues without a progress estimate.
+
 The compiler starts without waiting for the observer. If reporting is
 unavailable, the compiler still runs with its original input and status. The
 default stays quiet to keep optional diagnostics out of compiler output. Set
@@ -2209,8 +2215,10 @@ fails. A stalled reader can cause these warnings to be dropped. Without GNU
 `timeout` the wrapper omits even verbose warnings because it cannot bound their
 delivery. The relay checks for compiler exit even after progress begins. A
 timed-out line is dropped once. The relay still accepts later pulses if the
-reader recovers. It allows up to 400 ms for final statistics after detecting
-exit. A missing pulse alone cannot establish completion.
+reader recovers. Other delivery errors stop the relay for this invocation
+without stopping the compiler. The relay allows up to 400 ms for final
+statistics after detecting exit. A missing pulse alone cannot establish
+completion.
 
 To compare standalone progress with an installed Buildlimits checkout, select
 its virtual environment explicitly. This test imports its actual heartbeat

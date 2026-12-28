@@ -330,25 +330,59 @@ def test_observer_loss_diagnostics(tmp_path: Path, failure: str, verbose: str) -
         shim.chmod(0o700)
     wrapper.write_text(source)
     wrapper.chmod(0o700)
-    result = subprocess.run(
-        [wrapper, "/bin/sleep", "0.5"],
+    # The compiler closes its copy of stderr, then waits for stdin. Only the
+    # relay can keep stderr open, so hangup proves it finished while we waited.
+    with subprocess.Popen(
+        [wrapper, "/bin/sh", "-c", "exec 2>&-; read -r release"],
         env={
             "PATH": path,
             "SCCACHE_DIR": str(tmp_path),
             "RUSTC_HEARTBEAT_VERBOSE": verbose,
+        },
+        stdin=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as child:
+        assert child.stderr is not None, "capture the diagnostic relay"
+        watcher = select.poll()
+        watcher.register(child.stderr, select.POLLHUP)
+        try:
+            assert watcher.poll(5000), "the relay must finish before compiler exit"
+            assert child.poll() is None, "the compiler must still be waiting"
+        finally:
+            _, diagnostics = child.communicate(input="release\n", timeout=5)
+        assert child.returncode == 0, "observer loss must preserve compiler success"
+    if verbose == "0":
+        assert not diagnostics, "observer loss must be quiet by default"
+    else:
+        assert diagnostics.count("observer unavailable") == 1, (
+            "report the lost observer once"
+        )
+        if failure == "snapshot":
+            assert "sccache is unavailable" in diagnostics, (
+                "retain the cache decision when the identity sample fails"
+            )
+
+
+@pytest.mark.parametrize("verbose", ["0", "1"])
+def test_missing_launch_sample_disables_pulses(tmp_path: Path, verbose: str) -> None:
+    """A missing timestamp explains absent pulses only in verbose mode."""
+    result = subprocess.run(
+        [_without_uptime_handoff(tmp_path), "/bin/true"],
+        env={
+            "PATH": _restricted_path(tmp_path / "bin", include_basename=False),
+            "RUSTC_HEARTBEAT_VERBOSE": verbose,
+            "RUSTC_HEARTBEAT_SECS": "0.1",
         },
         capture_output=True,
         text=True,
         timeout=5,
         check=True,
     )
-    if verbose == "0":
-        assert not result.stderr, "observer loss must be quiet by default"
-    else:
-        assert result.stderr.count("observer unavailable") == 1, (
-            "report the lost observer once"
+    assert "elapsed=" not in result.stderr, "no pulse can use an absent timestamp"
+    if verbose == "1":
+        assert result.stderr.count("launch sampling unavailable") == 1, (
+            "explain the disabled progress stream exactly once"
         )
-        if failure == "snapshot":
-            assert "sccache is unavailable" in result.stderr, (
-                "retain the cache decision when the identity sample fails"
-            )
+    else:
+        assert not result.stderr, "missing samples must stay quiet by default"

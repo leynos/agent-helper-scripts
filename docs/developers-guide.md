@@ -288,7 +288,8 @@ individual line delivery and final draining to `parent_is_alive`,
 `deliver_relay_line` and `drain_relay`. The startup-notice policy lives in
 `relay_with_startup_notice`: it emits the bounded verbose notice only when
 observer startup fails while the compiler is still alive. A timed-out line is
-dropped while the next line remains eligible for delivery.
+dropped while the next line remains eligible for delivery. Any other delivery
+error ends the relay for that invocation. The compiler continues.
 
 The embedded observer has five logical units with narrow function boundaries.
 Process sampling uses `image_identity` and `await_launch`. Supervision uses
@@ -325,6 +326,25 @@ optional statistics separately. `make syntax-check` and `make interrogate`
 extract that same embedded module into temporary files. The lifecycle tests
 inject failed and stalled interpreters and delayed launches. The direct Rust
 and Cargo smoke tests keep shared compiler admission.
+
+The standalone wrapper tests under `tests/` cover these boundaries.
+
+- `test_notdeadyet_lifecycle.py` checks compiler streams, exit status and
+  signals.
+- `test_notdeadyet_diagnostics.py` exercises missing samples, cache notices and
+  bounded delivery to stalled readers.
+- `test_notdeadyet_monitor.py` checks the boot clock and UTC pulse timestamps.
+- `test_notdeadyet_managed_process.py` checks stalled helpers and managed
+  compilation. Its `test_real_managed_compiler_emits_heartbeat` case needs both
+  `build-limits-rustc` and `rustc` on `PATH`. If either is missing, that case
+  skips with `managed Rust admission and rustc are required`.
+- `test_notdeadyet_statistics_ordering.py` checks that an in-flight pulse
+  finishes before completion and cache statistics.
+- `test_notdeadyet_child_reaping.py` checks that a compiler can reap its own
+  children without waiting for the relay.
+- `test_notdeadyet_output_snapshot.py` captures the rendered diagnostics.
+- `test_notdeadyet_interval_arguments.py` checks the fallback for intervals
+  that look like command-line options.
 
 ### Paired Buildlimits host acceptance
 

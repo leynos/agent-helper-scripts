@@ -358,6 +358,8 @@ def monitor(options, descriptor, mapping, *, now, sample, read, emit,
     completion = select.poll()
     completion.register(descriptor, select.POLLIN)
     launch = await_launch(options.parent, mapping, completion, now, sample, read)
+    if launch.state is LaunchState.UNAVAILABLE and options.verbose in TRUTHY:
+        emit("[rustc-heartbeat] launch sampling unavailable, progress pulses disabled")
     pulse = make_pulse(options, launch.started)
     if pulse is not None:
         observe(completion, pulse, now_utc, now, emit, thread=thread, event=event, message=options.message)
