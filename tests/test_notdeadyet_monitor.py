@@ -159,3 +159,69 @@ def test_descriptor_boundaries() -> None:
     assert OBSERVER.write_bytes(b"pulse", len), (
         "a complete diagnostic write must succeed"
     )
+
+
+def test_request_defaults_to_elapsed_boot_time() -> None:
+    """A two-second boot interval spans an unrelated wall-clock adjustment."""
+    import time
+    from unittest.mock import patch
+
+    from notdeadyet_support import _load_observer
+    from test_notdeadyet_statistics_ordering import OnePulseEvent
+
+    # Load a fresh copy because the wrapper binds its default reader at import.
+    readings = iter((12.0, 14.0))
+    clocks = []
+
+    def read(clock_id: int) -> float:
+        """Record the selected clock for both launch and pulse samples."""
+        clocks.append(clock_id)
+        return next(readings)
+
+    with patch.object(time, "clock_gettime", read):
+        observer = _load_observer()
+    observer.time = SimpleNamespace(
+        CLOCK_BOOTTIME=time.CLOCK_BOOTTIME,
+        time=iter((12.0, 3612.0)).__next__,
+        monotonic=iter((12.0, 13.0)).__next__,
+    )
+    request = observer.start_request(
+        [
+            "--interval=1",
+            "--crate=demo",
+            "--parent=3",
+            "--verbose=0",
+            "--message=",
+            "--",
+            "rustc",
+        ],
+        lambda *_: b"10 birth code stack args",
+    )
+    delivered = threading.Event()
+    lines = []
+
+    def sink(data: bytes) -> int:
+        """Complete the simulated compiler only after receiving its pulse."""
+        lines.append(data)
+        if b"still compiling" in data:
+            delivered.set()
+        return len(data)
+
+    completion = SimpleNamespace(
+        register=lambda *_: None,
+        poll=lambda timeout=5: delivered.wait(timeout),
+    )
+    observer.select = SimpleNamespace(poll=lambda: completion, POLLIN=1)
+    observer.monitor_request(
+        request,
+        3,
+        sink=sink,
+        event=OnePulseEvent,
+        sample=lambda _: ("compiler",),
+        now_utc=lambda: "utc",
+    )
+    assert clocks == [time.CLOCK_BOOTTIME] * 2, "both samples must use boot time"
+    assert lines == [
+        b"ready\n",
+        b"[rustc-heartbeat] crate=demo still compiling at utc elapsed=2s\n",
+    ], "elapsed time must include suspend and ignore wall-clock changes"
