@@ -52,10 +52,12 @@ def test_progress_message_variants_snapshot(snapshot: object, tmp_path: Path) ->
     redacted_active = _redact_pulse(active[0])
 
     stats: list[str] = []
-    OBSERVER.show_stats(
+    OBSERVER.report_statistics(
         "sccache",
         True,
-        lambda *_args, **_kwargs: SimpleNamespace(stdout=b"Commands: 1\n"),
+        lambda *_args, **_kwargs: SimpleNamespace(
+            stdout=b"Commands: 1\n", returncode=0
+        ),
         stats.append,
         lambda data: stats.append(data.decode().rstrip()),
     )
@@ -67,7 +69,7 @@ def test_progress_message_variants_snapshot(snapshot: object, tmp_path: Path) ->
         """Make the statistics command unavailable at its normal boundary."""
         raise OSError("sccache is unavailable")
 
-    OBSERVER.show_stats(
+    OBSERVER.report_statistics(
         "sccache", True, fail_statistics, unavailable.append, lambda _: None
     )
     assert unavailable == ["[rustc-heartbeat] cache statistics unavailable"]

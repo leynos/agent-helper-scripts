@@ -270,24 +270,39 @@ The wrapper and observer handle failures at these boundaries.
   worker joins and exits even when stderr remains blocked.
 
 The Bash policy units are `use_external_owner`, `select_compiler_chain`,
-`extract_crate_label` and `launch_observer`. Their headers document process
-replacement, output variables, procfs reads and background descriptor handling.
-The entry point supplies ownership settings, helper commands and timing
-budgets. No temporary stdin files are created. The compiler retains its
-original stdin.
+`extract_crate_label` and `launch_observer`. Cache selection writes a
+caller-owned composition map containing a compiler, optional cache command and
+fixed decision. `render_compiler_chain` renders that decision separately. Cache
+settings never appear in its output. The launcher takes a named associative
+configuration with helper paths, time budgets and heartbeat settings. Its
+command and rendered notice are explicit arguments. `relay_diagnostics`
+receives that configuration, compiler PID and notices, and can be tested
+independently. A timed-out line is dropped while the next line remains eligible
+for delivery.
 
-The embedded observer keeps descriptor preparation and readiness delivery apart
-from monitoring. `LaunchResult` distinguishes an observed image, completion
-before launch was observed and unavailable sampling. Only an observed image
-supplies an elapsed origin. `Pulse` holds scheduling data. The diagnostic chain
-text is passed separately to presentation. Statistics remain a separate step.
+The embedded observer has five logical units with narrow function boundaries.
+Process sampling uses `image_identity` and `await_launch`. Supervision uses
+`supervise`, `detach_observer` and `prepare_observer`. Scheduling and
+presentation use `Pulse`, `report` and `announce`. Diagnostic transport uses
+`write_bytes` and `announce_readiness`. Cache statistics use
+`report_statistics` and `collect_statistics`. The statistics reporter returns
+success or failure after running and delivering the optional command output.
+The composition root calls preparation, supervision and monitoring, then always
+releases its handle.
+
+These functions remain together in the installed file because the Rust
+bootstrap copies one executable into unrelated projects. Extracting runtime
+modules would require changing that installation contract. Function boundaries
+and injected seams provide separation without adding runtime file discovery or
+packaging. The embedded source loader extracts the installed bytes for tests,
+so validation covers the same program a standalone installation executes.
 
 `tests/test_notdeadyet_boundaries.py` exercises cache and label selection by
-sourcing the wrapper and injects descriptor and handshake operations. External
-owner replacement and observer launch use the end-to-end lifecycle tests
-because their contract includes process identity, signal delivery and
-descriptor EOF. Mocking those boundaries would omit the behaviours these units
-must preserve.
+sourcing the wrapper and injects descriptor and handshake operations. It tests
+relay recovery through a deadline-producing helper and explicit statistics
+failure. External-owner replacement and observer launch use end-to-end
+lifecycle tests because their contract includes process identity, signal
+delivery and actual descriptor EOF. No temporary stdin files are created.
 
 Exercise the embedded functions with `tests/test_notdeadyet_properties.py`.
 `tests/notdeadyet_support.py` loads the Python observer embedded in the
@@ -301,10 +316,12 @@ and Cargo smoke tests keep shared compiler admission.
 
 ### Paired Buildlimits host acceptance
 
-The default test job skips the cross-repository checks. To run them, check out
-the exact Buildlimits and agent-helper-scripts SHAs recorded by the paired PR
-and prepare each repository's development environment. The Buildlimits host
-checks need Linux with a user systemd manager. From the clean checkouts, run:
+The default test job skips the cross-repository checks. Before merging a change
+to the shared progress convention, run both suites manually on the proposed
+pair and record the results against both commit IDs. Check out the exact
+Buildlimits and agent-helper-scripts SHAs recorded by the paired PR and prepare
+each repository's development environment. The Buildlimits host checks need
+Linux with a user systemd manager. From the clean checkouts, run:
 
 ```sh
 (cd "$B" && BUILD_LIMITS_HOST_ACCEPTANCE=1 \
@@ -1039,6 +1056,12 @@ recorded drift form now carries one canonical replacement for every consumer.
 - `make agent-script-lint`
   - Runs `shellcheck` over every file under `agents/scripts`, and fails when
     there is none or `shellcheck` is not installed; wired into `make lint`.
+- `make syntax-check`
+  - Compiles the Python scripts and the observer extracted from
+    `notdeadyet` with `python3 -m py_compile`. The current `make typecheck`
+    target runs this syntax check. No static type checker is configured.
+  - The wrapper boundary tests verify that invalid embedded Python fails
+    this target even when the ordinary scripts compile.
 - `make shell-syntax-check`
   - Runs `bash -n` over every shell script listed in `SHELL_SCRIPTS` to catch
     syntax errors without executing any code. `SHELL_SCRIPTS` includes the

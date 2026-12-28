@@ -87,13 +87,14 @@ def test_external_owner(environment: dict[str, str], tmp_path: Path) -> None:
     assert subprocess.call([WRAPPER, "true"], env=environment) == 9
     environment["RUSTC_HEARTBEAT_OWNER"] = "external"
     result = subprocess.run(
-        [WRAPPER, "bash", "-c", 'sleep 0.4; echo "$1"; cat', "compiler", "-"],
+        [WRAPPER, "bash", "-c", 'sleep 0.4; echo "$1"; cat; exit 23', "compiler", "-"],
         input=b"source",
         capture_output=True,
         check=False,
         env=environment,
         timeout=10,
     )
+    assert result.returncode == 23
     assert result.stdout == b"-\nsource"
     assert not result.stderr
 

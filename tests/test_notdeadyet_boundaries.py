@@ -18,9 +18,9 @@ def test_bash_policy_units() -> None:
             "-c",
             (
                 'source "$1"; use_external_owner "" false; '
-                'select_compiler_chain /bin/true "" unavailable; '
+                'declare -A choice; select_compiler_chain choice /bin/true "" unavailable; '
                 'extract_crate_label --crate-name "two words"; '
-                'printf "%s\\n" "${compiler_cmd[@]}" "$crate_name"'
+                'printf "%s\\n" "${choice[compiler]}" "$crate_name"'
             ),
             "test",
             str(WRAPPER),
@@ -103,3 +103,83 @@ def test_relay_resumes_after_one_expired_write(tmp_path: Path) -> None:
     )
     assert marker.exists()
     assert b"still compiling" in result.stderr
+
+
+def test_statistics_failure_is_explicit() -> None:
+    """Optional statistics failure returns false with a verbose notice."""
+    messages = []
+
+    def unavailable(*_args, **_kwargs):
+        """Model a missing cache executable."""
+        raise OSError()
+
+    assert not OBSERVER.report_statistics(
+        "cache", True, unavailable, messages.append, lambda _: True
+    )
+    assert messages == ["[rustc-heartbeat] cache statistics unavailable"]
+
+
+def test_relay_recovers_after_delivery_deadline(tmp_path: Path) -> None:
+    """A timed-out diagnostic is dropped and the next line is delivered."""
+    helper = tmp_path / "timeout"
+    helper.write_text(
+        '#!/bin/bash\nif [[ ${@: -1} == one ]]; then exit 124; fi\nshift 2\nexec "$@"\n'
+    )
+    helper.chmod(0o700)
+    script = """source "$1"
+declare -A settings=([poll]=0.1 [timeout]="$2" [write]=0.1
+ [printf]=/usr/bin/printf [drain]=0.1 [cat]=/bin/cat)
+relay_diagnostics settings "$$" 0 <<< $'ready\\none\\ntwo'
+"""
+    result = subprocess.run(
+        ["bash", "-c", script, "test", str(WRAPPER), str(helper)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.stdout == "two\n"
+
+
+def test_statistics_unsuccessful_exit_is_reported() -> None:
+    """An unsuccessful cache command cannot be reported as delivered statistics."""
+    messages = []
+    assert not OBSERVER.report_statistics(
+        "cache",
+        True,
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=1),
+        messages.append,
+        lambda _: True,
+    )
+    assert messages == ["[rustc-heartbeat] cache statistics unavailable"]
+
+
+def test_syntax_gate_compiles_the_embedded_observer(tmp_path: Path) -> None:
+    """Reject invalid observer syntax even when the ordinary scripts compile."""
+    wrapper = tmp_path / "notdeadyet"
+    (tmp_path / "bootstrap-common").touch()
+    (tmp_path / "ordinary.py").write_text("value = 1\n")
+
+    def check(module: str) -> subprocess.CompletedProcess[str]:
+        """Run the shipped target against a sourceable wrapper fixture."""
+        wrapper.write_text(f"observer='{module}'\n")
+        return subprocess.run(
+            [
+                "make",
+                "-f",
+                str(WRAPPER.parent / "Makefile"),
+                "syntax-check",
+                "PYTHON_SCRIPTS=ordinary.py",
+            ],
+            cwd=tmp_path,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    valid = check("value = 1")
+    assert valid.returncode == 0, valid.stderr
+    broken = check("value =")
+    assert broken.returncode != 0
+    assert "observer.py" in broken.stderr and "SyntaxError" in broken.stderr

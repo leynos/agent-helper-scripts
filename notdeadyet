@@ -62,6 +62,7 @@ def clock(read=time.clock_gettime):
     """Read elapsed time including suspended time."""
     return read(time.CLOCK_BOOTTIME)
 
+# Process sampling. Keep effects behind the narrow injected function boundaries.
 def image_identity(parent):
     """Read process birth and image markers without argument text."""
     with open(f"/proc/{parent}/stat", "rb") as status:
@@ -129,6 +130,7 @@ def await_launch(parent, mapping, completion, monotonic_clock, sample_identity, 
             break
     return LaunchResult(LaunchState.COMPLETE)
 
+# Diagnostic transport. Keep effects behind the narrow injected function boundaries.
 def diagnostic(data):
     """Send raw bytes to the private relay pipe."""
     return os.write(3, data)
@@ -148,6 +150,7 @@ def utc_timestamp():
     """Format wall time for human readers."""
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
+# Heartbeat presentation and scheduling. Keep effects behind the narrow injected function boundaries.
 def render_pulse(crate, timestamp, elapsed):
     """Render an active invocation with sampled elapsed seconds."""
     return f"[rustc-heartbeat] crate={crate} still compiling at {timestamp} elapsed={elapsed}s"
@@ -178,23 +181,29 @@ def report(stopping, options, now_utc, monotonic_clock, emit, message=""):
         elapsed = int(monotonic_clock() - options.started)
         emit(render_pulse(options.crate, now_utc(), elapsed))
 
-def show_stats(command, verbose, run_command, emit, emit_bytes):
-    """Request optional cache statistics after completion."""
+# Optional cache statistics. Keep effects behind the narrow injected function boundaries.
+def report_statistics(command, verbose, run_command, emit, emit_bytes):
+    """Execute and deliver optional statistics, returning whether they succeeded."""
     try:
         output = run_command([command, "--show-stats"], capture_output=True, timeout=0.2)
+        if output.returncode != 0:
+            raise OSError("statistics command failed")
         emit("[rustc-heartbeat] sccache stats:")
-        emit_bytes(output.stdout)
+        delivered = emit_bytes(output.stdout)
+        return delivered is not False
     except (OSError, subprocess.TimeoutExpired):
         if verbose:
             emit("[rustc-heartbeat] cache statistics unavailable")
+        return False
 
 def collect_statistics(command, verbose, run_command, emit, emit_bytes, thread_type):
     """Bound the wait for statistics and their delivery."""
     args = (command, verbose, run_command, emit, emit_bytes)
-    reporter = thread_type(target=show_stats, args=args, daemon=True)
+    reporter = thread_type(target=report_statistics, args=args, daemon=True)
     reporter.start()
     reporter.join(0.3)
 
+# Process supervision. Keep effects behind the narrow injected function boundaries.
 def close_inherited(list_fds, close_fd):
     """Close unrelated compiler descriptors before detaching."""
     # Also close descriptors created by an interpreter startup hook.
@@ -278,21 +287,25 @@ def announce_readiness(sink):
     """Return whether the private relay accepted the complete handshake."""
     return write_bytes(b"ready\n", sink)
 
-def main(arguments, *, install=signal.signal, read_input=os.read, sink=diagnostic,
-         thread=threading.Thread, event=threading.Event, sample=image_identity,
-         list_fds=os.listdir, close_fd=os.close, now=clock, now_utc=utc_timestamp):
-    """Return statistics options only after detached monitoring completes."""
-    prepare_observer(list_fds, close_fd, install)
+def monitor_request(request, descriptor, *, sink=diagnostic, thread=threading.Thread,
+                    event=threading.Event, sample=image_identity, now=clock, now_utc=utc_timestamp):
+    """Deliver readiness and monitor one independently supervised invocation."""
+    if announce_readiness(sink):
+        monitor(request.options, descriptor, request.mapping, now=now, sample=sample,
+                read=lambda: request.stamp, emit=lambda line: write(line, sink),
+                now_utc=now_utc, thread=thread, event=event)
+        return request.options
+
+def main(arguments, *, prepare=prepare_observer, read_input=os.read,
+         supervise_request=supervise, run_monitor=monitor_request, close_fd=os.close):
+    """Compose descriptor preparation, supervision and monitoring units."""
+    prepare(os.listdir, close_fd, signal.signal)
     request = start_request(arguments, read_input)
-    descriptor = supervise(request, sample, close_fd)
+    descriptor = supervise_request(request, image_identity, close_fd)
     if descriptor is None:
         return None
     try:
-        if announce_readiness(sink):
-            monitor(request.options, descriptor, request.mapping, now=now, sample=sample,
-                    read=lambda: request.stamp, emit=lambda line: write(line, sink),
-                    now_utc=now_utc, thread=thread, event=event)
-            return request.options
+        return run_monitor(request, descriptor)
     finally:
         close_fd(descriptor)
 
@@ -356,25 +369,42 @@ use_external_owner() {
 # Purpose:
 #   Select the standalone cache composition.
 # Parameters:
-#   $1 compiler, $2 cache settings, $3 cache executable.
+#   $1 result map, $2 compiler, $3 cache settings, $4 cache executable.
 # Returns:
 #   0.
 # Side effects:
-#   Sets compiler_cmd, cache_notice and compiler_chain_message.
+#   Populates the caller-owned composition map and checks command availability.
+# ShellCheck cannot follow the caller-owned associative map through a nameref.
+# shellcheck disable=SC2034
 select_compiler_chain() {
-  local compiler=$1 cache_settings=$2 cache_binary=$3
-  compiler_cmd=("$compiler")
-  cache_notice=()
-  if [[ "${compiler_cmd[0]##*/}" != sccache && -n "$cache_settings" ]]; then
+  local -n chain_result=$1
+  local compiler=$2 cache_settings=$3 cache_binary=$4
+  chain_result=([compiler]="$compiler" [decision]=direct [cache]="")
+  if [[ ${compiler##*/} != sccache && -n $cache_settings ]]; then
+    chain_result[decision]=unavailable
     if command -v "$cache_binary" >/dev/null 2>&1; then
-      compiler_cmd=("$cache_binary" "${compiler_cmd[@]}")
-      compiler_chain_message="[rustc-heartbeat] Auto-wrapping compiler with sccache because SCCACHE_BUCKET, SCCACHE_WEBDAV_ENDPOINT or SCCACHE_DIR is set. "
-    else
-      compiler_chain_message="[rustc-heartbeat] sccache is unavailable; proceeding without it. [rustc-heartbeat] "
+      chain_result[cache]=$cache_binary
+      chain_result[decision]=wrapped
     fi
-    cache_notice=("${compiler_chain_message}Compiler chain: ${compiler_cmd[*]}")
   fi
-  compiler_chain_message="${cache_notice[0]:-[rustc-heartbeat] Compiler chain: ${compiler_cmd[*]}}"
+}
+
+# Purpose:
+#   Render cache composition without reading cache environment values.
+# Parameters:
+#   $1 decision, remaining arguments selected compiler chain.
+# Returns:
+#   Prints the human-readable diagnostic.
+# Side effects:
+#   Writes stdout for the caller to capture.
+render_compiler_chain() {
+  local decision=$1 prefix="[rustc-heartbeat] "
+  shift
+  case $decision in
+    wrapped) prefix+='Auto-wrapping compiler with sccache because SCCACHE_BUCKET, SCCACHE_WEBDAV_ENDPOINT or SCCACHE_DIR is set. ' ;;
+    unavailable) prefix+='sccache is unavailable; proceeding without it. [rustc-heartbeat] ' ;;
+  esac
+  printf '%sCompiler chain: %s' "$prefix" "$*"
 }
 
 # Purpose:
@@ -396,24 +426,75 @@ extract_crate_label() {
   done
 }
 
+# The relay borrows stderr only while compiler completion remains observable.
+# Purpose:
+#   Forward optional diagnostics under bounded delivery budgets.
+# Parameters:
+#   $1 named configuration, $2 compiler PID, $3 verbose, remaining notices.
+# Returns:
+#   0 when observation or delivery ends.
+# Side effects:
+#   Reads stdin and procfs, launches bounded output helpers.
+relay_diagnostics() {
+  local -n relay_config=$1
+  local marker line
+  local parent=$2 verbose=$3
+  shift 3
+  local -a cache_notice=("$@")
+  while true; do
+    IFS= read -rt "${relay_config[poll]}" marker && break
+    if (( $? <= 128 )) || [[ ! -e /proc/$parent/exe ]]; then
+      case "$verbose" in
+        1|true|TRUE|yes|YES|on|ON)
+          "${relay_config[timeout]}" --signal=KILL "${relay_config[write]}" "${relay_config[printf]}" '%s\n' "${cache_notice[@]}" \
+            '[rustc-heartbeat] observer unavailable, continuing without progress' || true ;;
+      esac
+      return
+    fi
+  done
+  [[ $marker == ready ]] || return 0
+  # Keep checking after readiness, even when the reporter stops.
+  while [[ -e /proc/$parent/exe ]]; do
+    if IFS= read -rt "${relay_config[poll]}" line; then
+      "${relay_config[timeout]}" --signal=KILL "${relay_config[write]}" "${relay_config[printf]}" '%s\n' "$line" || {
+        # A slow reader can recover. Drop this line without replaying it.
+        case $? in
+          124|137) continue ;;
+          *) return 0 ;;
+        esac
+      }
+    elif (( $? <= 128 )); then return 0
+    fi
+  done
+  # Permit the bounded statistics worker to finish after compiler exit.
+  exec "${relay_config[timeout]}" --signal=KILL "${relay_config[drain]}" "${relay_config[cat]}"
+}
+
 # Purpose:
 #   Snapshot the wrapper and launch its private diagnostic relay.
 # Parameters:
-#   $1 interval, $2 verbose, $3 statistics, then helper paths and budgets.
+#   $1 configuration name, $2 rendered notice, remaining compiler chain.
 # Returns:
 #   0 when optional observation is unavailable.
 # Side effects:
 #   Reads procfs, closes inherited descriptors and starts background work.
 launch_observer() {
-  local interval=$1 verbose=$2 stats=$3 timeout_binary=$4 python_binary=$5
-  local print_binary=$6 cat_binary=$7 bootstrap_budget=$8 poll_interval=$9
-  local write_budget=${10} drain_budget=${11}
-  observer_options=("--interval=$interval" "--crate=$crate_name"
-    "--verbose=$verbose" "--message=$compiler_chain_message" "--parent=$$")
+  local config_name=$1
+  local -n launch_config=$config_name
+  local message=$2
+  shift 2
+  local -a command=("$@") observer_options fields
+  local stat stamp started path fd
+  local interval=${launch_config[interval]} verbose=${launch_config[verbose]}
+  local stats=${launch_config[statistics]}
+  local -a cache_notice=()
+  [[ ${launch_config[decision]} == direct ]] || cache_notice=("$message")
+  observer_options=("--interval=$interval" "--crate=${launch_config[crate]}"
+    "--verbose=$verbose" "--message=$message" "--parent=$$")
   case "$stats" in
     1|true|TRUE|yes|YES|on|ON)
-      if [[ "${compiler_cmd[0]##*/}" == "sccache" ]]; then
-        observer_options+=("--statistics-command=${compiler_cmd[0]}")
+      if [[ "${command[0]##*/}" == "sccache" ]]; then
+        observer_options+=("--statistics-command=${command[0]}")
       fi
       ;;
   esac
@@ -427,46 +508,8 @@ launch_observer() {
         fd=${path##*/}
         if ((fd > 3)); then exec {fd}>&-; fi
       done
-      # Only the relay borrows stderr. The interpreter gets a private pipe.
-      # Purpose:
-      #   Relay bounded diagnostics until compiler completion.
-      # Parameters:
-      #   Private observer stream on stdin, budgets from launch_observer.
-      # Returns:
-      #   0 when delivery or observation ends.
-      # Side effects:
-      #   Polls procfs and writes stderr through bounded helper processes.
-      relay() {
-        while true; do
-          IFS= read -rt "$poll_interval" marker && break
-          if (( $? <= 128 )) || [[ ! -e /proc/$$/exe ]]; then
-            case "$verbose" in
-              1|true|TRUE|yes|YES|on|ON)
-                "$timeout_binary" --signal=KILL "$write_budget" "$print_binary" '%s\n' "${cache_notice[@]}" \
-                  '[rustc-heartbeat] observer unavailable, continuing without progress' || true ;;
-            esac
-            return
-          fi
-        done
-        [[ $marker == ready ]] || return 0
-        # Keep checking after readiness, even when the reporter stops.
-        while [[ -e /proc/$$/exe ]]; do
-          if IFS= read -rt "$poll_interval" line; then
-            "$timeout_binary" --signal=KILL "$write_budget" "$print_binary" '%s\n' "$line" || {
-              # A slow reader can recover. Drop this line without replaying it.
-              case $? in
-                124|137) continue ;;
-                *) return 0 ;;
-              esac
-            }
-          elif (( $? <= 128 )); then return 0
-          fi
-        done
-        # Permit the bounded statistics worker to finish after compiler exit.
-        exec "$timeout_binary" --signal=KILL "$drain_budget" "$cat_binary"
-      }
-      relay < <(exec "$timeout_binary" --signal=KILL "$bootstrap_budget" "$python_binary" -c "$observer" \
-        "${observer_options[@]}" -- "${compiler_cmd[@]}" 3>&1 >/dev/null \
+      relay_diagnostics "$config_name" "$$" "$verbose" "${cache_notice[@]}" < <(exec "${launch_config[timeout]}" --signal=KILL "${launch_config[bootstrap]}" "${launch_config[python]}" -c "$observer" \
+        "${observer_options[@]}" -- "${command[@]}" 3>&1 >/dev/null \
         <<<"$started ${fields[19]} ${fields[23]} ${fields[25]} ${fields[45]}")
     ) >&2 2>/dev/null 3>&- </dev/null &
   fi
@@ -475,11 +518,19 @@ launch_observer() {
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
 set -euo pipefail
 use_external_owner "${RUSTC_HEARTBEAT_OWNER:-}" "$@"
-select_compiler_chain "$1" "${SCCACHE_BUCKET:-}${SCCACHE_WEBDAV_ENDPOINT:-}${SCCACHE_DIR:-}" sccache
+declare -A composition configuration
+select_compiler_chain composition "$1" "${SCCACHE_BUCKET:-}${SCCACHE_WEBDAV_ENDPOINT:-}${SCCACHE_DIR:-}" sccache
+compiler_cmd=("${composition[compiler]}")
+[[ -z ${composition[cache]} ]] || compiler_cmd=("${composition[cache]}" "${compiler_cmd[@]}")
 shift
 extract_crate_label "$@"
 if command -v timeout >/dev/null 2>&1; then
-  launch_observer "${RUSTC_HEARTBEAT_SECS:-}" "${RUSTC_HEARTBEAT_VERBOSE:-0}" \
-    "${RUSTC_HEARTBEAT_SCCACHE_STATS:-0}" timeout python3 /usr/bin/printf /bin/cat 2 0.2 0.1 0.4
+  # Passed by name to launch_observer and relay_diagnostics.
+  # shellcheck disable=SC2034
+  configuration=([interval]="${RUSTC_HEARTBEAT_SECS:-}" [verbose]="${RUSTC_HEARTBEAT_VERBOSE:-0}"
+    [statistics]="${RUSTC_HEARTBEAT_SCCACHE_STATS:-0}" [crate]="$crate_name"
+    [decision]="${composition[decision]}" [timeout]=timeout [python]=python3
+    [printf]=/usr/bin/printf [cat]=/bin/cat [bootstrap]=2 [poll]=0.2 [write]=0.1 [drain]=0.4)
+  launch_observer configuration "$(render_compiler_chain "${composition[decision]}" "${compiler_cmd[@]}")" "${compiler_cmd[@]}"
 fi
 exec "${compiler_cmd[@]}" "$@"
