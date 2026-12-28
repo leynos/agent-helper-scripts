@@ -109,6 +109,78 @@ def test_in_flight_pulse_finishes_before_statistics_output() -> None:
     )
 
 
+def test_timed_out_wait_racing_completion_does_not_emit_a_pulse() -> None:
+    """A wait racing completion cannot send a heartbeat after stop is recorded."""
+    records: list[tuple[str, bytes]] = []
+
+    class Completion:
+        """Return completion immediately to race the reporter's first wait."""
+
+        def poll(self) -> None:
+            """Report that the compiler is complete."""
+
+    class CompletionRaceEvent:
+        """Return one timed-out wait only after observer completion is set."""
+
+        def __init__(self) -> None:
+            """Create the event and track the bounded reporter wait sequence."""
+            self.stopping = threading.Event()
+            self.wait_calls = 0
+
+        def wait(self, timeout: float | None = None) -> bool:
+            """Make the first timeout race completion, then stop the loop."""
+            self.wait_calls += 1
+            if self.wait_calls == 1:
+                assert self.stopping.wait(timeout), (
+                    "the first wait must return only after completion is recorded"
+                )
+                return False
+            return True
+
+        def set(self) -> None:
+            """Record completion before releasing the reporter wait."""
+            records.append(("completion", b""))
+            self.stopping.set()
+
+    events: list[CompletionRaceEvent] = []
+
+    def create_event() -> CompletionRaceEvent:
+        """Retain the event so the test can verify the bounded loop."""
+        stopping = CompletionRaceEvent()
+        events.append(stopping)
+        return stopping
+
+    def sink(data: bytes) -> int:
+        """Record every line that reaches the diagnostic sink."""
+        records.append(("sink", data))
+        return len(data)
+
+    OBSERVER.observe(
+        Completion(),
+        OBSERVER.Pulse(60, 0, "example"),
+        lambda: "2001-02-03T04:05:06Z",
+        lambda: 1,
+        lambda line: OBSERVER.write(line, sink),
+        event=create_event,
+    )
+
+    completion_index = next(
+        index for index, (kind, _) in enumerate(records) if kind == "completion"
+    )
+    later_pulses = [
+        data
+        for index, (kind, data) in enumerate(records)
+        if index > completion_index and kind == "sink" and b"still compiling" in data
+    ]
+    assert not later_pulses, (
+        "no heartbeat may reach the sink after completion is recorded"
+    )
+    assert len(events) == 1, "observe must construct exactly one stopping event"
+    assert events[0].wait_calls == 2, (
+        "the race must emit at most one bounded wait result"
+    )
+
+
 def test_full_relay_pipe_does_not_block_diagnostic_write(tmp_path: Path) -> None:
     """A full private pipe makes a diagnostic drop promptly instead of waiting."""
     read_fd, write_fd = os.pipe()

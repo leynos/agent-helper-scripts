@@ -54,14 +54,20 @@ def test_dash_prefixed_interval_uses_verbose_fallback(
         assert child.stderr is not None, "observer diagnostics were not captured"
         try:
             observed = _read_until(child.stderr, fallback, timeout=10)
-            child.stdin.write(b"continue\n")
-            child.stdin.close()
-            stdout, stderr = child.communicate(timeout=5)
+            stdout, stderr = child.communicate(input=b"continue\n", timeout=5)
             observed += stderr
-            assert child.returncode == 0, "compiler status changed after the fallback notice"
-            assert stdout == b"output", "compiler output changed after the fallback notice"
-            assert fallback in observed, "the invalid interval fallback notice was not captured"
-            assert b"observer unavailable" not in observed, "interval fallback disabled the observer"
+            assert child.returncode == 0, (
+                "compiler status changed after the fallback notice"
+            )
+            assert stdout == b"output", (
+                "compiler output changed after the fallback notice"
+            )
+            assert fallback in observed, (
+                "the invalid interval fallback notice was not captured"
+            )
+            assert b"observer unavailable" not in observed, (
+                "interval fallback disabled the observer"
+            )
         finally:
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGKILL)

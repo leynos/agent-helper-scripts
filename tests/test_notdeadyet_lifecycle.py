@@ -87,7 +87,7 @@ def test_early_cancellation_releases_observer_pipes(tmp_path: Path) -> None:
     release = tmp_path / "compiler-exec-release"
     os.mkfifo(release)
     init.write_text(
-        "trap 'if [[ $BASH_COMMAND == \"exec \"*compiler_cmd* ]]; then\n"
+        'trap \'if [[ $BASH_COMMAND == "exec "*compiler_cmd* ]]; then\n'
         'printf ready > "$BARRIER"\n'
         'IFS= read -r _ < "$RELEASE"\n'
         "fi' DEBUG\n"
@@ -107,13 +107,20 @@ def test_early_cancellation_releases_observer_pipes(tmp_path: Path) -> None:
     ) as child:
         try:
             deadline = time.monotonic() + 5
-            while not barrier.exists() and time.monotonic() < deadline:
+            barrier_ready = False
+            while time.monotonic() < deadline:
+                if barrier.exists() and barrier.read_text() == "ready":
+                    barrier_ready = True
+                    break
                 time.sleep(0.01)
-            assert barrier.exists(), "wrapper did not reach the pre-exec barrier"
-            assert barrier.read_text() == "ready", "pre-exec barrier did not signal readiness"
+            assert barrier_ready, (
+                "wrapper did not write the complete pre-exec barrier before the deadline"
+            )
             os.killpg(child.pid, signal.SIGTERM)
             child.communicate(timeout=5)
-            assert child.returncode == -signal.SIGTERM, "startup cancellation status changed"
+            assert child.returncode == -signal.SIGTERM, (
+                "startup cancellation status changed"
+            )
         finally:
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGKILL)

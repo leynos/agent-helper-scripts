@@ -81,7 +81,9 @@ def _run_active_contract(env: dict[str, str]) -> subprocess.CompletedProcess[byt
         env=env,
         start_new_session=True,
     ) as child:
-        assert child.stdin is not None, "active compiler input barrier was not available"
+        assert child.stdin is not None, (
+            "active compiler input barrier was not available"
+        )
         assert child.stderr is not None, "standalone heartbeat output was not captured"
         stderr = bytearray()
         try:
@@ -102,9 +104,7 @@ def _run_active_contract(env: dict[str, str]) -> subprocess.CompletedProcess[byt
                 chunk = os.read(child.stderr.fileno(), 4096)
                 assert chunk, "observer closed before the active-pulse condition"
                 stderr.extend(chunk)
-            child.stdin.write(b"continue\n")
-            child.stdin.close()
-            stdout, trailing_stderr = child.communicate(timeout=5)
+            stdout, trailing_stderr = child.communicate(input=b"continue\n", timeout=5)
             stderr.extend(trailing_stderr)
             return subprocess.CompletedProcess(
                 command, child.returncode, stdout, bytes(stderr)
@@ -118,7 +118,9 @@ def _run_active_contract(env: dict[str, str]) -> subprocess.CompletedProcess[byt
 @pytest.mark.parametrize("interval", ["0.1", "0.01", "nan", "inf", "-1", "invalid"])
 def test_shared_active_progress_contract(interval: str) -> None:
     """Both participants retain active-only semantics and safe interval fallback."""
-    assert SIBLING_PYTHON, "the skip marker should require a configured Buildlimits interpreter"
+    assert SIBLING_PYTHON, (
+        "the skip marker should require a configured Buildlimits interpreter"
+    )
     reference = subprocess.run(
         [SIBLING_PYTHON, "-c", SAMPLE, interval],
         capture_output=True,
@@ -149,13 +151,17 @@ def test_shared_active_progress_contract(interval: str) -> None:
             check=False,
             timeout=15,
         )
-    assert observed.returncode == 7, "compiler exit status changed across the progress contract"
+    assert observed.returncode == 7, (
+        "compiler exit status changed across the progress contract"
+    )
     lines = [line.decode() for line in observed.stderr.splitlines()]
     if expected["interval"] == 0.1:
         assert len(expected["lines"]) == 3, (
             "Buildlimits reference did not produce three active pulses"
         )
-        assert len(lines) >= 3, "standalone observer produced fewer than three active pulses"
+        assert len(lines) >= 3, (
+            "standalone observer produced fewer than three active pulses"
+        )
         assert _elapsed(expected["lines"])[-1] == 1, (
             "Buildlimits reference did not reach one elapsed second"
         )
@@ -166,5 +172,9 @@ def test_shared_active_progress_contract(interval: str) -> None:
             re.search(r"at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", line) for line in lines
         ), "standalone pulse timestamp did not use the shared UTC format"
     else:
-        assert expected["interval"] == 45, "invalid interval did not select the 45-second fallback"
-        assert expected["lines"] == lines == [], "short fallback run emitted an unexpected pulse"
+        assert expected["interval"] == 45, (
+            "invalid interval did not select the 45-second fallback"
+        )
+        assert expected["lines"] == lines == [], (
+            "short fallback run emitted an unexpected pulse"
+        )

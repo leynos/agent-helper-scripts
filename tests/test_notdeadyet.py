@@ -6,6 +6,7 @@ boundaries observable instead of calling the embedded observer functions.
 
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -251,18 +252,50 @@ def test_stalled_observer_cannot_hold_verbose_start(
 
 
 def test_active_elapsed_is_monotonic(environment: dict[str, str]) -> None:
-    """Buffered delivery preserves the active elapsed-time sequence."""
+    """Buffered delivery preserves elapsed time until one active second is seen."""
     environment["RUSTC_HEARTBEAT_SECS"] = "0.1"
+    deadline = time.monotonic() + 5
     with subprocess.Popen(
-        [WRAPPER, "sleep", "1.3"], env=environment, stderr=subprocess.PIPE, text=True
+        [WRAPPER, "bash", "-c", "IFS= read -r _"],
+        env=environment,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
     ) as child:
-        assert child.stderr, "the active observer must provide a diagnostic stream"
-        elapsed: list[int] = []
-        for line in child.stderr:
-            elapsed.append(int(re.search(r"elapsed=(\d+)s", line)[1]))
-        assert child.wait(timeout=5) == 0, (
-            "the compiler must complete after heartbeats are buffered"
+        assert child.stdin is not None, (
+            "the active compiler input barrier was not available"
         )
+        assert child.stderr is not None, (
+            "the active observer must provide a diagnostic stream"
+        )
+        stderr = bytearray()
+        try:
+            while not any(
+                int(value) >= 1
+                for value in re.findall(rb"elapsed=(\d+)s", bytes(stderr))
+            ):
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, (
+                    "the active compiler did not report one elapsed second before the deadline"
+                )
+                ready, _, _ = select.select([child.stderr], [], [], remaining)
+                assert ready, (
+                    "the active compiler did not report one elapsed second before the deadline"
+                )
+                chunk = os.read(child.stderr.fileno(), 4096)
+                assert chunk, "the observer closed before reporting one elapsed second"
+                stderr.extend(chunk)
+            _, trailing_stderr = child.communicate(input=b"continue\n", timeout=5)
+            stderr.extend(trailing_stderr)
+            assert child.returncode == 0, (
+                "the compiler must complete after the elapsed-time observation"
+            )
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
+    elapsed = [int(value) for value in re.findall(rb"elapsed=(\d+)s", bytes(stderr))]
     assert elapsed, "the active compiler must emit at least one heartbeat"
     assert elapsed == sorted(elapsed), (
         "reported active elapsed time must not move backwards"
