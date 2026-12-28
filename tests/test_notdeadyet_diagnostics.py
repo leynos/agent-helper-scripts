@@ -311,3 +311,44 @@ def test_already_named_cache_is_not_wrapped_again(
     assert not result.stderr, (
         "the successful external cache chain must not emit diagnostics"
     )
+
+
+@pytest.mark.parametrize("verbose", ["0", "1"])
+@pytest.mark.parametrize("failure", ["snapshot", "eof"])
+def test_observer_loss_diagnostics(tmp_path: Path, failure: str, verbose: str) -> None:
+    """Only verbose users hear about missing identity or a lost observer."""
+    tools = tmp_path / "tools"
+    path = _restricted_path(tools, include_basename=False)
+    wrapper = tmp_path / "wrapper"
+    source = WRAPPER.read_text()
+    if failure == "snapshot":
+        source = source.replace("[proc]=/proc", f"[proc]={tmp_path}/absent")
+    else:
+        (tools / "python3").unlink()
+        shim = tools / "python3"
+        shim.write_text("#!/bin/sh\necho ready >&3\n")
+        shim.chmod(0o700)
+    wrapper.write_text(source)
+    wrapper.chmod(0o700)
+    result = subprocess.run(
+        [wrapper, "/bin/sleep", "0.5"],
+        env={
+            "PATH": path,
+            "SCCACHE_DIR": str(tmp_path),
+            "RUSTC_HEARTBEAT_VERBOSE": verbose,
+        },
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+    if verbose == "0":
+        assert not result.stderr, "observer loss must be quiet by default"
+    else:
+        assert result.stderr.count("observer unavailable") == 1, (
+            "report the lost observer once"
+        )
+        if failure == "snapshot":
+            assert "sccache is unavailable" in result.stderr, (
+                "retain the cache decision when the identity sample fails"
+            )

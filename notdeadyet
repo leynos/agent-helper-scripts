@@ -528,7 +528,15 @@ relay_diagnostics() {
   while parent_is_alive "${relay_config[proc]:-/proc}" "$parent"; do
     if IFS= read -rt "${relay_config[poll]}" line; then
       deliver_relay_line "$1" "$line" || return 0
-    elif (( $? <= 128 )); then return 0
+    elif (( $? <= 128 )); then
+      # Normal observer exit follows compiler completion. Recheck after read.
+      if parent_is_alive "${relay_config[proc]:-/proc}" "$parent"; then
+        case ${relay_config[verbose]:-0} in
+          1|true|TRUE|yes|YES|on|ON)
+            deliver_relay_line "$1" '[rustc-heartbeat] observer unavailable, continuing without progress' || true ;;
+        esac
+      fi
+      return 0
     fi
   done
   drain_relay "$1"
@@ -592,7 +600,7 @@ render_observer_options() {
 snapshot_wrapper() {
   local -n snapshot_config=$1 snapshot_result=$2
   local stat stamp started fields
-  if ! { stat=$(<"${snapshot_config[proc]}/$$/stat"); } 2>/dev/null || [[ $stat != *") "* ]]; then return 1; fi
+  if ! IFS= read -r stat 2>/dev/null <"${snapshot_config[proc]}/$$/stat" || [[ $stat != *") "* ]]; then return 1; fi
   read -ra fields <<<"${stat##*) }"
   if (( ${#fields[@]} < 46 )); then return 1; fi
   if read -r stamp _ 2>/dev/null <"${snapshot_config[uptime]}"; then started=$stamp; else started=-; fi
@@ -600,7 +608,7 @@ snapshot_wrapper() {
 }
 
 # Purpose:
-#   Start the diagnostic relay from an already captured snapshot.
+#   Start the diagnostic relay with a snapshot or an empty fallback.
 # Parameters:
 #   $1 configuration, $2 snapshot, $3 message, remaining command.
 # Returns:
@@ -618,10 +626,16 @@ launch_observer() {
     local path fd
     for path in "${launch_config[proc]}"/self/fd/*; do
       fd=${path##*/}
+      [[ $fd == "*" ]] && continue
       if ((fd > 3)); then exec {fd}>&-; fi
     done
     # The relay outlives and is reparented by this short-lived launcher, so a
     # compiler using waitpid(-1, 0) cannot wait on the relay itself.
+    if [[ -z $snapshot ]]; then
+      # With no identity, use the same bounded startup fallback without Python.
+      relay_with_startup_notice "$config_name" "$$" "${launch_config[verbose]}" "${cache_notice[@]}" </dev/null &
+      exit 0
+    fi
     relay_with_startup_notice "$config_name" "$$" "${launch_config[verbose]}" "${cache_notice[@]}" < <(exec "${launch_config[timeout]}" --signal=KILL "${launch_config[bootstrap]}" "${launch_config[python]}" -c "$observer" \
       "${observer_options[@]}" -- "${command[@]}" 3>&1 >/dev/null <<<"$snapshot") &
   ) >&2 2>/dev/null 3>&- </dev/null &
@@ -645,8 +659,7 @@ if command -v timeout >/dev/null 2>&1; then
     [decision]="${composition[decision]}" [timeout]=timeout [python]=python3
     [proc]=/proc [uptime]=/proc/uptime [printf]=/usr/bin/printf [cat]=/bin/cat [bootstrap]=2 [poll]=0.2 [write]=0.1 [drain]=0.4)
   wrapper_snapshot=""
-  if snapshot_wrapper configuration wrapper_snapshot; then
-    launch_observer configuration "$wrapper_snapshot" "$(render_compiler_chain "${composition[decision]}" "${compiler_cmd[@]}")" "${compiler_cmd[@]}"
-  fi
+  snapshot_wrapper configuration wrapper_snapshot || wrapper_snapshot=""
+  launch_observer configuration "$wrapper_snapshot" "$(render_compiler_chain "${composition[decision]}" "${compiler_cmd[@]}")" "${compiler_cmd[@]}"
 fi
 exec "${compiler_cmd[@]}" "$@"
