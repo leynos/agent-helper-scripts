@@ -28,7 +28,7 @@ jobs:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
 
       # `tests/test_lody_automation_waits.py` and its property suite run the
       # Lody wait predicates under Node, with the runner's `jq` evaluating the
