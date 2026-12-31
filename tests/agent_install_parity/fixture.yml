@@ -30,7 +30,7 @@ agent_tools_subagents:
           ratio: 1.5
           model: ignored-because-managed
           table:
-            "needs quoting": yes
+            "needs quoting": true
             nested:
               deep: x
           rows:

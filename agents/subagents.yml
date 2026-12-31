@@ -1,4 +1,7 @@
 ---
+# Agent prompts are verbatim content in literal blocks: wrapping a line would
+# change what the agent reads, so line length is not checked in this file.
+# yamllint disable rule:line-length
 # Neutral subagent manifest.
 #
 # This file is the public source of truth for the managed subagent

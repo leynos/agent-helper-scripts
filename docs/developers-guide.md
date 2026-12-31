@@ -2120,6 +2120,11 @@ host that has not run `make vidaimock`.
   only because the GitHub ubuntu runner image happens to ship it, which made
   the gate depend on the runner image rather than the declared environment.
 
+`make lint` also runs `yamllint --strict` over every tracked YAML file and
+`actionlint` over the workflows; put actionlint and ShellCheck on `PATH`.
+`agents/subagents.yml` turns line length off, because its prompts are verbatim
+content.
+
 ## Weave Git merge-driver boundary
 
 The `weave-git-merge` skill documents Weave, an entity-aware Git merge driver
