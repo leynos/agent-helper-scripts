@@ -201,6 +201,174 @@ distinction visible when adding new bootstrap behaviour.
 
 ## Script responsibilities
 
+### `notdeadyet`
+
+The shared progress convention, external-owner mode and accepted sampled launch
+estimate are recorded in
+[ADR 0011](adrs/adr-0011-notdeadyet-progress-convention.md).
+
+Keep the wrapper directly copyable. The Rust bootstrap installs this one file.
+Bash snapshots its process identity and clock. It waits only for the
+short-lived launcher to detach the relay before replacing itself with the
+compiler. This lets the compiler reap all its children without waiting for a
+relay that itself awaits compiler exit. The launcher closes inherited jobserver
+and lease descriptors before starting Python under a two-second GNU `timeout`.
+A Bash relay polls a private pipe every 200 ms until Python signals readiness.
+If the compiler exits first, the relay stops at the next timeout. A stalled
+interpreter therefore cannot hold the caller's standard error open. After
+readiness the relay continues to check compiler completion between reads. It
+bounds each diagnostic line write to 100 ms. At compiler exit, a final
+`/bin/cat` drain allows up to 400 ms for late statistics, even if the detached
+reporter stops responding. Compiler streams bypass this relay. Python checks
+descriptors again before detaching. A pidfd tracks completion. The process
+start time must match the wrapper sample to protect against PID reuse before
+the pidfd opens. The observer compares the executable mapping, initial stack
+and argument region in the wrapper's procfs statistics to detect replacement
+without matching command text. It excludes observed pre-launch delays. The
+monotonic clock is read after each successful image read. A first sample that
+sees the compiler gives a conservative elapsed origin, but omits time since
+`exec`; a prior wrapper sample is retained when the image changes. Because
+procfs and clock reads cannot make the `exec` instant observable between
+samples, delayed sampling can over- or undercount actual runtime. For example,
+if the observer sees the wrapper at second 10, the wrapper executes the
+compiler at second 12 and the observer resumes at second 13, the elapsed origin
+is second 10. The five-millisecond retry interval cannot bound scheduling
+delays. Use elapsed seconds for progress diagnostics only. Later pulses
+accumulate from the selected origin. If the two images are indistinguishable,
+reporting stays silent until exit. The clock uses Linux boot time throughout.
+Verbose startup errors are bounded.
+
+When composing with Buildlimits, set `RUSTC_HEARTBEAT_OWNER=external` so
+`notdeadyet` uses `exec` with the original command and standard input. The
+outer owner must supply both progress and cache composition. The wrapper starts
+no observer and inserts no sccache layer. The
+[`test_external_owner` case](../tests/test_notdeadyet.py) pins this boundary.
+
+Sourcing the script exposes the Python module in the `observer` shell variable
+without running the wrapper. The monitor builds a typed `Pulse` from the launch
+sample, bounded interval, label and verbose settings. It supplies the reporter
+with separate UTC and boot clocks. Only the boot clock measures elapsed time.
+Each delayed wake produces one pulse before another full wait.
+
+The wrapper and observer handle failures at these boundaries.
+
+- Missing `timeout` or unreadable wrapper identity disables reporting.
+  Bootstrap failure or timeout permits a bounded verbose warning from the
+  background shell. The compiler runs independently.
+- Bash reads `/proc/uptime` before launch. An unreadable clock sends a dash
+  through the observer's private input. This means no timing sample.
+- Invalid observer arguments fail parsing. An invalid interval selects 45
+  seconds instead. The reporting thread renders clamp and fallback notices
+  before its first wait.
+- Descriptor enumeration errors abort observer setup. Individual close failures
+  are ignored because the enumeration can include its own closed descriptor.
+  Failed setup or detachment raises an error at the observer boundary. A failed
+  fork also closes the compiler handle.
+- A missing launch sample, three consecutive sampling errors or completion
+  before launch detection returns `None`. This suppresses elapsed pulses while
+  allowing verbose composition notices.
+- The observer gives each nonblocking pipe write up to 100 ms to finish.
+  Completion takes the same lock as active pulses, so an in-flight pulse
+  finishes or times out before the observer emits statistics. A statistics
+  timeout or launch error permits a verbose notice. The observer bounds both
+  worker joins and exits even when stderr remains blocked.
+
+The Bash policy units are `use_external_owner`, `select_compiler_chain`,
+`extract_crate_label` and `launch_observer`. Cache selection writes a
+caller-owned composition map containing a compiler, optional cache command and
+fixed decision. `render_compiler_chain` renders that decision separately. Cache
+settings never appear in its output. `snapshot_wrapper` reads the configured
+procfs and uptime paths, writes a process and clock snapshot to its caller's
+result variable, and returns failure when the wrapper identity cannot be
+captured. `render_observer_options` writes the caller-owned option array from
+the named configuration, rendered message and selected compiler. The launcher
+receives the snapshot, configuration name, message and compiler command as
+separate inputs. `relay_diagnostics` delegates parent-liveness checks,
+individual line delivery and final draining to `parent_is_alive`,
+`deliver_relay_line` and `drain_relay`. The startup-notice policy lives in
+`relay_with_startup_notice`: it emits the bounded verbose notice only when
+observer startup fails while the compiler is still alive. A timed-out line is
+dropped while the next line remains eligible for delivery. Any other delivery
+error ends the relay for that invocation. The compiler continues.
+
+The embedded observer has five logical units with narrow function boundaries.
+Process sampling uses `image_identity` and `await_launch`. Supervision uses
+`detach_and_confirm_observer`, `detach_observer` and `prepare_observer`.
+Scheduling and presentation use `Pulse`, `report` and `announce`. Diagnostic
+transport uses `write_bytes` and `announce_readiness`. `monitor_request`
+returns a `MonitorResult` that explicitly requests optional statistics only
+after a ready observer completes. The entry point then starts the statistics
+worker. `query_statistics` obtains the bounded command result, and
+`deliver_statistics` writes the result or the fixed failure notice. The
+composition root calls preparation, supervision and monitoring, then always
+releases its handle.
+
+These functions remain together in the installed file because the Rust
+bootstrap copies one executable into unrelated projects. Extracting runtime
+modules would require changing that installation contract. Function boundaries
+and injected seams provide separation without adding runtime file discovery or
+packaging. The embedded source loader extracts the installed bytes for tests,
+so validation covers the same program a standalone installation executes.
+
+`tests/test_notdeadyet_boundaries.py` exercises cache and label selection by
+sourcing the wrapper and injects descriptor and handshake operations. It tests
+relay recovery through a deadline-producing helper and explicit statistics
+failure. External-owner replacement and observer launch use end-to-end
+lifecycle tests because their contract includes process identity, signal
+delivery and actual descriptor EOF. No temporary stdin files are created.
+
+Exercise the embedded functions with `tests/test_notdeadyet_properties.py`.
+`tests/notdeadyet_support.py` loads the Python observer embedded in the
+single-file wrapper for monitor, clock and output tests. The wrapper supplies
+the configured interval to Python, which owns both the 45-second default and
+the invalid-value fallback. After the monitor returns, the entry point requests
+optional statistics separately. `make syntax-check` and `make interrogate`
+extract that same embedded module into temporary files. The lifecycle tests
+inject failed and stalled interpreters and delayed launches. The direct Rust
+and Cargo smoke tests keep shared compiler admission.
+
+The standalone wrapper tests under `tests/` cover these boundaries.
+
+- `test_notdeadyet_lifecycle.py` checks compiler streams, exit status and
+  signals.
+- `test_notdeadyet_diagnostics.py` exercises missing samples, cache notices and
+  bounded delivery to stalled readers.
+- `test_notdeadyet_monitor.py` checks the boot clock and UTC pulse timestamps.
+- `test_notdeadyet_managed_process.py` checks stalled helpers and managed
+  compilation. Its `test_real_managed_compiler_emits_heartbeat` case needs both
+  `build-limits-rustc` and `rustc` on `PATH`. If either is missing, that case
+  skips with `managed Rust admission and rustc are required`.
+- `test_notdeadyet_statistics_ordering.py` checks that an in-flight pulse
+  finishes before completion and cache statistics.
+- `test_notdeadyet_child_reaping.py` checks that a compiler can reap its own
+  children without waiting for the relay.
+- `test_notdeadyet_output_snapshot.py` captures the rendered diagnostics.
+- `test_notdeadyet_interval_arguments.py` checks the fallback for intervals
+  that look like command-line options.
+
+### Paired Buildlimits host acceptance
+
+The default test job skips the cross-repository checks. Before merging a change
+to the shared progress convention, run both suites manually on the proposed
+pair and record the results against both commit IDs. Check out the exact
+Buildlimits and agent-helper-scripts SHAs recorded by the paired PR and prepare
+each repository's development environment. The Buildlimits host checks need
+Linux with a user systemd manager. From the clean checkouts, run:
+
+```sh
+(cd "$B" && BUILD_LIMITS_HOST_ACCEPTANCE=1 \
+  BUILDLIMITS_PROGRESS_WRAPPER="$A/notdeadyet" \
+  .venv/bin/python -m pytest -q tests/test_progress_transport.py)
+(cd "$A" && BUILDLIMITS_CONTRACT_PYTHON="$B/.venv/bin/python" \
+  .venv/bin/python -m pytest -q tests/test_notdeadyet_buildlimits_contract.py)
+```
+
+Set `B` and `A` to the Buildlimits and agent-helper-scripts checkout paths. The
+first command runs the adapter transport tests, including their opt-in systemd
+case. The second runs the standalone wrapper comparisons against the
+Buildlimits interpreter. Keep both checkouts on the pinned revisions while
+recording the results so the paired evidence identifies the tested code.
+
 ### `rust-entrypoint`
 
 - Dispatches to `rust-entrypoint-system`, `rust-entrypoint-home`, or both based
@@ -893,7 +1061,7 @@ recorded drift form now carries one canonical replacement for every consumer.
 - `make interrogate`
   - Needs `uv`; runs the pinned interrogate (`INTERROGATE_VERSION`) at
     `-vv --fail-under 100` over `INTERROGATE_TARGETS` (`scripts`, `tests` and
-    `skills`). It fails on any undocumented definition it scans, on any
+    `skills`) and the embedded observer. It fails on missing docstrings, on any
     `MISSED` row even when the rounded percentage passes, and when the tool
     itself fails. Interrogate 1.7.0 skips a path whose first component below a
     target begins with `.tox`, `.venv`, `venv`, `.git` or `.hg`.
@@ -920,6 +1088,12 @@ recorded drift form now carries one canonical replacement for every consumer.
 - `make agent-script-lint`
   - Runs `shellcheck` over every file under `agents/scripts`, and fails when
     there is none or `shellcheck` is not installed; wired into `make lint`.
+- `make syntax-check`
+  - Compiles the Python scripts and the observer extracted from
+    `notdeadyet` with `python3 -m py_compile`. The current `make typecheck`
+    target runs this syntax check. No static type checker is configured.
+  - The wrapper boundary tests verify that invalid embedded Python fails
+    this target even when the ordinary scripts compile.
 - `make shell-syntax-check`
   - Runs `bash -n` over every shell script listed in `SHELL_SCRIPTS` to catch
     syntax errors without executing any code. `SHELL_SCRIPTS` includes the

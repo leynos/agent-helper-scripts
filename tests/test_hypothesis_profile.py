@@ -1,4 +1,4 @@
-"""The suite's Hypothesis profile sets no per-example deadline.
+"""Verify test configuration disables the per-example Hypothesis deadline.
 
 Hypothesis fails an example that takes more than 200 ms by default, which
 measures the load on the machine rather than the code under test.

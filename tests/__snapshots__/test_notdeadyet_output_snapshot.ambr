@@ -1,0 +1,12 @@
+# serializer version: 1
+# name: test_progress_message_variants_snapshot
+  dict({
+    'active': '[rustc-heartbeat] crate=shared_probe still compiling at <utc> elapsed=<elapsed>s',
+    'cache_statistics_unavailable': '[rustc-heartbeat] cache statistics unavailable',
+    'observer_unavailable': '[rustc-heartbeat] observer unavailable, continuing without progress',
+    'sccache_stats': list([
+      '[rustc-heartbeat] sccache stats:',
+      'Commands: 1',
+    ]),
+  })
+# ---

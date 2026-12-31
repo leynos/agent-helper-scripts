@@ -109,7 +109,9 @@ def test_the_flags_demand_a_full_exact_report() -> None:
     expected = ["-vv", "--fail-under", "100"]
     if _tracked("*.pyi"):
         expected = ["-vv", "--ext", "pyi", "--fail-under", "100"]
-    assert flags == expected, f"INTERROGATE_FLAGS must be exactly {expected}, not {flags}"
+    assert flags == expected, (
+        f"INTERROGATE_FLAGS must be exactly {expected}, not {flags}"
+    )
 
 
 def test_every_python_directory_is_a_target() -> None:
@@ -147,15 +149,17 @@ def test_ci_installs_uv_before_it_runs_make_lint() -> None:
     assert checked, "no CI job runs `make lint`"
 
 
-_MAKE_STATE = frozenset({
-    "MAKEFLAGS",
-    "MFLAGS",
-    "GNUMAKEFLAGS",
-    "MAKELEVEL",
-    "MAKEOVERRIDES",
-    "UV",
-    "UV_GATE",
-})
+_MAKE_STATE = frozenset(
+    {
+        "MAKEFLAGS",
+        "MFLAGS",
+        "GNUMAKEFLAGS",
+        "MAKELEVEL",
+        "MAKEOVERRIDES",
+        "UV",
+        "UV_GATE",
+    }
+)
 # Interrogate 1.7.0 skips a path whose first component below a target begins with
 # one of these (virtual environments and version-control directories).
 _EXCLUDED_PREFIXES = (".tox", ".venv", "venv", ".git", ".hg")
@@ -270,6 +274,7 @@ def _run_real_tool(
 def test_a_documented_package_passes_the_real_gate(tmp_path: Path) -> None:
     """A package whose every definition has a docstring passes the real tool."""
     result = _run_real_tool(tmp_path, definitions=5, undocumented=0)
+    assert "observer.py" in result.stdout, "the tool must scan the embedded module"
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -300,11 +305,21 @@ def test_the_target_passes_when_the_tool_reports_no_gap(tmp_path: Path) -> None:
 
 
 def test_the_target_passes_the_configured_flags_and_targets(tmp_path: Path) -> None:
-    """The tool receives exactly the configured flags, then the targets."""
+    """The tool receives the configured arguments followed by the embedded module."""
     _run_target(tmp_path, "exit 0\n")
     received = (tmp_path / "args.txt").read_text(encoding="utf-8").split()
-    expected = _variable("INTERROGATE_FLAGS").split() + _variable("INTERROGATE_TARGETS").split()
-    assert received == expected
+    expected = (
+        _variable("INTERROGATE_FLAGS").split()
+        + _variable("INTERROGATE_TARGETS").split()
+    )
+    assert received[:-1] == expected, (
+        "the configured flags and targets must precede the module path"
+    )
+    observer = Path(received[-1])
+    assert observer.name == "observer.py", (
+        "the final argument must name the extracted observer file"
+    )
+    assert not observer.exists(), "the extracted module is temporary"
 
 
 def test_the_target_fails_when_the_tool_fails(tmp_path: Path) -> None:

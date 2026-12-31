@@ -2146,3 +2146,86 @@ helper is not part of the default `rust-entrypoint` helper list.
 Internal variables such as `SELECTED_TOOLS`, `PACKAGE_SCRIPTS`, and
 `HELPER_TOOLS_SPARSE_PATHS` are implementation details. They are not stable
 configuration points.
+
+## Compiler progress with notdeadyet
+
+Use `notdeadyet rustc ...` for standalone invocations. As jointly ratified in
+[Buildlimits #139](https://github.com/leynos/buildlimits/issues/139), each
+active pulse on standard error keeps the `[rustc-heartbeat]` prefix, crate
+label and UTC timestamp. It adds whole elapsed seconds from a monotonic clock.
+A pulse means the invocation is outstanding. It cannot establish admission,
+queue position, cache outcome or resource ownership. Completion stops reporting
+silently and preserves the command status.
+
+Set `RUSTC_HEARTBEAT_SECS` to a positive finite number. The default and
+fallback are 45 seconds. The interval is clamped to 0.1 through 86,400 seconds.
+Standalone operation ignores Buildlimits interval settings. For example, with
+`RUSTC_HEARTBEAT_SECS=0.1` and crate `shared_probe`, expect an active pulse
+containing `still compiling` if the command lasts long enough. Missed pulses
+are never replayed.
+
+Standalone cache discovery and the `RUSTC_HEARTBEAT_VERBOSE` and
+`RUSTC_HEARTBEAT_SCCACHE_STATS` diagnostics remain available. Verbose mode
+reports the selected compiler chain and warns when a requested cache is
+unavailable. The observer can still send that notice without a launch
+timestamp, but it omits elapsed pulses in that case.
+
+When another wrapper owns progress and cache selection, omit notdeadyet or set
+`RUSTC_HEARTBEAT_OWNER=external` to pass through the original command and input
+directly without starting a ticker or inserting sccache.
+
+The standalone wrapper passes the original arguments and standard input to the
+compiler. The compiler replaces the wrapper process, retaining its PID,
+inherited file descriptors and signal delivery. An ignored signal lets the
+compiler finish normally. Active reporting ends when the compiler exits. A
+stalled diagnostic reader cannot hold compiler startup or keep the wrapper open
+indefinitely. Optional cache statistics have a 0.2-second command budget and at
+most a 0.3-second reporting wait after compiler completion. Their output may be
+dropped. The observer uses its last confirmed wrapper sample as the elapsed
+origin when it sees the wrapper before `exec`. If it first runs after `exec`,
+it samples the clock after the first compiler image read; that late-observer
+case omits time since the actual launch. Process-image reads and clock reads
+cannot identify the exact `exec` instant between observations, so elapsed can
+over- or undercount actual runtime when sampling is delayed. Later pulses
+accumulate from the selected origin.
+
+Standalone reporting requires Linux, GNU `timeout`, `/usr/bin/printf`,
+`/bin/cat`, Python 3 with working `os.pidfd_open`, readable `/proc/self/fd` and
+`/proc/uptime`, and access to the wrapper's process statistics in procfs. These
+facilities let the observer close inherited jobserver and lease descriptors,
+detect compiler launch and track completion without confusing the compiler with
+a reused process ID. Elapsed time includes system suspend time.
+
+If the observer cannot read the launch timestamp or three consecutive process
+identity samples fail, it disables pulses for this invocation. With
+`RUSTC_HEARTBEAT_VERBOSE=1` it reports
+`launch sampling unavailable, progress pulses disabled` once. The compiler
+continues without a progress estimate.
+
+The compiler starts without waiting for the observer. If reporting is
+unavailable, the compiler still runs with its original input and status. The
+default stays quiet to keep optional diagnostics out of compiler output. Set
+`RUSTC_HEARTBEAT_VERBOSE=1` for a best-effort warning when observer startup
+fails or exceeds two seconds, the wrapper cannot sample its process identity,
+the observer closes its output while the compiler is still running, an interval
+falls back or is clamped, or statistics collection fails. When the wrapper
+selects or bypasses a requested cache, the relay retains that decision for
+verbose diagnostics even if the observer fails to start or the identity sample
+fails. A stalled reader can cause these warnings to be dropped. Without GNU
+`timeout` the wrapper omits even verbose warnings because it cannot bound their
+delivery. The relay checks for compiler exit even after progress begins. A
+timed-out line is dropped once. The relay still accepts later pulses if the
+reader recovers. Other delivery errors stop the relay for this invocation
+without stopping the compiler. The relay allows up to 400 ms for final
+statistics after detecting exit. A missing pulse alone cannot establish
+completion.
+
+To compare standalone progress with an installed Buildlimits checkout, select
+its virtual environment explicitly. This test imports its actual heartbeat
+implementation and compares the shared active example, elapsed progression,
+minimum interval and invalid-setting fallback. It adds no package dependency.
+
+```bash
+BUILDLIMITS_CONTRACT_PYTHON=/path/to/buildlimits/.venv/bin/python \
+  uv run --group dev python -m pytest -q tests/test_notdeadyet_buildlimits_contract.py
+```
