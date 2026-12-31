@@ -92,7 +92,7 @@ VIDAIMOCK_PIN ?= tests/vidai_mock/pin.toml
 # - fizzbee: fetch and verify the pinned checker (the one networked step).
 # - model-check: the mandatory routine suite, part of `ci`.
 # - model-check-extended: the routine suite plus the larger explorations.
-.PHONY: all agent-script-lint clean check-fmt fmt markdownlint nixie lint typecheck syntax-check shell-syntax-check check-home-phase-boundary skill-frontmatter-lint skill-manifest-validate skill-manifest-check spelling test-entrypoints test ci interrogate fizzbee model-check model-check-extended vidaimock vidai-mock-check df12-ansible parity-check cyclopts-floor
+.PHONY: all agent-script-lint clean check-fmt fmt markdownlint nixie lint typecheck syntax-check shell-syntax-check check-home-phase-boundary skill-frontmatter-lint skill-manifest-validate skill-manifest-check spelling test-entrypoints test ci interrogate fizzbee model-check model-check-extended vidaimock vidai-mock-check df12-ansible parity-check cyclopts-floor yamllint actionlint
 
 all: ci
 
@@ -173,7 +173,7 @@ interrogate: ## Enforce complete Python docstring coverage
 	    exit 1; \
 	  fi
 
-lint: interrogate syntax-check shell-syntax-check agent-script-lint check-home-phase-boundary skill-manifest-check
+lint: interrogate syntax-check shell-syntax-check agent-script-lint check-home-phase-boundary skill-manifest-check yamllint actionlint
 
 skill-frontmatter-lint:
 	@set -euo pipefail; for skill_dir in $(SKILL_DIRS); do \
@@ -277,3 +277,14 @@ test:
 
 test-entrypoints:
 	@$(PYTEST) $(ENTRYPOINT_TESTS) -v
+
+ACTIONLINT ?= actionlint
+
+# yamllint reads `.yamllint.yml`, which extends `.yamllint-estate.yml`, and
+# resolves that path against the working directory, so it runs from the root.
+yamllint: ## Lint every tracked YAML file strictly
+	git ls-files --cached -- '*.yml' '*.yaml' >/dev/null
+	git ls-files -z '*.yml' '*.yaml' | xargs -0 -r env $(YAMLLINT) --strict --
+
+actionlint: ## Lint the GitHub Actions workflows, including their shell scripts
+	$(ACTIONLINT)
