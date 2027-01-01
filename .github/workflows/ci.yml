@@ -65,7 +65,7 @@ jobs:
       # `make check-fmt` runs `mdtablefix --check --git`; 0.6.1 is the first
       # release with `--check` and `--git`.
       - name: Install mdtablefix
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@1b303411d7a667fb0e0054bdc97cb19a9ccc15da
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@3e21549e6c0408ab39c692fd46ab25e14cbc5071
         with:
           version: "0.6.1"
 
@@ -101,7 +101,7 @@ jobs:
         run: cargo --version
 
       - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@1b303411d7a667fb0e0054bdc97cb19a9ccc15da
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@3e21549e6c0408ab39c692fd46ab25e14cbc5071
 
       # The same gate sequence as `make ci`, minus the Markdown gate above.
       # The tests build the pinned femtologging checkout, whose
