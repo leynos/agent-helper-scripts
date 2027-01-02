@@ -30,10 +30,12 @@ VK_DOUBLE = """import json, os, sys
 with open(os.environ["CALLS"], "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 """
-# Take the last record, so the choice is visibly the one `shuf` made.
+# Take the last record, so the choice is visibly the one `shuf` made. Like
+# `shuf`, print nothing when there is no record.
 SHUF_DOUBLE = """import sys
 assert sys.argv[1:] == ["-n", "1"], "select exactly one credential name"
-print(sys.stdin.read().splitlines()[-1])
+for name in sys.stdin.read().splitlines()[-1:]:
+    print(name)
 """
 
 
@@ -104,6 +106,7 @@ def test_documented_command_selects_a_configured_name(
         "Check `write_state` in the `vk.reply.diagnostic` on standard error before any retry or fallback",
         "`posted`: a comment exists. Do not post again",
         "`unknown`: inspect the discussion first",
+        "use the helper and also report the broken configuration",
         "do not try the helper or another account",
         "Where `write_state` is not `not_posted`, read the thread back before anything is retried",
     ],

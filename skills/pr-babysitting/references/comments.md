@@ -177,9 +177,11 @@ Discard standard output on any non-zero exit.
 | Any other failure                        | Stop and report; do not post |
 
 The first two rows mean that this host cannot use `vk reply`: vk is missing or
-predates the command, or the host has no reply set-up. A refusal, a rate limit
-or a pool fault, such as a credential that belongs to the lifecycle account, is
-not that: do not try the helper or another account. Where `write_state` is not
+predates the command, or the host has no reply set-up. vk reports a malformed
+`[reply]` table with the same code; nothing has been sent, so use the helper
+and also report the broken configuration. A refusal, a rate limit or a pool
+fault, such as a credential that belongs to the lifecycle account, is not that:
+do not try the helper or another account. Where `write_state` is not
 `not_posted`, read the thread back before anything is retried. For a helper
 reply in a conversation, write the body in the standalone form: the helper adds
 neither a mention nor a link.
