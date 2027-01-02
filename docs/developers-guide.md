@@ -3269,3 +3269,10 @@ Split-specific checks:
   changes.
 - Restore a warm `$HOME` into a fresh system layer, clear APT lists, then run
   the system phase when `apt-update-if-stale` changes.
+
+## Mutation testing
+
+`.github/workflows/mutation-testing.yml` runs mutmut daily over what changed,
+and over everything when started by hand, through the shared `shared-actions`
+workflow. It is informational: a surviving mutant points at a test gap and
+blocks nothing.

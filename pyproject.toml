@@ -27,3 +27,7 @@ markers = [
 
 [tool.uv.sources]
 femtologging = { git = "https://github.com/leynos/femtologging.git", rev = "c77e726e0053bcf6cbbe43334e05cd10704e1b9a" }
+
+[tool.mutmut]
+source_paths = ["skills/"]
+pytest_add_cli_args_test_selection = ["tests/"]
