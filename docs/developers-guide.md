@@ -1369,8 +1369,8 @@ token that authenticates as the lifecycle account is refused, and the helper
 never retries with another token or falls back to the lifecycle account. The
 normative contract is the skill's
 [manual-comment identity contract](../skills/pr-babysitting/SKILL.md#manual-comment-identity-contract).
-The identity boundary is skill policy; the split between the two routes is ADR
-0012.
+The identity boundary is skill policy; ADR 0012 records the split between the
+two routes.
 
 `main` validates the arguments, sets the diagnostic context, and runs four
 stages in order, each a narrow unit with explicit inputs:
