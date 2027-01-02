@@ -160,14 +160,15 @@ Reassess the decision for every new head.
 #### Manual-comment identity contract
 
 All manually posted issue comments and inline review-comment replies must use
-an authorized token selected with `shuf` from the owner-provisioned pool at
-`~/.local/share/github-tokens`. The GNU command is `shuf`, not `shuff`. **Pool
-accounts deliberately authenticate as identities other than the lifecycle
-account.** This is the configured comment route, not an identity mismatch to
-repair. CodeRabbit rate-limits conversations per commenting account: routine
-questions, dispositions, and replies posted from the lifecycle account would
-consume the allowance its reviews need. Do not move those conversations back to
-the lifecycle account.
+an authorized comment account selected with `shuf`: a credential name
+configured for `vk reply`, or a token from the owner-provisioned pool at
+`~/.local/share/github-tokens` for the posting helper. The GNU command is
+`shuf`, not `shuff`. **Pool accounts deliberately authenticate as identities
+other than the lifecycle account.** This is the configured comment route, not
+an identity mismatch to repair. CodeRabbit rate-limits conversations per
+commenting account: routine questions, dispositions, and replies posted from
+the lifecycle account would consume the allowance its reviews need. Do not move
+those conversations back to the lifecycle account.
 
 For comments within the assignment, this contract supplies route authorization.
 Do not require a pool account to match the repository owner, PR author, Git
@@ -180,16 +181,24 @@ or global instructions require GitHub operations to use the lifecycle account
 unless a command specifies another user, this contract is that specification
 for manual comments.
 
-Post with the shipped helper, `scripts/post-manual-comment.sh` in this skill's
-directory. It selects one token per posting operation, scopes `GH_TOKEN` and
-`GITHUB_TOKEN` to that operation and its identity check, verifies the selected
-token's identity rather than the ambient CLI session, and refuses a token that
-authenticates as the lifecycle account. Read back the posted comment and its
-author. A pool token that authenticates as the lifecycle account indicates a
-pool configuration problem: stop before posting and report it. Never print
-tokens, change global CLI authentication, or substitute the normal `gh` account
-or a connector identity for manual comments. `/usr/bin/gh` selects an
-executable, not an account.
+Reply to an existing conversation comment or review thread with
+[`vk reply`](references/comments.md#replies-with-vk-reply), choosing its
+`--posting-credential` with `shuf`. Do not start a conversation reply with
+`@coderabbitai`, because vk adds the mention; do start an inline thread reply
+with it. Check `write_state` before any retry. Post new top-level comments with
+the shipped helper, `scripts/post-manual-comment.sh` in this skill's directory.
+Use it for a reply only when the installed vk has no `vk reply`, or the host
+has no usable reply configuration (exit 2, `invalid_configuration`, nothing
+posted); also report a configuration that is malformed. Every other failure,
+including exit 3 and exit 6, stops. The helper selects one token per posting
+operation, scopes `GH_TOKEN` and `GITHUB_TOKEN` to that operation and its
+identity check, verifies the selected token's identity rather than the ambient
+CLI session, and refuses a token that authenticates as the lifecycle account.
+Read back the posted comment and its author. A pool token that authenticates as
+the lifecycle account indicates a pool configuration problem: stop before
+posting and report it. Never print tokens, change global CLI authentication, or
+substitute the normal `gh` account or a connector identity for manual comments.
+`/usr/bin/gh` selects an executable, not an account.
 
 Keep authorization operation-specific: Git publication, PR readiness, and
 merges use the normal authorized lifecycle identity without the comment-token
@@ -712,9 +721,9 @@ to reply.
 
 ## 7. Reply, then verify the response and resolution
 
-Reply in the existing inline thread, mentioning `@coderabbitai` even for
-findings from Sourcery or Codex. Identify the published repair commit, changed
-paths, validation evidence, and original finding. Ask whether it is now
+Reply in the existing inline thread with `vk reply`, mentioning `@coderabbitai`
+even for findings from Sourcery or Codex. Identify the published repair commit,
+changed paths, validation evidence, and original finding. Ask whether it is now
 resolved; for an invalid finding, explain the evidence and ask CodeRabbit to
 confirm or identify the remaining defect. Use the focused templates in
 `references/comments.md`.

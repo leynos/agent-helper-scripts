@@ -9,16 +9,30 @@ response establishes that it did.
 
 Follow the
 [manual-comment identity contract](../SKILL.md#manual-comment-identity-contract).
-Every manually posted comment or inline reply uses an authorized token
-selected with `shuf` from the owner-provisioned `~/.local/share/github-tokens`
-pool, through the [posting helper](#posting-helper). Pool accounts deliberately
-authenticate as identities other than the lifecycle account, because CodeRabbit
-rate-limits conversations per commenting account and the lifecycle account's
-allowance is kept for its reviews. That difference is expected and requires no
-additional permission for comments already within the assignment. Do not search
-the pool for the lifecycle account's token, compare its principal with the PR
-author, or substitute the normal CLI account. The configured pool is the
-authorized comment route, not an unrelated identity.
+Every manually posted comment or inline reply uses an authorized comment
+account selected with `shuf`, by one of two routes:
+
+| What is being posted                          | Route                                |
+| --------------------------------------------- | ------------------------------------ |
+| Reply to one existing PR conversation comment | [`vk reply`](#replies-with-vk-reply) |
+| Reply in an existing inline review thread     | [`vk reply`](#replies-with-vk-reply) |
+| Any new top-level comment (listed below)      | [posting helper](#posting-helper)    |
+
+A new top-level comment is a review-banner or multi-source response, an
+assessment question or follow-up, or the approval request.
+
+`vk reply` answers a comment that already exists; it cannot open a new
+top-level comment, which
+[leynos/vk#583](https://github.com/leynos/vk/issues/583) tracks. The helper
+selects its token from the owner-provisioned `~/.local/share/github-tokens`
+pool. Pool accounts deliberately authenticate as identities other than the
+lifecycle account, because CodeRabbit rate-limits conversations per commenting
+account and the lifecycle account's allowance is kept for its reviews. That
+difference is expected and requires no additional permission for comments
+already within the assignment. Do not search the pool for the lifecycle
+account's token, compare its principal with the PR author, or substitute the
+normal CLI account. The configured pool is the authorized comment route, not an
+unrelated identity.
 
 This route covers CI investigation, assessment questions and follow-ups,
 rebuttals, confirmations, pre-merge reconciliation, and the final approval
@@ -55,11 +69,12 @@ substantive reply with [awaiting CodeRabbit](awaiting-coderabbit.md). The user
 should not have to copy the bot's answer back into the agent conversation.
 Posting, receiving a reply, and satisfying an assessment are separate states.
 
-Use the inline reply endpoint for an inline finding. Its reply target is the
+Reply to an inline finding in its thread. The helper's reply target is the
 thread's root review-comment ID, not a review ID, GraphQL thread ID, or another
-reply's ID. For a review banner or top-level finding, create a new issue
-comment and link back to the original. Always mention `@coderabbitai`; retain
-the original reviewer's identity in the explanation.
+reply's ID; `vk reply` takes any comment in the thread and replies to its root.
+For a review banner, create a new issue comment and link back to the original.
+Every response must reach `@coderabbitai`; retain the original reviewer's
+identity in the explanation.
 
 A request to confirm a specific fix or disposition is not a request for a new
 review. Do not add `review`, `full review`, `resume`, or a natural-language
@@ -77,9 +92,114 @@ to the lifecycle account, try successive tokens, or enqueue the comment. Retain
 the draft and report the specific blocker when the authorized operation cannot
 proceed.
 
+## Replies with `vk reply`
+
+Use `vk reply` for a reply to one existing PR conversation comment or review
+thread comment. It verifies the posting account, refuses the lifecycle account,
+posts once, and reads the reply back. It reads its accounts from the `[reply]`
+table of the host's vk configuration, which this skill does not provision.
+
+Where that table lists `github_token_files`, each file name is a credential
+name. Pick one with `shuf` and pass it as `--posting-credential`. With a single
+`github_token_file` there is no name to pass. The lookup is not fatal, and its
+Python error is discarded on purpose: `vk reply` checks the same file and
+writes the one diagnostic on standard error. The following reads only the
+names, never a token. The name is joined with `=`, so that one beginning with a
+dash is not read as an option; a name holding a newline or NUL cannot pass
+through the shell whole and is skipped. Set `target` and `body_file` first, and
+`repo` to `OWNER/REPO`:
+
+```bash
+config="${XDG_CONFIG_HOME:-$HOME/.config}/vk/config.toml"
+posting=()
+if [[ -r "$config" ]]; then
+  # A file this cannot read gives no name, so `vk reply` runs and reports it.
+  name=$(python3 -c 'import pathlib, sys, tomllib
+reply = tomllib.loads(pathlib.Path(sys.argv[1]).read_text()).get("reply", {})
+files = reply.get("github_token_files", [])
+if isinstance(files, list) and all(isinstance(path, str) for path in files):
+    for path in files:
+        name = pathlib.PurePosixPath(path).name
+        if "\n" not in name and "\0" not in name:
+            print(name)' "$config" 2>/dev/null |
+    shuf -n 1) || name=""
+  if [[ -n "$name" ]]; then
+    posting=(--posting-credential="$name")
+  fi
+fi
+vk reply "$target" --repo "$repo" --body-file "$body_file" --json "${posting[@]}"
+```
+
+`target` is the comment's URL, or `NUMBER#issuecomment-ID` or
+`NUMBER#discussion_rID`. Add `--dry-run` to read the composed message first.
+The result's `reply.url`, `reply.comment_id` and `reply.created_at` are the
+values to record before [awaiting the response](awaiting-coderabbit.md).
+
+Write the body according to the surface:
+
+- **Conversation comment:** do **not** start the body with `@coderabbitai`. vk
+  opens the reply with the answered comment's author and URL, and does not
+  remove a repeated mention. When that author is not CodeRabbit, mention
+  `@coderabbitai` in a sentence of the body.
+- **Inline thread:** **do** start the body with `@coderabbitai`. vk adds
+  nothing before it, so leave `--mention` off.
+
+Omit the templates' `In response to:` line: vk links the answered comment. A
+response to several sources is a new top-level comment.
+
+### Exit codes and retries
+
+Check `write_state` in the `vk.reply.diagnostic` on standard error before any
+retry or fallback:
+
+- `not_posted`: nothing was sent. Correct the reported error before trying
+  again, and respect `retry_after_seconds`.
+- `posted`: a comment exists. Do not post again. Inspect `reply_url`, or search
+  the raw comment bodies for the `tracking_id`.
+- `unknown`: inspect the discussion first, allowing time for the write to land.
+  To repeat the attempt, reuse the target, body and options with
+  `--tracking-id` and the reported ID. That command posts when it finds no
+  match, so it can duplicate a delayed write.
+
+| Exit | Meaning                                               |
+| ---- | ----------------------------------------------------- |
+| 0    | Success                                               |
+| 1    | Rejected, or another failure                          |
+| 2    | Usage, including the reply configuration and selector |
+| 3    | Authentication or permission                          |
+| 4    | Target unavailable or not the requested pull request  |
+| 5    | Outcome unverified                                    |
+| 6    | Rate limit: wait; never change accounts               |
+| 7    | Upstream failure                                      |
+| 8    | Timeout                                               |
+| 130  | Interrupted                                           |
+
+Discard standard output on any non-zero exit.
+
+### When to use the helper instead
+
+| `vk reply` outcome                                          | Action                       |
+| ----------------------------------------------------------- | ---------------------------- |
+| `vk reply --help` fails: no such command                    | Post through the helper      |
+| Exit 2, `invalid_configuration`, `write_state` `not_posted` | Post through the helper      |
+| Exit 3: authentication or permission                        | Stop and report; do not post |
+| Exit 6: rate limit                                          | Stop and report; do not post |
+| Any other failure                                           | Stop and report; do not post |
+
+The first two rows mean that this host cannot use `vk reply`: vk is missing or
+predates the command, or the host has no reply set-up. vk reports a malformed
+`[reply]` table with the same code; nothing has been sent, so use the helper
+and also report the broken configuration. A refusal, a rate limit or a pool
+fault, such as a credential that belongs to the lifecycle account, is not that:
+do not try the helper or another account. Where `write_state` is not
+`not_posted`, read the thread back before anything is retried. For a helper
+reply in a conversation, write the body in the standalone form: the helper adds
+neither a mention nor a link.
+
 ## Posting helper
 
-Post every manual comment with the shipped helper,
+Post every new top-level comment, and every
+[fallback reply](#when-to-use-the-helper-instead), with the shipped helper,
 `scripts/post-manual-comment.sh` in the `pr-babysitting` skill directory.
 Invoke it by path; do not transcribe, abbreviate, or reimplement it. It is a
 tool for a controlled agent runtime, not an autonomous babysitting daemon. It
@@ -140,11 +260,11 @@ Examples, after preparing and inspecting the body file, with `SKILL_DIR` set to
 the installed `pr-babysitting` directory:
 
 ```bash
-# New top-level response to a banner or pre-merge check.
+# New top-level response to a banner or several sources.
 "$SKILL_DIR/scripts/post-manual-comment.sh" OWNER/REPO 123 \
   /tmp/pr-123-response.md
 
-# Reply to an inline finding, using the thread's root comment ID.
+# Fallback reply to an inline finding, using the thread's root comment ID.
 "$SKILL_DIR/scripts/post-manual-comment.sh" OWNER/REPO 123 \
   /tmp/pr-123-response.md 456789
 ```
