@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
+from hypothesis import given, settings, strategies as st
 import pytest
 
 from skill_contract_support import normalize, raw_section
@@ -36,12 +38,12 @@ if os.environ.get("VK_DIAGNOSTIC"):
     raise SystemExit(2)
 """
 # Take the record named by `PICK`, so the test controls what `shuf` chose. Like
-# `shuf`, print nothing when there is no record.
+# `shuf`, split records on newlines only and print nothing when there are none.
 SHUF_DOUBLE = """import os, sys
 assert sys.argv[1:] == ["-n", "1"], "select exactly one credential name"
-records = sys.stdin.read().splitlines()
+records = sys.stdin.buffer.read().split(b"\\n")[:-1]
 if records:
-    print(records[int(os.environ["PICK"])])
+    sys.stdout.buffer.write(records[int(os.environ["PICK"]) % len(records)] + b"\\n")
 """
 
 
@@ -127,7 +129,26 @@ def test_documented_command_passes_the_name_shuf_chose(
     """Whichever file name `shuf` returns is the one vk receives."""
     result, calls = run_fence(tmp_path, POOL, pick=pick)
     assert result.returncode == 0, result.stderr
-    assert calls == [BASE_ARGS + ["--posting-credential", name]], "pass the chosen name, once"
+    assert calls == [BASE_ARGS + [f"--posting-credential={name}"]], "pass the chosen name, once"
+
+
+@pytest.mark.parametrize(
+    ("files", "selector"),
+    [
+        ('["~/a/-x"]', ["--posting-credential=-x"]),
+        ('["~/a/two\\nlines"]', []),
+        ('["~/a/nul\\u0000byte"]', []),
+    ],
+    ids=["leading-dash", "newline-in-name", "nul-in-name"],
+)
+def test_awkward_credential_names_cannot_become_another_argument(
+    tmp_path: Path, files: str, selector: list[str],
+) -> None:
+    """A dash stays a value, and a name the shell would alter is never offered."""
+    result, calls = run_fence(tmp_path, f"[reply]\ngithub_token_files = {files}\n")
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == "", "the lookup adds nothing to standard error"
+    assert calls == [BASE_ARGS + selector], "pass a whole configured name or none"
 
 
 @pytest.mark.parametrize(
@@ -172,6 +193,98 @@ def test_malformed_configuration_is_reported_by_vk_alone(
     assert calls == [BASE_ARGS], "vk must run so that it can report the fault"
     assert result.returncode == 2, "vk's exit status reaches the caller"
     assert result.stderr == diagnostic + "\n", "standard error holds vk's diagnostic only"
+
+
+def toml_string(value: str) -> str:
+    """Write a TOML basic string.
+
+    Parameters
+    ----------
+    value : str
+        Text without surrogate code points.
+
+    Returns
+    -------
+    str
+        The quoted and escaped TOML form of the text.
+    """
+    # JSON's escapes are TOML's too, except that JSON leaves DEL bare.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+BASENAMES = st.one_of(
+    st.sampled_from(["plain", "with space", "-x", "--json", 'q"uote', "it's", "naïve", "$(x)", "*"]),
+    st.text(
+        st.characters(exclude_categories=["Cs"], exclude_characters="/"),
+        min_size=1, max_size=12,
+    ).filter(lambda name: name not in {".", ".."}),
+)
+# Each entry is (TOML text, basename), with None for a value that is no string.
+PATH_ENTRIES = BASENAMES.map(lambda name: (toml_string(f"~/tokens/{name}"), name))
+OTHER_ENTRIES = st.sampled_from(["7", "true", "[]", "{}"]).map(lambda text: (text, None))
+
+
+def pool_config(entries: list[tuple[str, str | None]]) -> tuple[str, frozenset[str]]:
+    """Build a `github_token_files` array and the names that may be selected.
+
+    Parameters
+    ----------
+    entries : list[tuple[str, str or None]]
+        TOML text of each array member, with its basename when it is a string.
+
+    Returns
+    -------
+    tuple[str, frozenset[str]]
+        The configuration text, and the basenames vk could be given. The set is
+        empty when any member is not a string. A name holding a newline or NUL
+        cannot pass through the shell whole, so it is never selectable.
+    """
+    text = f"[reply]\ngithub_token_files = [{', '.join(text for text, _ in entries)}]\n"
+    names = [name for _, name in entries]
+    if None in names:
+        return text, frozenset()
+    return text, frozenset(n for n in names if n and "\n" not in n and "\0" not in n)
+
+
+CONFIGS = st.one_of(
+    st.lists(PATH_ENTRIES, max_size=4).map(pool_config),
+    st.lists(st.one_of(PATH_ENTRIES, OTHER_ENTRIES), min_size=1, max_size=4).map(pool_config),
+    st.one_of(st.integers().map(str), BASENAMES.map(toml_string)).flatmap(
+        lambda value: st.sampled_from([
+            (f"reply = {value}\n", frozenset()),
+            (f"[reply]\ngithub_token_files = {value}\n", frozenset()),
+        ])
+    ),
+    st.lists(PATH_ENTRIES, max_size=3).map(
+        lambda entries: (pool_config(entries)[0].removesuffix("]\n") + ",\n", frozenset())
+    ),
+    st.text(st.characters(exclude_categories=["Cs"]), max_size=60)
+    .filter(lambda text: "github_token_files" not in text)
+    .map(lambda text: (text, frozenset())),
+)
+
+
+# Each example starts a shell and three Python doubles; 60 take about 4 s, so the
+# count is bounded and Hypothesis's per-example deadline is off.
+@settings(max_examples=60, deadline=None)
+@given(config=CONFIGS, pick=st.integers(min_value=0, max_value=3), refuses=st.booleans())
+def test_any_configuration_reaches_vk_once_with_a_configured_name_or_none(
+    config: tuple[str, frozenset[str]], pick: int, refuses: bool,
+) -> None:
+    """Whatever the file holds, vk runs once and alone answers the caller."""
+    text, names = config
+    diagnostic = '{"code": "fixture"}' if refuses else ""
+    with tempfile.TemporaryDirectory() as root:
+        result, calls = run_fence(Path(root), text, pick=pick, diagnostic=diagnostic)
+    assert len(calls) == 1, f"vk must run exactly once: {result.stderr}"
+    assert result.returncode == (2 if refuses else 0), "vk's exit status reaches the caller"
+    assert result.stderr == (f"{diagnostic}\n" if refuses else ""), (
+        "only vk writes to standard error"
+    )
+    assert calls[0][: len(BASE_ARGS)] == BASE_ARGS, "the reply arguments never change"
+    selector = calls[0][len(BASE_ARGS):]
+    allowed = [[f"--posting-credential={name}"] for name in sorted(names)] or [[]]
+    assert selector in allowed, "the selector is a configured basename, or absent"
 
 
 @pytest.mark.parametrize(

@@ -205,6 +205,16 @@ as a script. Refresh the skills with `install-skills` to pick up the changes.
   account authenticates solely through an environment token. Callers that
   parsed its diagnostics should expect the new `lifecycle_identity` stage and
   `run_id` field.
+- **Replies to existing comments.** Replies to existing PR conversation comments
+  and review threads now use `vk reply`. New top-level comments still use
+  `post-manual-comment.sh`. Hosts need a `[reply]` table with
+  `github_token_files` in the vk configuration. A reply falls back to the
+  helper when `vk` has no `reply` command. It also falls back when `vk reply`
+  exits 2 with `invalid_configuration` and `write_state` `not_posted`. Every
+  other failure stops the post. Conversation replies no longer start with
+  `@coderabbitai`, because vk adds the mention. See the
+  [users' guide](users-guide.md#pr-babysitting) and
+  [Replies with `vk reply`](../skills/pr-babysitting/references/comments.md#replies-with-vk-reply).
 - **Lifecycle identity.** `gh pr ready` and merges now run with `GH_TOKEN` and
   `GITHUB_TOKEN` removed, after confirming that the stored login is not a pool
   account. A host whose only lifecycle credential is an environment token must

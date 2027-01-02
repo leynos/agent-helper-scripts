@@ -104,8 +104,10 @@ name. Pick one with `shuf` and pass it as `--posting-credential`. With a single
 `github_token_file` there is no name to pass. The lookup is not fatal, and its
 Python error is discarded on purpose: `vk reply` checks the same file and
 writes the one diagnostic on standard error. The following reads only the
-names, never a token; set `target` and `body_file` first, and `repo` to
-`OWNER/REPO`:
+names, never a token. The name is joined with `=`, so that one beginning with a
+dash is not read as an option; a name holding a newline or NUL cannot pass
+through the shell whole and is skipped. Set `target` and `body_file` first, and
+`repo` to `OWNER/REPO`:
 
 ```bash
 config="${XDG_CONFIG_HOME:-$HOME/.config}/vk/config.toml"
@@ -117,10 +119,12 @@ reply = tomllib.loads(pathlib.Path(sys.argv[1]).read_text()).get("reply", {})
 files = reply.get("github_token_files", [])
 if isinstance(files, list) and all(isinstance(path, str) for path in files):
     for path in files:
-        print(pathlib.PurePosixPath(path).name)' "$config" 2>/dev/null |
+        name = pathlib.PurePosixPath(path).name
+        if "\n" not in name and "\0" not in name:
+            print(name)' "$config" 2>/dev/null |
     shuf -n 1) || name=""
   if [[ -n "$name" ]]; then
-    posting=(--posting-credential "$name")
+    posting=(--posting-credential="$name")
   fi
 fi
 vk reply "$target" --repo "$repo" --body-file "$body_file" --json "${posting[@]}"
