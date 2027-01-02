@@ -188,17 +188,17 @@ Reply to an existing conversation comment or review thread with
 with it. Check `write_state` before any retry. Post new top-level comments with
 the shipped helper, `scripts/post-manual-comment.sh` in this skill's directory.
 Use it for a reply only when the installed vk has no `vk reply`, or the host
-has no reply configuration (exit 2, `invalid_configuration`, nothing posted).
-Every other failure, including exit 3 and exit 6, stops. The helper selects one
-token per posting operation, scopes `GH_TOKEN` and `GITHUB_TOKEN` to that
-operation and its identity check, verifies the selected token's identity rather
-than the ambient CLI session, and refuses a token that authenticates as the
-lifecycle account. Read back the posted comment and its author. A pool token
-that authenticates as the lifecycle account indicates a pool configuration
-problem: stop before posting and report it. Never print tokens, change global
-CLI authentication, or substitute the normal `gh` account or a connector
-identity for manual comments. `/usr/bin/gh` selects an executable, not an
-account.
+has no usable reply configuration (exit 2, `invalid_configuration`, nothing
+posted); also report a configuration that is malformed. Every other failure,
+including exit 3 and exit 6, stops. The helper selects one token per posting
+operation, scopes `GH_TOKEN` and `GITHUB_TOKEN` to that operation and its
+identity check, verifies the selected token's identity rather than the ambient
+CLI session, and refuses a token that authenticates as the lifecycle account.
+Read back the posted comment and its author. A pool token that authenticates as
+the lifecycle account indicates a pool configuration problem: stop before
+posting and report it. Never print tokens, change global CLI authentication, or
+substitute the normal `gh` account or a connector identity for manual comments.
+`/usr/bin/gh` selects an executable, not an account.
 
 Keep authorization operation-specific: Git publication, PR readiness, and
 merges use the normal authorized lifecycle identity without the comment-token

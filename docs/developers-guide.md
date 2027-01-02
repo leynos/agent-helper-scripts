@@ -1338,21 +1338,39 @@ comment:
 post-manual-comment.sh OWNER/REPO PR_NUMBER BODY_FILE [ROOT_COMMENT_ID]
 ```
 
-It needs Bash, `awk`, GNU `shuf`, GNU `date`, `od`, `jq`, and `gh`. The pool is
-the regular file `~/.local/share/github-tokens`, with one raw token per
-nonblank line and full-line `#` comments ignored; the helper never sources it.
-A successful run prints only the comment URL on standard output.
+It needs Bash, `awk`, GNU `shuf`, GNU `date`, `od`, `jq`, and `gh`.
+
+The reply route needs a `vk` that has the `reply` subcommand with
+`--posting-credential` and `--json`, and a `[reply]` table in the host's vk
+configuration that lists `github_token_files` or names one `github_token_file`.
+The documented command also needs Python 3.11 or later, for `tomllib`, and
+`shuf` to choose among several credentials.
+
+[ADR 0012](adrs/adr-0012-replies-by-vk-new-comments-by-helper.md) records the
+two posting routes:
+
+| Route      | Posts                                | Credentials read by                     |
+| ---------- | ------------------------------------ | --------------------------------------- |
+| `vk reply` | replies to existing comments         | vk, from the files named in `[reply]`   |
+| helper     | new top-level comments, and fallback | the helper, from the comment-token pool |
+
+The pool is the regular file `~/.local/share/github-tokens`, with one raw token
+per nonblank line and full-line `#` comments ignored; the helper never sources
+it. A successful run prints only the comment URL on standard output.
 
 The helper enforces an identity boundary between two kinds of account. The
 lifecycle account, read from the stored `gh` login with `GH_TOKEN` and
 `GITHUB_TOKEN` removed (or from `PR_BABYSITTING_LIFECYCLE_LOGIN` only when that
 lookup is unavailable), publishes branches, marks PRs ready, and merges. Pool
-accounts post comments. A selected pool token that authenticates as the
-lifecycle account is refused, and the helper never retries with another token
-or falls back to the lifecycle account. The normative contract is the skill's
-[manual-comment identity contract](../skills/pr-babysitting/SKILL.md#manual-comment-identity-contract);
-the boundary is skill policy rather than a repository architecture decision,
-so it has no ADR.
+accounts post comments. `vk reply` applies the same boundary to its own
+credentials: it refuses the lifecycle account, never changes credential within
+an invocation, and reads the stored reply back. For the helper, a selected pool
+token that authenticates as the lifecycle account is refused, and the helper
+never retries with another token or falls back to the lifecycle account. The
+normative contract is the skill's
+[manual-comment identity contract](../skills/pr-babysitting/SKILL.md#manual-comment-identity-contract).
+The identity boundary is skill policy; the split between the two routes is ADR
+0012.
 
 `main` validates the arguments, sets the diagnostic context, and runs four
 stages in order, each a narrow unit with explicit inputs:
@@ -1385,6 +1403,9 @@ dependencies by replacing `gh` (on `PATH` or as a function), the clock
   for each outcome with a fixed clock and run ID.
 - `tests/test_pr_babysitting_comment_identity_properties.py` property-tests
   routing, retry, body-preservation, and redaction invariants with Hypothesis.
+- `tests/test_pr_babysitting_vk_reply.py` runs the documented `vk reply` command
+  against offline `vk` and `shuf` doubles, and guards the routing, fallback and
+  exit-code text.
 
 ## Subagent manifest
 

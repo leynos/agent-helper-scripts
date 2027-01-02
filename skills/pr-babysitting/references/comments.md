@@ -12,13 +12,14 @@ Follow the
 Every manually posted comment or inline reply uses an authorized comment
 account selected with `shuf`, by one of two routes:
 
-| What is being posted                                | Route                                |
-| --------------------------------------------------- | ------------------------------------ |
-| Reply to one existing PR conversation comment       | [`vk reply`](#replies-with-vk-reply) |
-| Reply in an existing inline review thread           | [`vk reply`](#replies-with-vk-reply) |
-| New top-level comment, including a review-banner or | [posting helper](#posting-helper)    |
-| multi-source response, an assessment question or    |                                      |
-| follow-up, and the approval request                 |                                      |
+| What is being posted                          | Route                                |
+| --------------------------------------------- | ------------------------------------ |
+| Reply to one existing PR conversation comment | [`vk reply`](#replies-with-vk-reply) |
+| Reply in an existing inline review thread     | [`vk reply`](#replies-with-vk-reply) |
+| Any new top-level comment (listed below)      | [posting helper](#posting-helper)    |
+
+A new top-level comment is a review-banner or multi-source response, an
+assessment question or follow-up, or the approval request.
 
 `vk reply` answers a comment that already exists; it cannot open a new
 top-level comment, which
@@ -100,7 +101,9 @@ table of the host's vk configuration, which this skill does not provision.
 
 Where that table lists `github_token_files`, each file name is a credential
 name. Pick one with `shuf` and pass it as `--posting-credential`. With a single
-`github_token_file` there is no name to pass. The following reads only the
+`github_token_file` there is no name to pass. The lookup is not fatal, and its
+Python error is discarded on purpose: `vk reply` checks the same file and
+writes the one diagnostic on standard error. The following reads only the
 names, never a token; set `target` and `body_file` first, and `repo` to
 `OWNER/REPO`:
 
@@ -108,10 +111,14 @@ names, never a token; set `target` and `body_file` first, and `repo` to
 config="${XDG_CONFIG_HOME:-$HOME/.config}/vk/config.toml"
 posting=()
 if [[ -r "$config" ]]; then
+  # A file this cannot read gives no name, so `vk reply` runs and reports it.
   name=$(python3 -c 'import pathlib, sys, tomllib
 reply = tomllib.loads(pathlib.Path(sys.argv[1]).read_text()).get("reply", {})
-for path in reply.get("github_token_files", []):
-    print(pathlib.PurePosixPath(path).name)' "$config" | shuf -n 1)
+files = reply.get("github_token_files", [])
+if isinstance(files, list) and all(isinstance(path, str) for path in files):
+    for path in files:
+        print(pathlib.PurePosixPath(path).name)' "$config" 2>/dev/null |
+    shuf -n 1) || name=""
   if [[ -n "$name" ]]; then
     posting=(--posting-credential "$name")
   fi
@@ -167,14 +174,13 @@ Discard standard output on any non-zero exit.
 
 ### When to use the helper instead
 
-| `vk reply` outcome                       | Action                       |
-| ---------------------------------------- | ---------------------------- |
-| `vk reply --help` fails: no such command | Post through the helper      |
-| Exit 2, `invalid_configuration`, and     | Post through the helper      |
-| `write_state` `not_posted`               |                              |
-| Exit 3: authentication or permission     | Stop and report; do not post |
-| Exit 6: rate limit                       | Stop and report; do not post |
-| Any other failure                        | Stop and report; do not post |
+| `vk reply` outcome                                          | Action                       |
+| ----------------------------------------------------------- | ---------------------------- |
+| `vk reply --help` fails: no such command                    | Post through the helper      |
+| Exit 2, `invalid_configuration`, `write_state` `not_posted` | Post through the helper      |
+| Exit 3: authentication or permission                        | Stop and report; do not post |
+| Exit 6: rate limit                                          | Stop and report; do not post |
+| Any other failure                                           | Stop and report; do not post |
 
 The first two rows mean that this host cannot use `vk reply`: vk is missing or
 predates the command, or the host has no reply set-up. vk reports a malformed

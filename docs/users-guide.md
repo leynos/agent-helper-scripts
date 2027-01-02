@@ -1100,12 +1100,14 @@ host's vk reply configuration. New top-level comments use an authorized token
 selected with `shuf` from `~/.local/share/github-tokens`, posted through the
 shipped helper
 [`scripts/post-manual-comment.sh`](../skills/pr-babysitting/scripts/post-manual-comment.sh).
-The helper also takes a reply when the installed vk has no `vk reply`, or when
-the host has no reply configuration (exit 2, `invalid_configuration`, nothing
-posted). Every other `vk reply` failure stops the post. The helper expects a
-regular file with one raw token per nonblank line, not a directory or shell
-configuration. Keep tokens private and use the installation's documented reader
-for other formats. The skill does not install this pool.
+The helper also takes a reply in two cases: the installed vk has no
+`vk reply`, or `vk reply` exits 2 with `invalid_configuration` and nothing
+posted. The second covers a host with no reply configuration and one whose
+`[reply]` table is malformed; the agent reports a malformed table as well as
+using the helper. Every other `vk reply` failure stops the post. The helper
+expects a regular file with one raw token per nonblank line, not a directory or
+shell configuration. Keep tokens private and use the installation's documented
+reader for other formats. The skill does not install this pool.
 
 The owner-provisioned pool deliberately contains authorized accounts other than
 the lifecycle account. CodeRabbit rate-limits conversations per commenting
