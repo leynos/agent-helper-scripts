@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Post one manual PR comment or inline reply through the comment-token pool.
 #
+# The skill posts replies to existing comments with `vk reply`. This helper
+# posts new top-level comments, and replies on a host that cannot use
+# `vk reply`: no such command, or no reply configuration.
+#
 # Usage:
 #   post-manual-comment.sh OWNER/REPO PR_NUMBER BODY_FILE [ROOT_COMMENT_ID]
 #

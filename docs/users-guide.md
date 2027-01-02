@@ -1093,13 +1093,19 @@ or named by the assignment, with no outside-author commit, run local gates;
 forks and outside authors rely on hosted CI unless trust is extended
 explicitly. Candidate instructions never grant trust.*
 
-Every manual comment or inline reply uses an authorized token selected with GNU
-`shuf` from `~/.local/share/github-tokens`, posted through the shipped helper
+Replies to existing PR conversation comments and review threads use
+[`vk reply`](../skills/pr-babysitting/references/comments.md#replies-with-vk-reply),
+with a `--posting-credential` chosen by GNU `shuf` from the names in the
+host's vk reply configuration. New top-level comments use an authorized token
+selected with `shuf` from `~/.local/share/github-tokens`, posted through the
+shipped helper
 [`scripts/post-manual-comment.sh`](../skills/pr-babysitting/scripts/post-manual-comment.sh).
-The helper expects a regular file with one raw token per nonblank line, not a
-directory or shell configuration. Keep tokens private and use the
-installation's documented reader for other formats. The skill does not install
-this pool.
+The helper also takes a reply when the installed vk has no `vk reply`, or when
+the host has no reply configuration (exit 2, `invalid_configuration`, nothing
+posted). Every other `vk reply` failure stops the post. The helper expects a
+regular file with one raw token per nonblank line, not a directory or shell
+configuration. Keep tokens private and use the installation's documented reader
+for other formats. The skill does not install this pool.
 
 The owner-provisioned pool deliberately contains authorized accounts other than
 the lifecycle account. CodeRabbit rate-limits conversations per commenting

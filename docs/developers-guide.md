@@ -1328,7 +1328,11 @@ the residual risk that decision accepts.
 ### PR babysitting comment helper
 
 [`skills/pr-babysitting/scripts/post-manual-comment.sh`](../skills/pr-babysitting/scripts/post-manual-comment.sh)
-posts one manual PR comment or inline reply through the comment-token pool:
+posts one manual PR comment or inline reply through the comment-token pool.
+The skill uses it for new top-level comments and as the fallback for
+[`vk reply`](../skills/pr-babysitting/references/comments.md#replies-with-vk-reply),
+until [leynos/vk#583](https://github.com/leynos/vk/issues/583) lets vk open a
+comment:
 
 ```bash
 post-manual-comment.sh OWNER/REPO PR_NUMBER BODY_FILE [ROOT_COMMENT_ID]
