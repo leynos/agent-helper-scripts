@@ -46,14 +46,14 @@ _LEADING_CODE_SPAN_PATTERN = re.compile(r"^`(?P<inner>[^`\n]+)`(?P<rest>.*)$")
 _MARKDOWN_CLOSING_HASHES = re.compile(r"(?:^|\s+)#+\s*$")
 
 #: Leading Markdown emphasis and code markers on a heading or title.
-_MARKDOWN_LEADING_EMPHASIS = re.compile(r"^(?:\*\*|__|\*|_|`)+")
+_MARKDOWN_LEADING_EMPHASIS = re.compile(r"^[*_`]+")
 
 #: Leading Markdown emphasis markers only, used to expose a code-formatted
 #: ADR prefix without consuming the backtick that opens its code span.
-_MARKDOWN_LEADING_EMPHASIS_ONLY = re.compile(r"^(?:\*\*|__|\*|_)+")
+_MARKDOWN_LEADING_EMPHASIS_ONLY = re.compile(r"^[*_]+")
 
 #: Trailing Markdown emphasis and code markers on a heading or title.
-_MARKDOWN_TRAILING_EMPHASIS = re.compile(r"(?:\*\*|__|\*|_|`)+$")
+_MARKDOWN_TRAILING_EMPHASIS = re.compile(r"(?<![*_`])[*_`]+$")
 
 #: Matched emphasis spans inside a title. Underscore markers must sit on word
 #: boundaries, because CommonMark does not emphasize inside a word.

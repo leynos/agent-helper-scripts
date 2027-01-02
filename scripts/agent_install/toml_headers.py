@@ -18,7 +18,7 @@ import re
 import tomllib
 
 _TOKEN = re.compile(
-    r'"""(?:\\[\s\S]|(?!""")[\s\S])*"""(?:"{0,2})'  # multi-line basic
+    r'"""(?:\\[\s\S]|(?!""")[^\\])*"""(?:"{0,2})'  # multi-line basic
     r"|'''[\s\S]*?'''(?:'{0,2})"  # multi-line literal
     r'|"(?:\\.|[^"\\\n])*"'  # basic
     r"|'[^'\n]*'"  # literal

@@ -18,7 +18,7 @@ import pytest
 
 from test_agent_install import agent, run
 
-from agent_install import codex_config, install, manifest
+from agent_install import codex_config, install, manifest, toml_headers
 
 WYVERN_SCRIBE = {
     name: {"description": "d", "config_file": f"agents/{name}.toml"}
@@ -348,3 +348,21 @@ def test_a_config_failure_has_its_own_error(tmp_path: Path, content: bytes) -> N
         run({"agent_tools_subagents": [agent()]}, tmp_path)
 
     assert not (tmp_path / ".claude").exists(), "nothing may be installed"
+
+
+@pytest.mark.parametrize(
+    ("document", "comment"),
+    (
+        ('a = """x \\\\" y""" # after', "# after"),
+        ('a = """x \\\\\\\\""" # after', "# after"),
+        ('a = """# no \\t # no""" # after', "# after"),
+        ('a = """x \\\n  # no\n""""" # after', "# after"),
+        ('a = """x""" # after', "# after"),
+    ),
+)
+def test_comments_are_found_after_a_multi_line_string(
+    document: str, comment: str
+) -> None:
+    """Escapes inside a multi-line basic string do not move its end."""
+    tomllib.loads(document)
+    assert list(toml_headers.comments(document)) == [comment]
